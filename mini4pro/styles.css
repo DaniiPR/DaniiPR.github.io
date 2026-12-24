@@ -9,7 +9,7 @@
   --stroke: rgba(255, 255, 255, 0.1);
   --text: #ffffff;
   --text-2: rgba(255, 255, 255, 0.68);
-  --text-3: rgba(255, 255, 255, 0.42);
+  --text-3: rgba(255, 255, 255, 0.5);
   /* Azul de la interfaz, el mismo que la app del teléfono (colors.xml). La ruta en el mapa usa --route, más claro. */
   --accent: #2f80ed;
   --accent-hover: #4a92f2;
@@ -23,7 +23,7 @@
   --danger: #ff453a;
   --error-text: #ffb4ae;
   --off-icon: #5d666e;
-  --seg-selected: rgba(255, 255, 255, 0.18);
+  --seg-selected: rgba(255, 255, 255, 0.24);
   --seg-shadow: none;
   --shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
   --shadow-menu: 0 10px 30px rgba(0, 0, 0, 0.45);
