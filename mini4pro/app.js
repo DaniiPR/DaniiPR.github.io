@@ -2064,7 +2064,8 @@ function buildPlanBody(body) {
     const meta = card.querySelector(".meta");
     const refreshCard = () => {
       card.querySelector(".name").textContent = componentName(component);
-      meta.textContent = componentSummary(component) + (component.enabled || component.type === "zone" ? "" : " · no se vuela");
+      // Número y unidad juntos ("75 %" no se parte) y el punto separador al final de la línea, no al principio.
+      meta.textContent = (componentSummary(component) + (component.enabled || component.type === "zone" ? "" : " · no se vuela")).replace(/(\d) (?=\S)/g, "$1\u00a0").replace(/ · /g, "\u00a0· ");
     };
     refreshCard();
     helpUpdaters.push(refreshCard);
@@ -2126,10 +2127,10 @@ function buildPlanBody(body) {
   });
   note(body, "La H morada es el despegue: arrástrala a donde vas a despegar. Cada componente empieza en el punto más cerca de donde viene el dron, salvo que muevas su pin.");
   if (current.takeoff) {
-    buttonParam(body, "Despegue automático (junto al primer componente)", () => {
+    buttonParam(body, "Volver al despegue automático", () => {
       editGeometry(() => (current.takeoff = null));
       buildPanel();
-    });
+    }).title = "La H vuelve junto al primer componente";
   }
 }
 
