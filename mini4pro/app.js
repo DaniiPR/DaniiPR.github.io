@@ -46,6 +46,8 @@ import {
   anchorOf,
   cameraFor,
   captureInterval,
+  captureDistance,
+  MissionSplit,
   minPhotoInterval,
   commandAltitudes,
   commandsCaptureMode,
@@ -90,9 +92,9 @@ import {
   waypointHeading,
   zoneHeights,
   TerrainFollow,
-} from "./planner.js?v=20261101b";
-import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261101b";
-import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261101b";
+} from "./planner.js?v=20261224a";
+import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261224a";
+import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261224a";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
@@ -2055,6 +2057,13 @@ function buildPlanBody(body) {
     });
   }
 
+  section(body, "DIVIDIR Y UNIR");
+  buttonRow(body, [
+    ["Dividir por tiempo", planResult?.flown ? () => splitPlanDialog() : null],
+    ["Unir con otras", () => joinDialog()],
+  ]);
+  note(body, "Como en Dronelink: varias misiones que caben cada una en una batería (todas con este despegue), o una sola con los componentes de varias. Esta queda igual.");
+
   section(body, "ARCHIVO");
   buttonRow(body, [
     ["Exportar KMZ", hasGeometry(current) ? () => exportPlan(true) : null],
@@ -2288,8 +2297,8 @@ function buildMapParams(params, c) {
     max: 120,
     slider: true,
     help: () => {
-      const [w, h] = MapPlanner.footprint(cameraFor(c), c.altitude);
-      return withTerrain(c, `GSD ${num(plan().gsdCmPerPx, 2)} cm/px · cada foto cubre ${num(w)} × ${num(h)} m`);
+      const [w, h] = MapPlanner.footprint(cameraFor(c), captureDistance(c));
+      return withTerrain(c, `GSD ${num(plan().gsdCmPerPx, 2)} cm/px · cada foto cubre ${num(w)} × ${num(h)} m${targetNote(c)}`);
     },
   });
   terrainChart(params, c);
@@ -2392,6 +2401,7 @@ function buildMapParams(params, c) {
       help: () => `Líneas separadas ${num(plan().lineSpacing, 1)} m`,
     });
   }
+  targetDistanceParam(params, c);
 
   section(params, "CUADRÍCULA");
   choiceParam(params, c, {
@@ -2507,6 +2517,32 @@ function buildMapParams(params, c) {
 
   section(params, "SEGURIDAD");
   toggleParam(params, c, { key: "highWindTolerance", label: "Tolerancia a viento fuerte", help: "Corrige más fuerte cuando el viento lo saca de la línea" });
+
+  section(params, "DIVIDIR");
+  buttonParam(params, "Dividir en partes", () => splitMapDialog(c));
+  note(params, "Partes que conservan las líneas del mapa, en esta misión o en misiones nuevas, como en Dronelink.");
+}
+
+/** La ayuda de "Distancia al objetivo" (Target Distance de Dronelink), igual que en el teléfono. */
+const TARGET_DISTANCE_HELP =
+  "De la cámara a lo que fotografías. Para un techo 8 m más alto que el despegue volando a 30 m: 22 m. Vacía = la altura. Cambia el GSD y, con traslape, la separación de fotos y líneas";
+
+/** Lo que dice la ayuda de la altura cuando hay distancia al objetivo. */
+const targetNote = (c) => (c.targetDistance > 0 ? ` (a ${num(c.targetDistance, 1)} m del objetivo)` : "");
+
+function targetDistanceParam(params, c) {
+  numberParam(params, c, {
+    key: "targetDistance",
+    label: "Distancia al objetivo",
+    unit: "m",
+    min: 1,
+    max: 500,
+    step: 0.5,
+    decimals: 1,
+    optional: true,
+    placeholder: "La altura",
+    help: () => TARGET_DISTANCE_HELP,
+  });
 }
 
 function buildCorridorParams(params, c) {
@@ -2540,8 +2576,8 @@ function buildCorridorParams(params, c) {
     max: 120,
     slider: true,
     help: () => {
-      const [w, h] = MapPlanner.footprint(cameraFor(c), c.altitude);
-      return withTerrain(c, `GSD ${num(MapPlanner.gsd(cameraFor(c), c.altitude), 2)} cm/px · cada foto cubre ${num(w)} × ${num(h)} m`);
+      const [w, h] = MapPlanner.footprint(cameraFor(c), captureDistance(c));
+      return withTerrain(c, `GSD ${num(MapPlanner.gsd(cameraFor(c), captureDistance(c)), 2)} cm/px · cada foto cubre ${num(w)} × ${num(h)} m${targetNote(c)}`);
     },
   });
   terrainChart(params, c);
@@ -2613,6 +2649,7 @@ function buildCorridorParams(params, c) {
     slider: true,
     help: () => `Pasadas separadas ${num(CorridorPlanner.spacing(c).line, 1)} m`,
   });
+  targetDistanceParam(params, c);
 
   section(params, "GIMBAL");
   numberParam(params, c, {
@@ -3811,6 +3848,219 @@ async function readKml(file) {
 }
 
 /** Guarda una copia de `plan` como otra misión (otro id), lista para subir a GitHub. */
+// ---------- Dividir y unir (como Split y Join de Dronelink) ----------
+
+/**
+ * Un diálogo con `title`, lo que arme `build(body, ready)` y Cancelar / `confirm`. `ready(true)`
+ * habilita el botón; al tocarlo se cierra y corre `onConfirm`.
+ */
+function toolDialog({ title, confirm, build, onConfirm }) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "dialog tool-dialog";
+  dialog.innerHTML = `
+    <form method="dialog">
+      <header><h2></h2></header>
+      <div class="tool-body"></div>
+      <div class="dialog-actions">
+        <span class="spacer"></span>
+        <button class="button text" value="cancel" type="submit" formnovalidate>Cancelar</button>
+        <button class="button primary confirm" type="button"></button>
+      </div>
+    </form>`;
+  dialog.querySelector("h2").textContent = title;
+  const button = dialog.querySelector(".confirm");
+  button.textContent = confirm;
+  build(dialog.querySelector(".tool-body"), (on) => (button.disabled = !on));
+  button.addEventListener("click", () => {
+    if (button.disabled) return;
+    dialog.close();
+    onConfirm();
+  });
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  dialog.querySelector(".tool-body input")?.select();
+  return dialog;
+}
+
+/** Corre `work` un momento después del último cambio (para no recalcular con cada tecla). */
+function debounced(work, ms = 200) {
+  let timer = null;
+  return () => {
+    clearTimeout(timer);
+    timer = setTimeout(work, ms);
+  };
+}
+
+/** Guarda misiones nuevas en la lista (y en GitHub, en un momento). */
+function saveNewPlans(plans) {
+  for (const plan of plans) {
+    state.missions[plan.id] = clone(plan);
+    state.dirty[plan.id] = true;
+  }
+  persist();
+  scheduleSync();
+}
+
+/** Dividir la misión en varias de un tiempo máximo cada una (una por batería). */
+function splitPlanDialog() {
+  if (!current || !planResult?.flown) return toast("Primero marca la misión en el mapa", true);
+  const plan = clone(current);
+  let split = null;
+  toolDialog({
+    title: `Dividir «${plan.name}»`,
+    confirm: "Dividir",
+    build(body, ready) {
+      body.innerHTML = `
+        <label class="field"><span>Tiempo máximo de vuelo de cada misión (min)</span><input inputmode="decimal" autocomplete="off" /></label>
+        <p class="fine">Cuenta el despegue, el regreso y el aterrizaje. Con la batería normal el Mini 4 Pro vuela unos 28 min: deja reserva. Los componentes van en orden y el mapa que no cabe se corta entre dos líneas.</p>
+        <p class="tool-result"></p>`;
+      const input = body.querySelector("input");
+      const out = body.querySelector(".tool-result");
+      input.value = String(MissionSplit.DEFAULT_MINUTES);
+      const update = () => {
+        const minutes = Number(input.value.replace(",", "."));
+        if (!(minutes >= 1)) {
+          split = null;
+          out.textContent = "Escribe los minutos (1 o más)";
+          return ready(false);
+        }
+        split = MissionSplit.splitPlan(plan, minutes * 60);
+        ready(split.plans.length > 1);
+        out.replaceChildren();
+        if (split.plans.length <= 1) {
+          out.textContent = `Cabe entera: ${formatDuration(PlanPlanner.plan(plan).durationSeconds)}. No hace falta dividirla.`;
+          return;
+        }
+        const line = (text, className = "") => {
+          const el = document.createElement("span");
+          el.className = className;
+          el.textContent = text;
+          out.append(el);
+        };
+        line(`Quedan ${split.plans.length} misiones nuevas; la más larga, ${formatDuration(split.longest)}.`);
+        split.plans.forEach((p, i) => line(`${p.name}: ${p.components.filter((c) => c.type !== "zone").map(componentName).join(", ")} · ${formatDuration(split.seconds[i])}`, "tool-row"));
+        if (split.over > 0) line(`${split.over} pasan del tiempo: una línea sola es muy larga, está muy lejos del despegue o un componente no se puede cortar.`, "tool-warn");
+        line("Esta misión queda igual.", "tool-note");
+      };
+      input.addEventListener("input", debounced(update));
+      update();
+    },
+    onConfirm() {
+      if (!split || split.plans.length < 2) return;
+      saveNewPlans(split.plans);
+      toast(`Quedaron ${split.plans.length} misiones nuevas en la lista («${split.plans[0].name}»…); esta quedó igual`, false, 5000);
+    },
+  });
+}
+
+/** Dividir un mapa en partes, en esta misión (se puede deshacer) o en misiones nuevas. */
+function splitMapDialog(map) {
+  const maxParts = MissionSplit.maxParts(map);
+  if (maxParts < 2) return toast(map.boundary.length < 3 ? "Primero marca el área en el mapa" : "El mapa tiene una sola línea", true);
+  let parts = 2;
+  let apart = false;
+  toolDialog({
+    title: `Dividir «${componentName(map)}»`,
+    confirm: "Dividir",
+    build(body, ready) {
+      body.innerHTML = `
+        <label class="field"><span>Partes (2 a ${maxParts})</span><input inputmode="numeric" autocomplete="off" value="2" /></label>
+        <div class="tool-choices">
+          <label><input type="radio" name="split-where" value="here" checked /> En esta misión, una parte detrás de otra</label>
+          <label><input type="radio" name="split-where" value="apart" /> En misiones nuevas (una por parte, con lo demás igual)</label>
+        </div>
+        <p class="fine">Cada parte conserva las líneas del mapa, con el mismo número de líneas en cada una.</p>
+        <p class="tool-result"></p>`;
+      const input = body.querySelector("input");
+      const out = body.querySelector(".tool-result");
+      body.querySelectorAll('input[name="split-where"]').forEach((radio) => radio.addEventListener("change", () => (apart = radio.value === "apart" && radio.checked)));
+      const update = () => {
+        const n = Number(input.value);
+        if (!Number.isInteger(n) || n < 2 || n > maxParts) {
+          out.textContent = `Escribe de 2 a ${maxParts} partes (una por línea como mucho)`;
+          return ready(false);
+        }
+        parts = n;
+        ready(true);
+        out.replaceChildren(
+          ...MissionSplit.splitMap(map, n).map((piece) => {
+            const route = MapPlanner.plan(piece);
+            const el = document.createElement("span");
+            el.className = "tool-row";
+            el.textContent = `${piece.name}: ${route.legs.length} líneas · ${formatDuration(route.durationSeconds)}`;
+            return el;
+          }),
+        );
+      };
+      input.addEventListener("input", debounced(update));
+      update();
+    },
+    onConfirm() {
+      if (apart) {
+        const plans = MissionSplit.splitMapIntoPlans(current, map.id, parts);
+        saveNewPlans(plans);
+        toast(`Quedaron ${plans.length} misiones nuevas en la lista; esta quedó igual`, false, 5000);
+        return;
+      }
+      const before = new Set(current.components.map((c) => c.id));
+      const split = MissionSplit.splitMapInPlan(current, map.id, parts);
+      const first = split.components.find((c) => !before.has(c.id));
+      changePlan(() => {
+        current.components = split.components;
+        current.takeoff = split.takeoff;
+      }, first?.id ?? null);
+      toast("Dividido en partes: puedes deshacerlo (Ctrl+Z)");
+    },
+  });
+}
+
+/** Unir esta misión con otras en una nueva, empezando por la de despegue más cercano. */
+function joinDialog() {
+  if (!current) return;
+  const home = takeoffOf(current);
+  const others = MissionSplit.joinOrder(
+    current,
+    Object.values(state.missions).filter((p) => p.id !== current.id && p.components.length > 0),
+  );
+  if (others.length === 0) return toast("No hay otras misiones con componentes", true);
+  const chosen = new Set();
+  toolDialog({
+    title: `Unir «${current.name}» con…`,
+    confirm: "Unir",
+    build(body, ready) {
+      body.innerHTML = `
+        <div class="tool-choices tool-list"></div>
+        <p class="fine">Queda una misión nueva con los componentes de esta y después los de las que escojas, empezando por la que despega más cerca. Despega donde esta y usa sus ajustes. Las alturas siguen siendo sobre el despegue: si otra despegaba más alto o más bajo, revisa sus alturas. Las originales quedan igual.</p>`;
+      const list = body.querySelector(".tool-list");
+      for (const other of others) {
+        const at = takeoffOf(other);
+        const label = document.createElement("label");
+        label.innerHTML = '<input type="checkbox" /> <span class="name"></span> <span class="dist"></span>';
+        label.querySelector(".name").textContent = other.name;
+        const away = home && at ? Geo.distance(home, at) : null;
+        label.querySelector(".dist").textContent = away === null ? "" : away < 5 ? "mismo despegue" : `a ${distanceText(away)}`;
+        label.querySelector("input").addEventListener("change", (event) => {
+          if (event.target.checked) chosen.add(other.id);
+          else chosen.delete(other.id);
+          ready(chosen.size > 0);
+        });
+        list.append(label);
+      }
+      ready(false);
+    },
+    onConfirm() {
+      const picked = others.filter((p) => chosen.has(p.id));
+      if (!picked.length) return;
+      const joined = MissionSplit.join(clone(current), picked);
+      saveNewPlans([joined]);
+      closeEditor();
+      openPlan(joined.id);
+      toast(`Ahora editas «${joined.name}»: las originales quedaron igual`, false, 5000);
+    },
+  });
+}
+
 function duplicateMission(plan) {
   const copy = duplicatePlan(plan, Object.values(state.missions).map((m) => m.name));
   state.missions[copy.id] = clone(copy);
