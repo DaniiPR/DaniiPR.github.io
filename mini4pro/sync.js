@@ -1,8 +1,8 @@
-// Sincronización con GitHub: un archivo JSON por misión en la rama "misiones" de Fidcom/mini4pro-app,
+// Sincronización con GitHub: un archivo JSON por misión en la rama "misiones" de DaniiPR/mini4pro-app,
 // la misma que lee la app del teléfono. El token se guarda solo en este navegador.
 import { normalizePlan, serializePlan } from "./planner.js?v=20261224c";
 
-const REPO = "Fidcom/mini4pro-app";
+const REPO = "DaniiPR/mini4pro-app";
 const BRANCH = "misiones";
 const FOLDER = "missions";
 const API = "https://api.github.com";
@@ -23,8 +23,8 @@ function decodeBase64(base64) {
 
 function errorMessage(status, body) {
   if (status === 401) return "El token no es válido o ya expiró.";
-  if (status === 403) return "El token no tiene permiso para escribir en Fidcom/mini4pro-app (Contents: Read and write).";
-  if (status === 404) return "No se encontró el repositorio o la rama de misiones. Revisa que el token incluya Fidcom/mini4pro-app.";
+  if (status === 403) return "El token no tiene permiso para escribir en DaniiPR/mini4pro-app (Contents: Read and write).";
+  if (status === 404) return "No se encontró el repositorio o la rama de misiones. Revisa que el token incluya DaniiPR/mini4pro-app.";
   return body?.message ? `GitHub respondió: ${body.message}` : `GitHub respondió con el error ${status}.`;
 }
 

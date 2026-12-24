@@ -94,7 +94,7 @@ import {
   TerrainFollow,
   MotionTimes,
 } from "./planner.js?v=20261224c";
-import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261224c";
+import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261224d";
 import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261224c";
 
 const $ = (id) => document.getElementById(id);

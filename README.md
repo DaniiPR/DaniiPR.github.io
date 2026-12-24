@@ -1,13 +1,13 @@
-# Fidcom GitHub Pages
+# GitHub Pages de DaniiPR
 
 Sitio publicado con GitHub Pages para la PWA **Estimador de Rieles Solares**.
 
 ## URL esperada
 
-Cuando GitHub Pages esté activo, la app debe abrir en:
+Cuando GitHub Pages esté activo (el repositorio debe llamarse `DaniiPR.github.io`), la app debe abrir en:
 
 ```text
-https://fidcom.github.io/
+https://daniipr.github.io/
 ```
 
 ## Archivos principales
@@ -31,8 +31,8 @@ En GitHub, revisa **Settings → Pages** y confirma que el source sea `Deploy fr
 ## Planificador de misiones Mini 4 Pro
 
 `mini4pro/` es el planificador web de misiones Map y Orbit para el DJI Mini 4 Pro, el compañero de PC de la
-app Mini4Pro. Se abre en `https://fidcom.github.io/mini4pro/`. Las misiones se sincronizan con la rama
-`misiones` del repositorio privado `Fidcom/mini4pro-app` usando un token que queda solo en el navegador.
+app Mini4Pro. Se abre en `https://daniipr.github.io/mini4pro/`. Las misiones se sincronizan con la rama
+`misiones` del repositorio privado `DaniiPR/mini4pro-app` usando un token que queda solo en el navegador.
 
 `mini4pro/ppk.html` junta el registro de fotos de la app (Registros de vuelo > Compartir > Fotos para PPK) con el
 archivo `.pos` de un receptor GNSS (RTKLIB o Emlid Studio) y da la posición corregida de cada foto en CSV (Pix4D,
