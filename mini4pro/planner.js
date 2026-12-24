@@ -36,6 +36,12 @@ export const minPhotoInterval = (photoSize) => (photoSize === "12mp" ? 2 : 5);
  */
 export const captureInterval = (c) => Math.max(c.minPhotoInterval ?? c.photoInterval, minPhotoInterval(c.photoSize));
 
+/**
+ * De la cámara a lo que se fotografía en un mapa o un corredor: la distancia al objetivo
+ * ("Target Distance" de Dronelink, por ejemplo hasta un techo) o, sin ella, la altura.
+ */
+export const captureDistance = (c) => (c.targetDistance > 0 ? c.targetDistance : c.altitude);
+
 // Opciones de cada parámetro: [valor en el JSON, texto]. Son las mismas que los enum de Mission.kt.
 
 /**
@@ -548,7 +554,7 @@ export const MapPlanner = {
    * `plan`: con el dron de lado la foto va girada respecto a las líneas. Devuelve [lateral, frontal].
    */
   flownOverlap(mission, plan) {
-    let [across, along] = MapPlanner.footprint(cameraFor(mission), mission.altitude);
+    let [across, along] = MapPlanner.footprint(cameraFor(mission), captureDistance(mission));
     if (MapPlanner.sideways(mission)) [across, along] = [along, across];
     return [100 * (1 - plan.lineSpacing / across), 100 * (1 - plan.photoSpacing / along)];
   },
@@ -559,7 +565,7 @@ export const MapPlanner = {
    */
   spacing(mission, direction) {
     if (mission.spacing === "distance") return { line: mission.sideDistance, photo: mission.frontDistance };
-    let [footWidth, footHeight] = MapPlanner.footprint(cameraFor(mission), mission.altitude);
+    let [footWidth, footHeight] = MapPlanner.footprint(cameraFor(mission), captureDistance(mission));
     // Separadas según el rumbo: con el dron de lado, el lado largo de la foto queda a lo largo de la línea.
     if (mission.headingSpacing === true && MapPlanner.sideways(mission, direction)) [footWidth, footHeight] = [footHeight, footWidth];
     return {
@@ -595,7 +601,7 @@ export const MapPlanner = {
    */
   obliqueSpacing(mission, pass, nadir) {
     if (mission.spacing === "distance") return nadir;
-    const slant = mission.altitude / Math.sin(rad(Math.abs(pass.pitch ?? -90)));
+    const slant = captureDistance(mission) / Math.sin(rad(Math.abs(pass.pitch ?? -90)));
     const [footWidth, footHeight] = MapPlanner.footprint(cameraFor(mission), slant);
     // Mirando de lado respecto a las líneas, el lado corto de la foto queda entre una línea y otra.
     const offset = Geo.normalize((pass.facing ?? pass.direction) - pass.direction) % 180;
@@ -691,7 +697,7 @@ export const MapPlanner = {
       photoCount: 0,
       lengthMeters: length,
       durationSeconds: 0,
-      gsdCmPerPx: MapPlanner.gsd(camera, mission.altitude),
+      gsdCmPerPx: MapPlanner.gsd(camera, captureDistance(mission)),
       areaHectares: Geo.area(mission.boundary) / 10000,
       runUp,
       byTime,
@@ -1005,7 +1011,7 @@ function joinEdges(a, b, d) {
 export const CorridorPlanner = {
   /** Separación entre pasadas y entre fotos; el dron mira hacia donde vuela. */
   spacing(c) {
-    const [footWidth, footHeight] = MapPlanner.footprint(cameraFor(c), c.altitude);
+    const [footWidth, footHeight] = MapPlanner.footprint(cameraFor(c), captureDistance(c));
     return {
       line: Math.max(1, footWidth * (1 - c.sideOverlap / 100)),
       photo: Math.max(0.5, footHeight * (1 - c.frontOverlap / 100)),
@@ -1082,7 +1088,7 @@ export const CorridorPlanner = {
       photoCount: photos ? positions * shotsOf(c.photoType) : 0,
       lengthMeters: length,
       durationSeconds: segments.reduce((a, b) => a + b, 0),
-      gsdCmPerPx: MapPlanner.gsd(cameraFor(c), c.altitude),
+      gsdCmPerPx: MapPlanner.gsd(cameraFor(c), captureDistance(c)),
       centerMeters: Geo.pathLength(c.path),
       captureSpeed,
       cameraStops,
@@ -1746,6 +1752,8 @@ export function newMapComponent(boundary = []) {
     altitude: 30,
     // La altura es sobre el suelo de cada punto (siguiendo el terreno), no sobre el despegue.
     terrainFollow: false,
+    // De la cámara a lo que se fotografía (m), para el GSD y la separación; null = la altura.
+    targetDistance: null,
     boundary,
     frontOverlap: 75,
     sideOverlap: 70,
@@ -1869,6 +1877,8 @@ export function newCorridorComponent(path = []) {
     enabled: true,
     altitude: 30,
     terrainFollow: false,
+    // De la cámara a lo que se fotografía (m), para el GSD y la separación; null = la altura.
+    targetDistance: null,
     // La línea del centro, en el orden en que se dibujó.
     path,
     // Ancho que se quiere cubrir (m), la mitad a cada lado de la línea.
@@ -2030,6 +2040,7 @@ export function normalizeComponent(json) {
   if (typeof component.name !== "string" || !component.name.trim()) component.name = null;
   component.enabled = component.enabled !== false;
   if ("terrainFollow" in base) component.terrainFollow = component.terrainFollow === true;
+  if ("targetDistance" in base && !(component.targetDistance > 0)) component.targetDistance = null;
   if (type === "map") {
     component.obliquePitch = finite(component.obliquePitch, base.obliquePitch);
     component.gridPhotos = component.gridPhotos === true;
@@ -4581,3 +4592,244 @@ ${folder("Puntos", placemarks.points)}
 </kml>
 `;
 }
+
+/**
+ * Dividir y unir misiones, como "Split" y "Join" de Dronelink (noviembre de 2026): un mapa en
+ * partes que conservan sus líneas de vuelo, una misión en varias que caben en un tiempo de vuelo
+ * (una batería) y varias misiones en una. Las misiones nuevas despegan donde la original (la H,
+ * aunque fuera automática). Igual que MissionSplit en Kotlin.
+ */
+export const MissionSplit = {
+  /** Lo que Dronelink propone de tiempo máximo de vuelo: 20 min (la batería normal da unos 28). */
+  DEFAULT_MINUTES: 20,
+  /** Un corte queda a la mitad entre dos líneas, un poco hacia dentro de cada parte, para que cada una vuelva a poner sus líneas donde estaban. */
+  MARGIN: 0.05,
+
+  /** Las líneas de la primera pasada de un mapa: dónde cae cada una de través (m sobre `pr`). */
+  lines(map) {
+    if (!map.boundary || map.boundary.length < 3) return null;
+    const pr = projection(Geo.centroid(map.boundary));
+    const polygon = map.boundary.map(pr.toLocal);
+    const t = rad(map.direction);
+    const across = { x: Math.cos(t), y: -Math.sin(t) };
+    const spacing = MapPlanner.spacing(map, map.direction).line;
+    const [first, count] = lineLayout(polygon, across, spacing);
+    return { pr, across, offsets: Array.from({ length: count }, (_, i) => first + i * spacing), spacing, count };
+  },
+
+  /** La parte de `map` con sus líneas `from`..`to` (desde 0, ambas incluidas); null si no queda área. */
+  part(map, lines, from, to) {
+    const low = from <= 0 ? null : lines.offsets[from] - lines.spacing / 2 + MissionSplit.MARGIN;
+    const high = to >= lines.count - 1 ? null : lines.offsets[to] + lines.spacing / 2 - MissionSplit.MARGIN;
+    if (low === null && high === null) return map;
+    const polygon = MissionSplit.clip(map.boundary.map(lines.pr.toLocal), lines.across, low, high);
+    if (polygon.length < 3) return null;
+    return { ...structuredClone(map), id: componentId(), boundary: polygon.map(lines.pr.toGeo), start: null };
+  },
+
+  /** `polygon` recortado entre `low` y `high` de través (null = sin ese límite), con Sutherland–Hodgman. */
+  clip(polygon, across, low, high) {
+    const dot = (p) => p.x * across.x + p.y * across.y;
+    const half = (points, side) => {
+      const out = [];
+      points.forEach((a, i) => {
+        const b = points[(i + 1) % points.length];
+        const sa = side(a);
+        const sb = side(b);
+        if (sa >= 0) out.push(a);
+        if (sa >= 0 !== sb >= 0) {
+          const k = sa / (sa - sb);
+          out.push({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k });
+        }
+      });
+      return out;
+    };
+    let out = polygon;
+    if (low !== null) out = half(out, (p) => dot(p) - low);
+    if (high !== null) out = half(out, (p) => high - dot(p));
+    // Sin puntos repetidos (un vértice justo en el corte sale dos veces).
+    const far = (p, q) => Math.hypot(p.x - q.x, p.y - q.y) > 1e-3;
+    const clean = [];
+    for (const p of out) if (clean.length === 0 || far(p, clean.at(-1))) clean.push(p);
+    while (clean.length > 1 && !far(clean[0], clean.at(-1))) clean.pop();
+    return clean;
+  },
+
+  /** "Mapa · 2 de 3". */
+  partName: (component, index, count) => `${componentName(component)} · ${index + 1} de ${count}`,
+
+  /** Cuántas partes puede tener un mapa: una por línea de la primera pasada. */
+  maxParts: (map) => MissionSplit.lines(map)?.count ?? 1,
+
+  /** `map` en `parts` partes con casi las mismas líneas cada una. */
+  splitMap(map, parts) {
+    const lines = MissionSplit.lines(map);
+    if (!lines) return [map];
+    const n = Math.min(Math.max(1, parts), lines.count);
+    if (n === 1) return [map];
+    const pieces = [];
+    for (let i = 0; i < n; i++) {
+      const piece = MissionSplit.part(map, lines, Math.floor((i * lines.count) / n), Math.floor(((i + 1) * lines.count) / n) - 1);
+      if (piece) pieces.push(piece);
+    }
+    return pieces.map((piece, i) => ({ ...piece, name: MissionSplit.partName(map, i, pieces.length) }));
+  },
+
+  /** La misión con el mapa `mapId` cambiado por sus partes, una detrás de otra (una copia; `plan` no cambia). */
+  splitMapInPlan(plan, mapId, parts, at = Date.now()) {
+    const map = plan.components.find((c) => c.id === mapId && c.type === "map");
+    if (!map) return plan;
+    const pieces = MissionSplit.splitMap(map, parts);
+    return {
+      ...structuredClone(plan),
+      takeoff: takeoffOf(plan),
+      components: plan.components.flatMap((c) => (c.id === mapId ? pieces : [structuredClone(c)])),
+      updatedAt: at,
+    };
+  },
+
+  /** Una misión nueva por cada parte del mapa `mapId`, con los demás componentes iguales (como Dronelink). */
+  splitMapIntoPlans(plan, mapId, parts, at = Date.now()) {
+    const map = plan.components.find((c) => c.id === mapId && c.type === "map");
+    if (!map) return [plan];
+    const pieces = MissionSplit.splitMap(map, parts);
+    const takeoff = takeoffOf(plan);
+    return pieces.map((piece, i) => ({
+      ...structuredClone(plan),
+      id: uuid(),
+      name: `${plan.name} · ${i + 1} de ${pieces.length}`,
+      takeoff,
+      components: plan.components.map((c) => (c.id === mapId ? piece : structuredClone(c))),
+      updatedAt: at,
+    }));
+  },
+
+  /**
+   * La misión dividida en varias de `maxSeconds` o menos cada una (con despegue, regreso y
+   * aterrizaje): los componentes en orden y el mapa que no cabe, cortado entre dos líneas. Devuelve
+   * { plans, seconds, over, longest }; `over`: cuántas pasan del tiempo porque no se pueden cortar
+   * más (una línea sola muy larga o muy lejos, o un componente que no es un mapa).
+   */
+  splitPlan(plan, maxSeconds, at = Date.now()) {
+    const takeoff = takeoffOf(plan);
+    // Las zonas restringidas van en todas: son por donde no pasar.
+    const zones = plan.components.filter((c) => c.type === "zone");
+    const base = { ...plan, takeoff };
+    const seconds = (components) => PlanPlanner.plan({ ...base, components: [...zones, ...components] }).durationSeconds;
+    const fits = (components) => seconds(components) <= maxSeconds + 1e-6;
+
+    // Lo que se vuela: un componente o un trozo de un mapa (que recuerda el mapa y desde qué línea va).
+    const queue = plan.components
+      .filter((c) => c.enabled && c.type !== "zone" && componentPlan(c)?.path?.length > 0)
+      .map((c) => (c.type === "map" ? { component: c, map: c, lines: MissionSplit.lines(c), from: 0 } : { component: c, map: null, lines: null, from: 0 }));
+    const groups = [];
+    let current = [];
+    // De qué mapa es cada trozo, para nombrarlos "Mapa · 1 de 3" al final.
+    const partsOf = new Map();
+    const take = (piece, map) => {
+      current.push(piece);
+      if (map && piece.id !== map.id) {
+        if (!partsOf.has(map.id)) partsOf.set(map.id, []);
+        partsOf.get(map.id).push(piece.id);
+      }
+    };
+    const close = () => {
+      if (current.length) groups.push(current);
+      current = [];
+    };
+
+    while (queue.length) {
+      const piece = queue.shift();
+      if (fits([...current, piece.component])) {
+        take(piece.component, piece.map);
+        continue;
+      }
+      const { map, lines } = piece;
+      const left = lines ? lines.count - piece.from : 0;
+      if (map && lines && left > 1) {
+        const head = (k) => MissionSplit.part(map, lines, piece.from, piece.from + k - 1);
+        const rest = (k) => MissionSplit.part(map, lines, piece.from + k, lines.count - 1);
+        const fitsHead = (k) => {
+          const h = head(k);
+          return h ? fits([...current, h]) : false;
+        };
+        // Cuántas líneas caben: búsqueda binaria (el tiempo crece con las líneas).
+        let lo = 0;
+        let hi = left - 1;
+        while (lo < hi) {
+          const mid = Math.floor((lo + hi + 1) / 2);
+          if (fitsHead(mid)) lo = mid;
+          else hi = mid - 1;
+        }
+        // Si ni una línea cabe y no hay nada antes, va sola (pasa del tiempo) y se sigue con las demás.
+        const k = lo >= 1 ? lo : current.length === 0 ? 1 : 0;
+        if (k >= 1) {
+          const h = head(k);
+          if (h) take(h, map);
+          close();
+          const r = rest(k);
+          if (r) queue.unshift({ component: r, map, lines, from: piece.from + k });
+          continue;
+        }
+      }
+      if (current.length === 0) {
+        // No cabe ni solo y no se puede cortar: va solo.
+        take(piece.component, map);
+        close();
+        continue;
+      }
+      close();
+      queue.unshift(piece);
+    }
+    close();
+
+    const names = new Map();
+    for (const [mapId, ids] of partsOf) {
+      const map = plan.components.find((c) => c.id === mapId);
+      if (!map || ids.length === 1) continue;
+      ids.forEach((id, i) => names.set(id, MissionSplit.partName(map, i, ids.length)));
+    }
+    const plans = groups.map((group, i) => ({
+      ...structuredClone(plan),
+      id: uuid(),
+      name: groups.length === 1 ? plan.name : `${plan.name} · ${i + 1} de ${groups.length}`,
+      takeoff,
+      components: [...zones, ...group].map((c) => ({ ...structuredClone(c), ...(names.has(c.id) ? { name: names.get(c.id) } : {}) })),
+      updatedAt: at,
+    }));
+    const times = plans.map((p) => PlanPlanner.plan(p).durationSeconds);
+    return { plans, seconds: times, over: times.filter((t) => t > maxSeconds + 1e-6).length, longest: times.length ? Math.max(...times) : 0 };
+  },
+
+  /** `others` en el orden en que se vuelan al unirlas a `first`: la de despegue más cerca primero. */
+  joinOrder(first, others) {
+    const home = takeoffOf(first);
+    if (!home) return [...others];
+    const distance = (p) => {
+      const t = takeoffOf(p);
+      return t ? Geo.distance(home, t) : Number.MAX_VALUE;
+    };
+    return [...others].sort((a, b) => distance(a) - distance(b));
+  },
+
+  /** "Finca + Casa" o "Finca + 2 más". */
+  joinName: (first, others) => (others.length === 1 ? `${first.name} + ${others[0].name}` : `${first.name} + ${others.length} más`),
+
+  /**
+   * Una misión nueva con los componentes de `first` y luego los de `others` (en `joinOrder`).
+   * Despega donde `first`, con sus ajustes; las alturas sobre el despegue no cambian.
+   */
+  join(first, others, at = Date.now()) {
+    const ordered = MissionSplit.joinOrder(first, others);
+    const used = new Set();
+    const components = [first, ...ordered]
+      .flatMap((p) => p.components)
+      .map((c) => {
+        const copy = structuredClone(c);
+        if (used.has(copy.id)) copy.id = componentId();
+        used.add(copy.id);
+        return copy;
+      });
+    return { ...structuredClone(first), id: uuid(), name: MissionSplit.joinName(first, ordered), takeoff: takeoffOf(first), components, updatedAt: at };
+  },
+};
