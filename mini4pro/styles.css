@@ -963,6 +963,11 @@ a.button {
   text-overflow: ellipsis;
 }
 
+.name-input::placeholder {
+  /* Sin nombre propio se ve el del tipo ("Mapa"), en gris claro como en la app. */
+  color: var(--text-2);
+}
+
 .name-input:hover {
   border-color: var(--stroke);
 }
