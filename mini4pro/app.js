@@ -90,9 +90,10 @@ import {
   waypointHeading,
   zoneHeights,
   TerrainFollow,
-} from "./planner.js?v=20261101b";
-import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261101b";
-import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261101b";
+  MotionTimes,
+} from "./planner.js?v=20261224a";
+import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261224a";
+import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261224a";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
@@ -104,7 +105,7 @@ const ACCENT = "#2f9bff";
 /** Las zonas restringidas y lo que entra en ellas. */
 const DANGER = "#ff453a";
 /** Más líneas que esto es un área demasiado grande para un vuelo; no se dibuja la ruta. */
-const MAX_LEGS = 400;
+const MAX_LEGS = MapPlanner.MAX_LEGS;
 /** Las velocidades se guardan en m/s y se muestran en km/h, como en Dronelink. */
 const KMH = 3.6;
 /** Largo en pantalla del abanico de la cámara del punto abierto, y distancia de su flecha. */
@@ -2767,7 +2768,7 @@ function buildFacadeParams(params, c) {
     max: 36,
     step: 0.5,
     decimals: 1,
-    help: () => `Se detiene en cada parada mirando a la cara; sube y baja a ${num(FacadePlanner.CLIMB_SPEED * KMH)} km/h`,
+    help: () => `Se detiene en cada parada mirando a la cara; sube y baja a ${num(MotionTimes.CLIMB_SPEED * KMH)} km/h`,
   });
   numberParam(params, c, {
     key: "gimbalPitch",

@@ -87,6 +87,16 @@ test("GSD igual a Dronelink a 10 m", () => near(MapPlanner.gsd(MINI_4_PRO, 10), 
 
 test("el cuadrado mide una hectárea", () => near(Geo.area(square) / 10000, 1, 0.01));
 
+test("un mapa demasiado grande para un vuelo no cuenta las fotos (colgaba la página)", () => {
+  // 6 × 6 km a 30 m: unas 465 líneas.
+  const huge = [{ x: 0, y: 0 }, { x: 6000, y: 0 }, { x: 6000, y: 6000 }, { x: 0, y: 6000 }].map(pr.toGeo);
+  const plan = MapPlanner.plan(map({ boundary: huge, altitude: 30, direction: 0 }));
+  assert.ok(plan.legs.length > MapPlanner.MAX_LEGS, String(plan.legs.length));
+  assert.equal(plan.tooLarge, true);
+  assert.equal(plan.photoCount, 0);
+  assert.equal(MapPlanner.plan(map({ altitude: 30 })).tooLarge, false);
+});
+
 test("cuadrícula norte-sur cubre el cuadrado", () => {
   const plan = MapPlanner.plan(map({ altitude: 30, direction: 0 }));
   near(plan.lineSpacing, 12.9, 0.1);
@@ -191,13 +201,13 @@ const photosFixture = {
 test("dónde se toma cada foto: los mismos puntos y tiempos que en el teléfono", () => {
   const plan = normalizePlan(structuredClone(photosFixture));
   const result = PlanPlanner.plan(plan);
-  near(result.durationSeconds, 2128.585782, 1e-5);
+  near(result.durationSeconds, 2126.435784, 1e-5);
   assert.equal(result.photoCount, 428);
   // [duración, fotos, puntos, primero, último, metros hasta el último]: lo que da PhotoPointsTest.kt.
   const expected = [
     [1620.402963, 310, 310, [18.18, -65.8199833], [18.18000933, -65.8196167], 371.276486],
     [228.598802, 63, 63, [18.18060008, -65.8199666], [18.18118143, -65.8192334], 647.33781],
-    [69.601707, 39, 13, [18.1815, -65.82], [18.18217735, -65.81950566], 96.964286],
+    [67.451709, 39, 13, [18.1815, -65.82], [18.18217735, -65.81950566], 96.964286],
     [31.370673, 7, 7, [18.18067303, -65.81905089], [18.18065337, -65.81909831], 120],
     [40.633600, 6, 6, [18.1808, -65.8185], [18.1812, -65.8186], 69.392862],
     [15, 3, 1, [18.1813, -65.819], [18.1813, -65.819], 0],
@@ -224,7 +234,7 @@ test("dónde se toma cada foto: los mismos puntos y tiempos que en el teléfono"
   near(byTime.photoSpacing / byTime.speed, 2, 1e-9);
 
   const timeline = FlightPreview.timeline(plan);
-  near(timeline.duration, 2128.585782, 1e-5);
+  near(timeline.duration, 2126.435784, 1e-5);
   assert.equal(timeline.shots.length, 428);
   near(timeline.shots[10].time, 74.669385, 1e-5);
   near(timeline.shots[10].position[0], 18.18009689, 1e-8);
@@ -962,18 +972,21 @@ test("corredor: las mismas pasadas, tiempo y fotos que en el teléfono", () => {
   assert.equal(corridor.positions, 225);
   assert.equal(corridor.photoCount, 675);
   near(corridor.lengthMeters, 2145.1589, 0.01);
-  near(corridor.durationSeconds, 920.879, 0.01);
+  near(corridor.durationSeconds, 952.9225, 0.01);
   near(corridor.centerMeters, 524.9938, 0.01);
   // Empieza en el extremo más cerca del despegue.
   near(corridor.path[0][0], 18.1828666, 1e-6);
   near(corridor.path[0][1], -65.8173387, 1e-6);
-  near(result.durationSeconds, 1016.9727, 0.01);
+  near(result.durationSeconds, 1049.0162, 0.01);
   near(result.lengthMeters, 2305.042, 0.01);
+  // Un tiempo por tramo: 3 rectas por pasada y 3 cambios de pasada.
+  assert.equal(corridor.segmentSeconds.length, 15);
+  near(corridor.segmentSeconds.reduce((a, b) => a + b, 0), corridor.durationSeconds, 1e-9);
   assert.equal(CorridorPlanner.outline(plan.components[0]).length, 8);
   // Con ancho 0 y video, una sola pasada por la línea.
   const line = CorridorPlanner.plan({ ...plan.components[0], width: 0, captureMode: "video" });
   assert.equal(line.passes.length, 1);
-  near(line.durationSeconds, 77.6242, 0.01);
+  near(line.durationSeconds, 86.2369, 0.01);
   assert.equal(line.photoCount, 0);
   assert.deepEqual(CorridorPlanner.outline({ ...plan.components[0], width: 0 }), []);
 });
@@ -1120,13 +1133,13 @@ test("fachada: las mismas paradas, tiempo y fotos que en el teléfono", () => {
   const plan = normalizePlan(structuredClone(facadeFixture));
   const result = PlanPlanner.plan(plan);
   // Los números que da PlanPlanner.kt con esta misma misión.
-  near(result.durationSeconds, 2646.713255, 1e-5);
+  near(result.durationSeconds, 2518.119658, 1e-5);
   near(result.lengthMeters, 3484.38737, 1e-5);
   assert.equal(result.photoCount, 265);
   const [a, b, c] = result.items.map((item) => item.result);
   assert.deepEqual([a.columns, a.rows, a.stations.length, a.photoCount], [16, 5, 80, 240]);
   near(a.lengthMeters, 403.229577, 1e-5);
-  near(a.durationSeconds, 588.091831, 1e-5);
+  near(a.durationSeconds, 429.471463, 1e-5);
   near(a.horizontalSpacing, 6.892857, 1e-6);
   near(a.verticalSpacing, 5.817857, 1e-6);
   near(a.standoff, 11.817693, 1e-6);
@@ -1136,12 +1149,12 @@ test("fachada: las mismas paradas, tiempo y fotos que en el teléfono", () => {
   assert.deepEqual(a.path[0], a.entry);
   near(a.stations[0].heading, 133.533606, 1e-5);
   assert.deepEqual([b.columns, b.rows, b.photoCount], [25, 1, 25]);
-  near(b.durationSeconds, 166.845299, 1e-5);
+  near(b.durationSeconds, 144.100251, 1e-5);
   near(b.path[0][0], 18.18087908, 1e-8);
   near(b.path[0][1], -65.8186629, 1e-8);
   assert.deepEqual([c.columns, c.rows, c.stations.length, c.photoCount], [76, 6, 456, 0]);
   near(c.lengthMeters, 2538.952266, 1e-5);
-  near(c.durationSeconds, 1759.650755, 1e-5);
+  near(c.durationSeconds, 1812.422574, 1e-5);
   near(c.faceMeters, 383.880983, 1e-5);
   near(c.stations[0].heading, 307.406542, 1e-5);
   near(result.items[2].approach.durationSeconds, 16.34891, 1e-5);
@@ -1163,7 +1176,12 @@ test("fachada: columnas a la distancia, mirando a la pared, y filas parejas", ()
   }
   assert.deepEqual(plan.stations.slice(0, 6).map((s) => s.altitude), [10, 15, 20, 25, 30, 30]);
   near(plan.lengthMeters, 220, 0.05);
-  near(plan.durationSeconds, 40 / 3 + 180 / 2 + 44 * 2 + 45 * 3, 0.05);
+  // Llega del oeste y gira hacia la pared; luego una foto cada 5 s (48 MP), salvo al cambiar de
+  // columna, donde ir 5 m de lado tarda más que eso (subir 5 m en la columna, no).
+  const turn = MotionTimes.turn(((180 - Geo.bearing(geo(-30, 5), plan.stations[0].position) + 540) % 360) - 180);
+  const side = FacadePlanner.PHOTO_SAVE + MotionTimes.straight(5, 3) + FacadePlanner.PHOTO_WAIT;
+  near(plan.durationSeconds, turn + FacadePlanner.FIRST_PHOTO_WAIT + 36 * 5 + 8 * Math.max(5, side) + FacadePlanner.PHOTO_SAVE, 0.05);
+  near(plan.durationSeconds, [...plan.moveSeconds, ...plan.stopSeconds].reduce((a, b) => a + b, 0), 1e-9);
   // Del otro lado: le da la vuelta por el extremo.
   const around = FacadePlanner.plan(wall, geo(-5, -40));
   near(pr.toLocal(around.entry).x, -30, 0.05);
@@ -1559,18 +1577,18 @@ const PREVIEW_FIXTURE =
 test("vista previa: igual que FlightPreviewTest.kt (rumbo, giros quietos, velocidad)", () => {
   const plan = normalizePlan(JSON.parse(PREVIEW_FIXTURE));
   const timeline = FlightPreview.timeline(plan);
-  near(timeline.duration, 1579.1916, 1e-3);
+  near(timeline.duration, 1464.1791, 1e-3);
   assert.equal(timeline.segments.length, 253);
   assert.equal(timeline.photoCount, 208);
   const expected = [
     [0, 0, 18.1797305, -65.8200946, 0, 0, 0, "Despegando"],
-    [0.1, 30, 18.1803805, -65.8194589, 40, 180, 20, "1. Mapa"],
-    [0.25, 124, 18.181617, -65.8185817, 30, 120, 38, "4. Foto"],
-    [0.4, 131, 18.1822736, -65.8188605, 30, 44.999, 78, "6. Corredor"],
-    [0.55, 136, 18.1823646, -65.819363, 30, 84.291, 120, "6. Corredor"],
-    [0.7, 146, 18.1814373, -65.8206619, 16.664, 90, 158, "7. Fachada"],
-    [0.85, 210, 18.181078, -65.8206619, 25.048, 90, 190, "7. Fachada"],
-    [0.97, 252, 18.1797305, -65.8200946, 46.145, 171.874, 208, "Aterrizando"],
+    [0.1, 27, 18.180539, -65.8194969, 40, 180, 18, "1. Mapa"],
+    [0.27, 124, 18.181617, -65.8185817, 30, 120, 38, "4. Foto"],
+    [0.4, 130, 18.1821208, -65.8194736, 30, 84.291, 69, "6. Corredor"],
+    [0.55, 134, 18.182195, -65.8199204, 30, 264.291, 110, "6. Corredor"],
+    [0.8, 174, 18.1812576, -65.8206619, 25.275, 90, 172, "7. Fachada"],
+    [0.88, 219, 18.1810181, -65.8206619, 15, 90, 194, "7. Fachada"],
+    [0.97, 252, 18.1797305, -65.8200946, 42.784, 171.874, 208, "Aterrizando"],
     [1, 252, 18.1797305, -65.8200946, 0, 171.874, 208, "Aterrizando"],
   ];
   for (const [f, index, lat, lon, altitude, heading, photos, label] of expected) {
@@ -1585,8 +1603,8 @@ test("vista previa: igual que FlightPreviewTest.kt (rumbo, giros quietos, veloci
   }
   const stats = (f) => FlightPreview.stats(timeline, FlightPreview.at(timeline, timeline.duration * f));
   assert.equal(stats(0), "0 m · 0.0 m/s · ↑ 0.3 m/s · 0 de 208 fotos");
-  assert.equal(stats(0.1), "40 m · 2.2 m/s · 20 de 208 fotos");
-  assert.equal(stats(0.7), "17 m · 0.0 m/s · ↑ 1.1 m/s · 158 de 208 fotos");
+  assert.equal(stats(0.1), "40 m · 3.5 m/s · 18 de 208 fotos");
+  assert.equal(stats(0.8), "25 m · 0.0 m/s · ↓ 1.9 m/s · 172 de 208 fotos");
   assert.equal(stats(1), "0 m · 0.0 m/s · ↓ 1.0 m/s · 208 de 208 fotos");
 });
 

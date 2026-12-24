@@ -508,6 +508,9 @@ export const Geo = {
 };
 
 export const MapPlanner = {
+  /** Más líneas que esto es un área demasiado grande para un vuelo: ni se dibuja la ruta ni se vuela. Igual que en Planner.kt. */
+  MAX_LEGS: 400,
+
   /** Resolución en el suelo, en cm por píxel. */
   gsd: (camera, altitude) => (camera.sensorWidthMm * altitude * 100) / (camera.focalLengthMm * camera.imageWidthPx),
 
@@ -615,7 +618,7 @@ export const MapPlanner = {
   /** `from`: de dónde viene el dron (despegue o fin del componente anterior), para empezar cerca. */
   plan(mission, from = null) {
     const camera = cameraFor(mission);
-    const photos = mission.captureMode === "photo";
+    let photos = mission.captureMode === "photo";
     const passes = MapPlanner.passes(mission);
     const nadir = MapPlanner.spacing(mission, mission.direction);
     const spacings = passes.map((pass) =>
@@ -654,7 +657,7 @@ export const MapPlanner = {
         legs = legs.concat(passLegs);
         byPass.push(passLegs);
       });
-      if (crossings) {
+      if (crossings && legs.length <= MapPlanner.MAX_LEGS) {
         legs = MapPlanner.crossingPhotos(
           mission.boundary,
           passes.map((it) => it.direction),
@@ -666,6 +669,10 @@ export const MapPlanner = {
         positions = legs.reduce((sum, leg) => sum + (leg.photos?.length ?? 0), 0);
       }
     }
+    // Un área enorme (casi siempre, marcada con el mapa muy alejado): sin fotos, que serían millones
+    // y congelarían la página.
+    const tooLarge = legs.length > MapPlanner.MAX_LEGS;
+    if (tooLarge) photos = false;
     // Con prioridad por tiempo, el dron arranca antes del área para llegar a velocidad.
     const runUp = byTime ? Math.max(3, speed * 2) : 0;
     if (runUp > 0) legs = legs.map((leg) => extendLeg(leg, runUp));
@@ -690,6 +697,8 @@ export const MapPlanner = {
       byTime,
       captureSpeed,
       cameraStops,
+      // Más de MAX_LEGS líneas: demasiado grande para un vuelo, sin fotos calculadas.
+      tooLarge,
     };
     // Las fotos que de verdad toma el piloto automático en cada tramo.
     if (photos) positions = legs.reduce((sum, leg) => sum + MapPlanner.photoDistances(draft, leg).length, 0);
@@ -966,8 +975,6 @@ function extendLeg(leg, meters) {
 const MITER_LIMIT = 2;
 /** Puntos más cerca que esto (m) cuentan como uno. */
 const SAME_POINT = 0.5;
-/** Segundos para frenar, girar y arrancar en cada tramo de un corredor. */
-const CORRIDOR_TURN_SECONDS = 4;
 
 const sub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y });
 const add = (a, b) => ({ x: a.x + b.x, y: a.y + b.y });
@@ -1061,9 +1068,10 @@ export const CorridorPlanner = {
     const positions = passes.reduce((sum, pass) => sum + Math.floor(Geo.pathLength(pass) / spacing.photo + 1e-9) + 1, 0);
     const path = passes.flat();
     const length = Geo.pathLength(path);
-    const segments = passes.reduce((sum, pass) => sum + pass.length - 1, 0);
     const captureSpeed = cameraStops ? 0 : photos ? c.captureSpeed : null;
-    const stops = positions * PhotoPace.stopSeconds(speed, captureSpeed, spacing.photo, interval);
+    // Llega mirando hacia donde vuela desde `from`.
+    const arrival = from && Geo.distance(from, passes[0][0]) > 1 ? Geo.bearing(from, passes[0][0]) : null;
+    const segments = CorridorPlanner.timing(c, passes, speed, photos ? spacing.photo : null, captureSpeed, interval, arrival);
     return {
       passes,
       path,
@@ -1073,12 +1081,86 @@ export const CorridorPlanner = {
       positions: photos ? positions : 0,
       photoCount: photos ? positions * shotsOf(c.photoType) : 0,
       lengthMeters: length,
-      durationSeconds: length / speed + segments * CORRIDOR_TURN_SECONDS + stops,
+      durationSeconds: segments.reduce((a, b) => a + b, 0),
       gsdCmPerPx: MapPlanner.gsd(cameraFor(c), c.altitude),
       centerMeters: Geo.pathLength(c.path),
       captureSpeed,
       cameraStops,
+      // Segundos de cada parte de `path` (cada tramo de una pasada y cada cambio de pasada) como los
+      // vuela el piloto automático.
+      segmentSeconds: segments,
     };
+  },
+
+  /**
+   * Las fotos de un tramo que va de `start` a `end` metros desde el inicio de su pasada, una cada
+   * `spacing` m contados desde ese inicio, en metros desde el inicio del tramo. Una foto justo en
+   * la esquina va en el tramo que empieza ahí, salvo al final de la pasada (`last`). Igual que en
+   * Corridor.kt y en el piloto automático del teléfono.
+   */
+  segmentPhotos(start, end, spacing, last) {
+    const first = Math.ceil(start / spacing - 1e-9);
+    const final = last ? Math.floor(end / spacing + 1e-9) : Math.ceil(end / spacing - 1e-9) - 1;
+    const out = [];
+    for (let k = first; k <= final; k++) out.push(k * spacing - start);
+    return out;
+  },
+
+  /**
+   * Cuánto tarda cada parte del recorrido, como lo vuela el piloto automático del teléfono
+   * (FlightCompiler.corridorSteps): cada tramo de una pasada arranca y frena, mirando hacia donde
+   * va (si cambia de rumbo, gira quieto antes); de una pasada a la siguiente va de lado a la
+   * velocidad máxima, ya mirando hacia donde sigue. Las fotos, como en el mapa: frenando a
+   * `captureSpeed` en cada una, o deteniéndose (0) y disparando cuando la cámara puede.
+   * `spacing`: metros entre fotos (null = sin fotos); `arrival`: rumbo con el que llega.
+   */
+  timing(c, passes, speed, spacing, captureSpeed, interval, arrival) {
+    const turn = (from, to) => (from === null || to === null ? 0 : MotionTimes.turn(angleDifference(from, to)));
+    const segments = [];
+    let heading = arrival;
+    let clock = 0;
+    let lastShot = null;
+    const slow = spacing !== null ? PhotoPace.stopSeconds(speed, captureSpeed, spacing, interval) : 0;
+    passes.forEach((pass, p) => {
+      if (p > 0) {
+        let seconds = 0;
+        const gap = Geo.distance(passes[p - 1].at(-1), pass[0]);
+        if (gap > MotionTimes.ARRIVAL) {
+          const k = pass.findIndex((a, i) => i < pass.length - 1 && Geo.distance(a, pass[i + 1]) > 2);
+          const ahead = k >= 0 ? Geo.bearing(pass[k], pass[k + 1]) : null;
+          seconds += turn(heading, ahead) + MotionTimes.straight(gap, c.maxSpeed);
+          if (ahead !== null) heading = ahead;
+        }
+        segments.push(seconds);
+        clock += seconds;
+      }
+      let walked = 0;
+      for (let i = 0; i < pass.length - 1; i++) {
+        const length = Geo.distance(pass[i], pass[i + 1]);
+        const bearing = length > 2 ? Geo.bearing(pass[i], pass[i + 1]) : null;
+        let seconds = turn(heading, bearing);
+        if (bearing !== null) heading = bearing;
+        const photos = spacing !== null ? CorridorPlanner.segmentPhotos(walked, walked + length, spacing, i === pass.length - 2) : [];
+        if (captureSpeed === 0 && photos.length) {
+          // De foto en foto: frena, dispara cuando la cámara puede, espera a que guarde y sigue.
+          let previous = 0;
+          for (const d of photos) {
+            const hop = d - previous > MotionTimes.ARRIVAL ? MotionTimes.straight(d - previous, speed) : 0;
+            const shot = Math.max(clock + seconds + hop, lastShot === null ? 0 : lastShot + interval);
+            seconds = shot - clock + MotionTimes.CAMERA_DONE;
+            lastShot = shot;
+            previous = d;
+          }
+          if (length - previous > MotionTimes.ARRIVAL) seconds += MotionTimes.straight(length - previous, speed);
+        } else {
+          seconds += MotionTimes.straight(length, speed) + photos.length * slow;
+        }
+        segments.push(seconds);
+        clock += seconds;
+        walked += length;
+      }
+    });
+    return segments;
   },
 
   /** El borde del corredor (el lado izquierdo de ida y el derecho de vuelta), o vacío sin ancho. */
@@ -1225,12 +1307,14 @@ function facadePolygon(c, pr, spacing, standoff, from) {
 
 /** Las paradas de una fachada, igual que FacadePlanner en Kotlin. */
 export const FacadePlanner = {
-  /** Subida y bajada entre filas (m/s). */
-  CLIMB_SPEED: 2,
-  /** Segundos para frenar y quedarse quieto en cada parada. */
-  SETTLE_SECONDS: 2,
-  /** Segundos para disparar y guardar la foto en cada parada. */
-  PHOTO_SECONDS: 3,
+  /**
+   * Quieto en la parada antes de disparar (PanoramaMotion en el teléfono): en la primera espera
+   * además a que el gimbal llegue a su ángulo; en las demás ya está ahí.
+   */
+  FIRST_PHOTO_WAIT: 2,
+  PHOTO_WAIT: 1,
+  /** Después de disparar, lo que espera a que la cámara guarde la foto antes de seguir. */
+  PHOTO_SAVE: 1.2,
   /** Más paradas que esto no caben en un vuelo (una cara marcada con el mapa muy alejado). */
   MAX_STATIONS: 3000,
 
@@ -1288,21 +1372,23 @@ export const FacadePlanner = {
     const stations = order.map(([i, j]) => ({ position: pr.toGeo(columns[i].position), altitude: levels[j], heading: columns[i].heading, column: i, row: j }));
 
     let length = 0;
-    let seconds = 0;
-    if (face.entry) {
-      const h = lengthV(sub(columns[order[0][0]].position, face.entry));
-      length += h;
-      seconds += h / Math.max(0.5, c.speed);
-    }
+    if (face.entry) length += lengthV(sub(columns[order[0][0]].position, face.entry));
     for (let k = 1; k < order.length; k++) {
       const [a, b] = [order[k - 1], order[k]];
-      const h = lengthV(sub(columns[b[0]].position, columns[a[0]].position));
-      const v = Math.abs(levels[b[1]] - levels[a[1]]);
-      length += h + v;
-      seconds += h / Math.max(0.5, c.speed) + v / FacadePlanner.CLIMB_SPEED + FacadePlanner.SETTLE_SECONDS;
+      length += lengthV(sub(columns[b[0]].position, columns[a[0]].position)) + Math.abs(levels[b[1]] - levels[a[1]]);
     }
     const photos = c.captureMode === "photo";
-    if (photos) seconds += stations.length * FacadePlanner.PHOTO_SECONDS;
+    // Llega mirando hacia donde vuela desde `from`.
+    const target = face.entry ?? columns[order[0][0]].position;
+    const arrival = here && lengthV(sub(target, here)) > 1 ? bearingOfV(sub(target, here)) : null;
+    const timing = FacadePlanner.timing(
+      c,
+      order.map(([i, j]) => [columns[i].position, levels[j]]),
+      order.map(([i]) => columns[i].heading),
+      face.entry,
+      arrival,
+      photos,
+    );
     const entry = face.entry ? pr.toGeo(face.entry) : null;
     const path = [];
     for (const p of [...(entry ? [entry] : []), ...stations.map((s) => s.position)]) {
@@ -1320,9 +1406,56 @@ export const FacadePlanner = {
       faceMeters: face.meters,
       photoCount: photos ? stations.length * shotsOf(c.photoType) : 0,
       lengthMeters: length,
-      durationSeconds: seconds,
+      durationSeconds: timing.moves.reduce((a, b) => a + b, 0) + timing.stops.reduce((a, b) => a + b, 0),
       gsdCmPerPx: MapPlanner.gsd(cameraFor(c), c.distance),
+      // Segundos de cada movimiento (de la entrada a la primera parada, si la hay, y de parada en
+      // parada) y quieto en cada parada para la foto, como los vuela el piloto automático.
+      moveSeconds: timing.moves,
+      stopSeconds: timing.stops,
     };
+  },
+
+  /**
+   * Cuánto tarda cada movimiento y cada foto, como lo vuela el piloto automático del teléfono
+   * (FlightCompiler.facadeSteps): de una parada a la siguiente, si hay que cambiar de altura sube
+   * o baja primero donde está, gira hacia la cara si cambia y va de lado arrancando y frenando
+   * (encima de la anterior, sube y gira a la vez). En cada parada espera quieto, dispara cuando la
+   * cámara puede (nunca antes del tiempo mínimo desde la anterior) y espera a que guarde.
+   * `stops`: [posición en el plano local, altura] de cada parada en orden; `entry`: de dónde llega
+   * a la primera; `arrival`: el rumbo con el que llega. Igual que FacadePlanner.timing en Facade.kt.
+   */
+  timing(c, stops, headings, entry, arrival, photos) {
+    const moves = [];
+    const waits = [];
+    const interval = minPhotoInterval(c.photoSize);
+    let clock = 0;
+    let lastShot = null;
+    const firstTurn = arrival !== null ? MotionTimes.turn(angleDifference(arrival, headings[0])) : 0;
+    if (entry) {
+      moves.push(firstTurn + MotionTimes.straight(lengthV(sub(stops[0][0], entry)), c.speed));
+      clock += moves.at(-1);
+    }
+    stops.forEach(([position, altitude], i) => {
+      if (i > 0) {
+        const [from, fromAltitude] = stops[i - 1];
+        const h = lengthV(sub(position, from));
+        const v = Math.abs(altitude - fromAltitude);
+        const turn = MotionTimes.turn(angleDifference(headings[i - 1], headings[i]));
+        moves.push(h > MotionTimes.ARRIVAL ? MotionTimes.climb(v) + turn + MotionTimes.straight(h, c.speed) : Math.max(MotionTimes.climb(v), turn));
+        clock += moves.at(-1);
+      }
+      // Sin entrada, el primer giro hacia la cara lo hace en la parada.
+      const turn = i === 0 && !entry ? firstTurn : 0;
+      if (photos) {
+        const shot = Math.max(clock + turn + (i === 0 ? FacadePlanner.FIRST_PHOTO_WAIT : FacadePlanner.PHOTO_WAIT), lastShot === null ? 0 : lastShot + interval);
+        waits.push(shot + FacadePlanner.PHOTO_SAVE - clock);
+        lastShot = shot;
+      } else {
+        waits.push(turn);
+      }
+      clock += waits.at(-1);
+    });
+    return { moves, stops: waits };
   },
 
   /** El círculo de una estructura redonda, para dibujarla. */
@@ -3145,33 +3278,20 @@ export const FlightPreview = {
       if (here) transit(here, points[0], `Hacia ${label}`, item.approach?.via ?? []);
       const info = { label, kind: "route", component };
       if (component.type === "facade") {
-        // De parada en parada, mirando a la cara, con la foto quieto en cada una.
-        const speed = Math.max(0.5, component.speed);
+        // De parada en parada, mirando a la cara, con la foto quieto en cada una y los tiempos con
+        // los que lo vuela el piloto automático.
         const shotsEach = component.captureMode === "photo" ? shotsOf(component.photoType) : 0;
-        const moves = [];
+        let move = 0;
+        if (route.entry && points.length > 1) push(points[0], points[1], route.moveSeconds[move++] ?? 0, { ...info, facing: route.stations[0].heading });
         let previous = null;
-        if (route.entry) {
-          moves.push([points[0], points[1], Geo.distance(points[0].position, points[1].position) / speed, { ...info, facing: route.stations[0].heading }, 0]);
-        }
-        route.stations.forEach((station) => {
+        route.stations.forEach((station, i) => {
           const at = { position: station.position, altitude: station.altitude };
-          if (previous) {
-            const seconds =
-              Geo.distance(previous.position, at.position) / speed +
-              Math.abs(at.altitude - previous.altitude) / FacadePlanner.CLIMB_SPEED +
-              FacadePlanner.SETTLE_SECONDS;
-            moves.push([previous, at, seconds, { ...info, facing: station.heading }, 0]);
-          }
-          if (shotsEach) moves.push([at, at, FacadePlanner.PHOTO_SECONDS, { ...info, kind: "shot", facing: station.heading }, shotsEach]);
+          if (previous) push(previous, at, route.moveSeconds[move++] ?? 0, { ...info, facing: station.heading });
+          const start = time;
+          push(at, at, route.stopSeconds[i] ?? 0, { ...info, kind: shotsEach ? "shot" : "route", facing: station.heading });
+          shoot(shotsEach, at.position, start);
           previous = at;
         });
-        // Las distancias en el mapa difieren en milímetros de las del plano: que sume lo estimado.
-        const total = moves.reduce((sum, move) => sum + move[2], 0);
-        for (const [from, to, seconds, details, count] of moves) {
-          const start = time;
-          push(from, to, (seconds * route.durationSeconds) / (total || 1), details);
-          shoot(count, to.position, start);
-        }
       } else if (component.type === "commands") {
         // Uno tras otro, quieto en el punto: espera, fotos, giros y cambios de altura.
         let at = points[0];
@@ -3232,13 +3352,22 @@ export const FlightPreview = {
         const lengths = points.slice(1).map((p, i) => Geo.distance(points[i].position, p.position));
         const total = lengths.reduce((a, b) => a + b, 0);
         const start = time;
-        lengths.forEach((length, i) => {
-          const share = total > 0 ? length / total : 1 / lengths.length;
-          push(points[i], points[i + 1], route.durationSeconds * share, info);
-        });
-        // Cada foto cuando el dron pasa por su punto (la ruta se recorre a ritmo parejo).
+        // El corredor trae lo que tarda cada tramo; lo demás se recorre a ritmo parejo.
+        const seconds =
+          component.type === "corridor" && route.segmentSeconds?.length === lengths.length
+            ? route.segmentSeconds
+            : lengths.map((length) => route.durationSeconds * (total > 0 ? length / total : 1 / lengths.length));
+        const starts = [0];
+        for (const s of seconds) starts.push(starts.at(-1) + s);
+        lengths.forEach((_, i) => push(points[i], points[i + 1], seconds[i], info));
+        // Cada foto cuando el dron pasa por su punto (dentro de cada tramo, a ritmo parejo).
+        const walked = [0];
+        for (const length of lengths) walked.push(walked.at(-1) + length);
         for (const p of PhotoPoints.of(component, route)) {
-          const t = start + route.durationSeconds * (total > 0 ? p.along / total : 0);
+          let i = walked.findLastIndex((w) => w <= p.along + 1e-6);
+          i = Math.min(Math.max(i, 0), Math.max(0, lengths.length - 1));
+          const f = (lengths[i] ?? 0) > 0 ? Math.min(1, Math.max(0, (p.along - walked[i]) / lengths[i])) : 0;
+          const t = start + (starts[i] ?? 0) + (seconds[i] ?? 0) * f;
           for (let k = 0; k < p.shots; k++) shots.push({ time: t, position: p.position });
         }
       }
