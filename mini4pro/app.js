@@ -289,12 +289,17 @@ const HIDE_PHOTOS_KEY = "mini4pro.hidePhotoMarkers";
 let photoMarkers = storage.get(HIDE_PHOTOS_KEY) !== "1";
 
 /** Espacio que tapa el panel, para centrar la misión en la parte visible del mapa. */
+/** Dónde terminan los paneles a la izquierda (el del plan y, al lado, el del componente). */
+function panelsRight() {
+  return Math.max(0, ...[...document.querySelectorAll(".panel")].filter((el) => el.getClientRects().length).map((el) => el.getBoundingClientRect().right));
+}
+
 function fitPadding() {
   const padding =
     window.innerWidth <= 760
       ? // En el teléfono la vista previa esconde el panel.
         { paddingTopLeft: [24, 72], paddingBottomRight: [24, document.body.classList.contains("previewing") ? 24 : window.innerHeight * 0.52 + 32] }
-      : { paddingTopLeft: [$("panel").offsetWidth + 60, 80], paddingBottomRight: [80, 60] };
+      : { paddingTopLeft: [panelsRight() + 48, 80], paddingBottomRight: [80, 60] };
   // Con la vista previa abierta, tampoco debajo de su barra.
   const bar = $("preview-bar");
   if (!bar.hidden) padding.paddingBottomRight[1] = Math.max(padding.paddingBottomRight[1], window.innerHeight - bar.getBoundingClientRect().top + 24);
@@ -674,9 +679,13 @@ function showView(componentId) {
   selectedId = next;
   // Un deshacer puede quitar el punto abierto.
   if (selectedPoint !== null && !selected()?.points?.[selectedPoint]) selectedPoint = null;
-  $("plan-view").hidden = selectedId !== null;
+  // El plan queda a la vista; el componente se abre en su panel (al lado, si cabe).
+  $("plan-view").hidden = false;
   $("component-view").hidden = selectedId === null;
+  document.body.classList.toggle("component-open", selectedId !== null);
   $("add-menu")?.remove();
+  // Las ayudas del panel anterior son de otro componente: buildPanel arma las nuevas.
+  helpUpdaters.length = 0;
   history.replaceState(null, "", selectedId ? `#m/${current.id}/${selectedId}` : `#m/${current.id}`);
   refresh();
   buildPanel();
@@ -706,6 +715,7 @@ function closeEditor() {
   map.doubleClickZoom.enable();
   $("plan-view").hidden = true;
   $("component-view").hidden = true;
+  document.body.classList.remove("component-open");
   $("list-view").hidden = false;
   $("edit-tools").hidden = true;
   $("map-hint").hidden = true;
@@ -827,21 +837,26 @@ function statsHtml(stats) {
 }
 
 function renderStats() {
+  renderPlanStats();
   const component = selected();
-  if (!component) {
-    const r = planResult;
-    const n = current.components.length;
-    const parts = [`${n} ${n === 1 ? "componente" : "componentes"}`];
-    if (r.flown === 0) parts.push("sin área todavía");
-    else parts.push(`${formatDuration(r.durationSeconds)} en total`);
-    $("plan-summary").textContent = n === 0 ? "Sin componentes: añade uno" : parts.join(" · ");
-    $("plan-stats").innerHTML = statsHtml([
-      ["Duración", r.flown ? formatDuration(r.durationSeconds) : "—"],
-      ["Distancia", r.flown ? distanceText(r.lengthMeters) : "—"],
-      ["Fotos", r.photoCount ? String(r.photoCount) : "—"],
-    ]);
-    return;
-  }
+  if (component) renderComponentStats(component);
+}
+
+function renderPlanStats() {
+  const r = planResult;
+  const n = current.components.length;
+  const parts = [`${n} ${n === 1 ? "componente" : "componentes"}`];
+  if (r.flown === 0) parts.push("sin área todavía");
+  else parts.push(`${formatDuration(r.durationSeconds)} en total`);
+  $("plan-summary").textContent = n === 0 ? "Sin componentes: añade uno" : parts.join(" · ");
+  $("plan-stats").innerHTML = statsHtml([
+    ["Duración", r.flown ? formatDuration(r.durationSeconds) : "—"],
+    ["Distancia", r.flown ? distanceText(r.lengthMeters) : "—"],
+    ["Fotos", r.photoCount ? String(r.photoCount) : "—"],
+  ]);
+}
+
+function renderComponentStats(component) {
   $("component-summary").textContent = componentSummary(component);
   const result = selectedItem()?.result;
   let stats;
@@ -1633,38 +1648,92 @@ const parse = (text) => {
   return text.trim() === "" || !Number.isFinite(value) ? null : value;
 };
 
-/** Qué muestra el panel ahora, para no conservar el desplazamiento al pasar a otro componente. */
-let panelShown = null;
-
+/**
+ * Arma los paneles: el del plan siempre y el del componente abierto. Cada uno conserva el desplazamiento
+ * mientras muestra lo mismo (al pasar a otro componente vuelve arriba).
+ */
 function buildPanel() {
-  const container = selectedId ? $("component-params") : $("plan-body");
-  const shown = `${current.id}/${selectedId}/${selectedPoint}`;
-  const scroll = shown === panelShown ? container.scrollTop : 0;
-  panelShown = shown;
-  container.replaceChildren();
   helpUpdaters.length = 0;
   for (const key of Object.keys(fieldSetters)) delete fieldSetters[key];
+  fillPanel($("plan-body"), current.id, () => {
+    if (document.activeElement !== $("plan-name")) $("plan-name").value = current.name;
+    buildPlanBody($("plan-body"));
+  });
   const component = selected();
   if (component) {
-    buildComponentHeader(component);
-    if (selectedPoint === null) partsRow(container, component);
-    if (component.type === "map") buildMapParams(container, component);
-    else if (component.type === "corridor") buildCorridorParams(container, component);
-    else if (component.type === "orbit") buildOrbitParams(container, component);
-    else if (component.type === "waypoints" && component.points[selectedPoint]) buildWaypointParams(container, component, selectedPoint);
-    else if (component.type === "waypoints") buildWaypointsParams(container, component);
-    else if (component.type === "photo") buildPhotoParams(container, component);
-    else if (component.type === "pano") buildPanoParams(container, component);
-    else if (component.type === "facade") buildFacadeParams(container, component);
-    else if (component.type === "commands") buildCommandsParams(container, component);
-    else if (component.type === "zone") buildZoneParams(container, component);
-    else buildUnknownParams(container, component);
-  } else {
-    $("plan-name").value = current.name;
-    buildPlanBody(container);
+    const container = $("component-params");
+    fillPanel(container, `${current.id}/${selectedId}/${selectedPoint}`, () => {
+      buildComponentHeader(component);
+      if (selectedPoint === null) partsRow(container, component);
+      if (component.type === "map") buildMapParams(container, component);
+      else if (component.type === "corridor") buildCorridorParams(container, component);
+      else if (component.type === "orbit") buildOrbitParams(container, component);
+      else if (component.type === "waypoints" && component.points[selectedPoint]) buildWaypointParams(container, component, selectedPoint);
+      else if (component.type === "waypoints") buildWaypointsParams(container, component);
+      else if (component.type === "photo") buildPhotoParams(container, component);
+      else if (component.type === "pano") buildPanoParams(container, component);
+      else if (component.type === "facade") buildFacadeParams(container, component);
+      else if (component.type === "commands") buildCommandsParams(container, component);
+      else if (component.type === "zone") buildZoneParams(container, component);
+      else buildUnknownParams(container, component);
+    });
   }
-  container.scrollTop = scroll;
   helpUpdaters.forEach((update) => update());
+}
+
+function fillPanel(container, shown, build) {
+  const scroll = container.dataset.shown === shown ? container.scrollTop : 0;
+  container.dataset.shown = shown;
+  container.replaceChildren();
+  build();
+  foldSections(container);
+  container.scrollTop = scroll;
+}
+
+/** Secciones plegadas (por título), como en Dronelink; se recuerdan en este navegador. */
+const FOLDED_KEY = "mini4pro.foldedSections";
+const folded = new Set(
+  (() => {
+    try {
+      return JSON.parse(storage.get(FOLDED_KEY) || "[]");
+    } catch {
+      return [];
+    }
+  })(),
+);
+
+/** Junta lo que sigue a cada título de sección en un bloque que se pliega al tocar el título. */
+function foldSections(container) {
+  for (const title of [...container.children].filter((el) => el.classList.contains("section-title"))) {
+    const body = document.createElement("div");
+    body.className = "section-body";
+    while (title.nextElementSibling && !title.nextElementSibling.classList.contains("section-title")) body.append(title.nextElementSibling);
+    title.after(body);
+    const key = title.textContent;
+    title.classList.add("foldable");
+    title.tabIndex = 0;
+    title.setAttribute("role", "button");
+    const apply = () => {
+      const off = folded.has(key);
+      title.classList.toggle("folded", off);
+      title.setAttribute("aria-expanded", String(!off));
+      title.title = off ? "Mostrar" : "Plegar";
+      body.hidden = off;
+    };
+    const toggle = () => {
+      if (folded.has(key)) folded.delete(key);
+      else folded.add(key);
+      storage.set(FOLDED_KEY, JSON.stringify([...folded]));
+      apply();
+    };
+    title.addEventListener("click", toggle);
+    title.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      toggle();
+    });
+    apply();
+  }
 }
 
 /** Texto de ayuda suelto dentro de una sección. */
@@ -1986,13 +2055,18 @@ function buildPlanBody(body) {
   current.components.forEach((component, index) => {
     const card = document.createElement("button");
     card.type = "button";
-    card.className = `component-card${component.enabled ? "" : " off"}`;
+    card.className = `component-card${component.enabled ? "" : " off"}${component.id === selectedId ? " selected" : ""}`;
     card.innerHTML = `
       <span class="component-icon"><svg><use href="#i-${typeIcon(component)}" /></svg><span class="n">${index + 1}</span></span>
       <span class="body"><span class="name"></span><span class="meta"></span></span>
       <svg class="chevron"><use href="#i-chevron" /></svg>`;
-    card.querySelector(".name").textContent = componentName(component);
-    card.querySelector(".meta").textContent = componentSummary(component) + (component.enabled || component.type === "zone" ? "" : " · no se vuela");
+    const meta = card.querySelector(".meta");
+    const refreshCard = () => {
+      card.querySelector(".name").textContent = componentName(component);
+      meta.textContent = componentSummary(component) + (component.enabled || component.type === "zone" ? "" : " · no se vuela");
+    };
+    refreshCard();
+    helpUpdaters.push(refreshCard);
     card.addEventListener("click", () => showView(component.id));
     body.append(card);
   });
@@ -2056,22 +2130,6 @@ function buildPlanBody(body) {
       buildPanel();
     });
   }
-
-  section(body, "DIVIDIR Y UNIR");
-  buttonRow(body, [
-    ["Dividir por tiempo", planResult?.flown ? () => splitPlanDialog() : null],
-    ["Unir con otras", () => joinDialog()],
-  ]);
-  note(body, "Como en Dronelink: varias misiones que caben cada una en una batería (todas con este despegue), o una sola con los componentes de varias. Esta queda igual.");
-
-  section(body, "ARCHIVO");
-  buttonRow(body, [
-    ["Exportar KMZ", hasGeometry(current) ? () => exportPlan(true) : null],
-    ["Exportar KML", hasGeometry(current) ? () => exportPlan(false) : null],
-  ]);
-  note(body, "Para verla en 3D en Google Earth. El archivo trae la misión entera: al importarlo aquí o en el teléfono queda igual.");
-  buttonRow(body, [["Exportar a Dronelink", hasGeometry(current) ? () => exportDronelinkFile() : null]]);
-  note(body, "Un archivo .dronelink: en la web de Dronelink usa Importar y elígelo. Queda como un plan nuevo de Dronelink.");
 }
 
 /**
@@ -2137,9 +2195,10 @@ function toggleAddMenu(anchor, items, after = anchor) {
   const menu = document.createElement("div");
   menu.id = "add-menu";
   menu.className = "add-menu";
-  for (const [icon, title, detail, action] of items) {
+  for (const [icon, title, detail, action, { danger = false } = {}] of items) {
     const button = document.createElement("button");
     button.type = "button";
+    if (danger) button.className = "danger";
     button.innerHTML = `<svg><use href="#i-${icon}" /></svg><span><b></b><small></small></span>`;
     button.querySelector("b").textContent = title;
     button.querySelector("small").textContent = detail;
@@ -3423,7 +3482,7 @@ function withTerrain(c, text) {
 
 const CHART_DRONE = "#2b8ff2";
 const CHART_GROUND = "#b5792a";
-const CHART_SURFACE = "#12171c";
+const chartSurface = () => getComputedStyle(document.documentElement).getPropertyValue("--panel-solid").trim() || "#12171c";
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 /** Números redondos para el eje: unos 4 entre `low` y `high`. */
@@ -3508,8 +3567,8 @@ function renderTerrainChart(box, c) {
 
   // La línea que sigue al puntero (o a las flechas del teclado) y lo que hay en ese punto.
   const cursor = svgEl("line", { y1: pad.top, y2: height - pad.bottom, class: "cursor", visibility: "hidden" });
-  const groundDot = svgEl("circle", { r: 4, fill: CHART_GROUND, stroke: CHART_SURFACE, "stroke-width": 2, visibility: "hidden" });
-  const droneDot = svgEl("circle", { r: 4, fill: CHART_DRONE, stroke: CHART_SURFACE, "stroke-width": 2, visibility: "hidden" });
+  const groundDot = svgEl("circle", { r: 4, fill: CHART_GROUND, stroke: chartSurface(), "stroke-width": 2, visibility: "hidden" });
+  const droneDot = svgEl("circle", { r: 4, fill: CHART_DRONE, stroke: chartSurface(), "stroke-width": 2, visibility: "hidden" });
   svg.append(cursor, groundDot, droneDot);
   const tip = document.createElement("div");
   tip.className = "terrain-tip";
@@ -4070,7 +4129,7 @@ function duplicateMission(plan) {
   return copy;
 }
 
-$("plan-duplicate").addEventListener("click", () => {
+function duplicateCurrent() {
   if (!current) return;
   if (!hasGeometry(current)) return toast("Primero marca la misión en el mapa", true);
   // Los cambios ya están guardados: se sigue editando la copia y la original queda como está.
@@ -4078,9 +4137,9 @@ $("plan-duplicate").addEventListener("click", () => {
   closeEditor();
   openPlan(copy.id);
   toast(`Ahora editas «${copy.name}»: la original quedó igual`);
-});
+}
 
-$("plan-delete").addEventListener("click", () => {
+function deleteCurrent() {
   if (!current || !confirm(`¿Borrar «${current.name}»? También se borra del teléfono.`)) return;
   const id = current.id;
   if (state.shas[id]) state.deleted[id] = current.name;
@@ -4090,6 +4149,26 @@ $("plan-delete").addEventListener("click", () => {
   current = { ...current, components: [] }; // Para que closeEditor no la vuelva a guardar.
   closeEditor();
   scheduleSync();
+}
+
+/** Lo que en Dronelink está en el "…" del plan: dividir, unir, duplicar, exportar y borrar. */
+function planMenuItems() {
+  const shaped = hasGeometry(current);
+  const needsShape = (action) => () => (shaped ? action() : toast("Primero marca la misión en el mapa", true));
+  return [
+    ["split", "Dividir por tiempo de vuelo", "Varias misiones que caben cada una en una batería, con este despegue", () => (planResult?.flown ? splitPlanDialog() : toast("Primero marca la misión en el mapa", true))],
+    ["join", "Unir con otras misiones", "Una sola con los componentes de varias, por cercanía", () => joinDialog()],
+    ["copy", "Duplicar misión", "Una copia aparte para probar otros parámetros; esta queda igual", () => duplicateCurrent()],
+    ["download", "Exportar KMZ", "Para verla en 3D en Google Earth; trae la misión entera", needsShape(() => exportPlan(true))],
+    ["download", "Exportar KML", "Lo mismo sin comprimir: al importarlo aquí o en el teléfono queda igual", needsShape(() => exportPlan(false))],
+    ["download", "Exportar a Dronelink", "Un archivo .dronelink: en la web de Dronelink usa Importar", needsShape(() => exportDronelinkFile())],
+    ["delete", "Borrar misión", "También se borra del teléfono", () => deleteCurrent(), { danger: true }],
+  ];
+}
+
+$("plan-more").addEventListener("click", (event) => {
+  event.stopPropagation();
+  if (current) toggleAddMenu($("plan-more"), planMenuItems(), $("plan-more").closest("header"));
 });
 
 $("plan-name").addEventListener("input", (event) => {
@@ -4179,6 +4258,31 @@ document.addEventListener("click", (event) => {
 });
 setBase(baseLayers[storage.get(BASE_KEY)] ? storage.get(BASE_KEY) : "bing");
 setLabels(storage.get(LABELS_KEY) !== "0");
+
+/** Tema de la web, como en Dronelink: el del sistema (por defecto), claro u oscuro. */
+const THEME_KEY = "mini4pro.theme";
+const THEMES = { system: "Sistema", light: "Claro", dark: "Oscuro" };
+const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+const themeChoice = () => (THEMES[storage.get(THEME_KEY)] ? storage.get(THEME_KEY) : "system");
+
+function applyTheme() {
+  const choice = themeChoice();
+  const dark = choice === "dark" || (choice === "system" && darkQuery.matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#0b0e11" : "#eef1f5");
+  document.querySelectorAll("#layer-menu [data-theme-choice]").forEach((b) => b.classList.toggle("selected", b.dataset.themeChoice === choice));
+}
+
+function setTheme(choice) {
+  storage.set(THEME_KEY, choice);
+  applyTheme();
+  // La gráfica del terreno toma sus colores al dibujarse.
+  if (current) buildPanel();
+}
+
+document.querySelectorAll("#layer-menu [data-theme-choice]").forEach((button) => button.addEventListener("click", () => setTheme(button.dataset.themeChoice)));
+darkQuery.addEventListener("change", applyTheme);
+applyTheme();
 
 document.addEventListener("keydown", (event) => {
   const active = document.activeElement;
@@ -4409,74 +4513,250 @@ document.querySelectorAll("#preview-bar [data-speed]").forEach((button) =>
   }),
 );
 
-// ---------- Buscar lugares ----------
+// ---------- Buscador (Ctrl+K): misiones, componentes, acciones y lugares ----------
 
+/**
+ * Como el Ctrl+K de la web nueva de Dronelink: un solo cuadro para abrir una misión o un componente,
+ * hacer algo (nueva misión, ver el vuelo, exportar, tema, capas…) o ir a un lugar o a unas coordenadas.
+ */
 let searchTimer = null;
 let searchResults = [];
+let searchActive = 0;
+let placeResults = [];
 const searchInput = $("search-input");
 const resultsBox = $("search-results");
+const plain = (text) =>
+  String(text ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+$("search-kbd").textContent = IS_MAC ? "⌘K" : "Ctrl K";
 
-function showResults(results) {
-  searchResults = results;
-  resultsBox.replaceChildren(
-    ...results.map((result) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = result.label;
-      button.addEventListener("click", () => goToResult(result));
-      return button;
-    }),
-  );
-  resultsBox.hidden = results.length === 0;
+/** Las acciones que tienen sentido ahora: [ícono, nombre, palabras extra, acción]. */
+function searchActions() {
+  const actions = [];
+  const add = (icon, label, words, run) => actions.push({ group: "Acciones", icon, label, words, run });
+  const fresh = (component) => () => {
+    if (current) closeEditor();
+    newMission(component());
+  };
+  if (current) {
+    if (planResult?.flown) add("play", "Ver el vuelo", "vista previa animacion reproducir simular", () => openPreview());
+    for (const [icon, title, detail, action] of planMenuItems()) add(icon, title, detail, action);
+    add("undo", "Deshacer", "atras ctrl z", () => undo());
+    add("redo", "Rehacer", "ctrl y", () => redo());
+    const component = selected();
+    if (component?.type === "map") add("split", "Dividir el mapa en partes", "partes baterias cortar", () => splitMapDialog(component));
+    add("back", "Volver a la lista de misiones", "cerrar salir listo", () => closeEditor());
+    const kinds = [
+      ["grid", "Mapa", newMapComponent],
+      ["corridor", "Corredor", newCorridorComponent],
+      ["orbit", "Órbita", newOrbitComponent],
+      ["waypoints", "Waypoints", newWaypointsComponent],
+      ["camera", "Foto", newPhotoComponent],
+      ["pano", "Panorámica", newPanoComponent],
+      ["facade", "Fachada", newFacadeComponent],
+      ["inspection", "Inspección", () => newFacadeComponent("polygon")],
+      ["commands", "Comandos", newCommandsComponent],
+      ["zone", "Zona restringida", newZoneComponent],
+    ];
+    for (const [icon, name, make] of kinds) add(icon, `Añadir ${name.toLowerCase()} a esta misión`, "componente nuevo agregar", () => addComponent(make()));
+  }
+  add("grid", "Nuevo mapa", "mision area fotos crear", fresh(newMapComponent));
+  add("orbit", "Nueva órbita", "mision circulo crear", fresh(newOrbitComponent));
+  add("corridor", "Nuevo corredor", "mision rio camino crear", fresh(newCorridorComponent));
+  add("waypoints", "Nuevos waypoints", "mision puntos recorrido crear", fresh(newWaypointsComponent));
+  add("camera", "Nueva foto", "mision crear", fresh(newPhotoComponent));
+  add("pano", "Nueva panorámica", "mision crear", fresh(newPanoComponent));
+  add("facade", "Nueva fachada", "mision edificio crear", fresh(newFacadeComponent));
+  add("inspection", "Nueva inspección", "mision torre tanque crear", fresh(() => newFacadeComponent("polygon")));
+  add("upload", "Importar KML, KMZ o Dronelink", "archivo abrir google earth", () => {
+    if (current) closeEditor();
+    importKml("plan");
+  });
+  add("cloud", "Sincronización con el teléfono", "github token qr conectar", () => $("sync-chip").click());
+  add("fit", current ? "Ver toda la misión" : "Ver todas las misiones", "encuadrar zoom", () => $("tool-fit").click());
+  add("gps", "Ir a mi ubicación", "gps donde estoy", () => $("tool-locate").click());
+  add("camera", photoMarkers ? "Esconder los puntos de las fotos" : "Ver los puntos de las fotos", "fotos marcas", () => setPhotoMarkers(!photoMarkers));
+  for (const [key, name] of Object.entries(THEMES)) {
+    if (key !== themeChoice()) add(key === "light" ? "sun" : key === "dark" ? "moon" : "theme", `Tema: ${name.toLowerCase()}`, "apariencia modo color claro oscuro sistema", () => setTheme(key));
+  }
+  add("labels", "Imágenes de Bing", "capa mapa satelite", () => setBase("bing"));
+  add("labels", "Imágenes de Esri", "capa mapa satelite world imagery", () => setBase("esri"));
+  add("labels", map.hasLayer(labels) ? "Esconder los nombres de lugares" : "Ver los nombres de lugares", "capa etiquetas", () => setLabels(!map.hasLayer(labels)));
+  add("gps", "PPK: posición corregida de las fotos", "ppk rinex emlid", () => (location.href = "ppk.html"));
+  return actions;
+}
+
+function searchItems(query) {
+  const words = plain(query).split(/\s+/).filter(Boolean);
+  const matches = (...texts) => {
+    const haystack = plain(texts.join(" "));
+    return words.every((word) => haystack.includes(word));
+  };
+  const items = [];
+  if (current) {
+    current.components.forEach((component, index) => {
+      if (!matches(componentName(component), typeName(component), componentSummary(component))) return;
+      items.push({
+        group: "En esta misión",
+        icon: typeIcon(component),
+        label: `${index + 1}. ${componentName(component)}`,
+        detail: componentSummary(component),
+        run: () => {
+          showView(component.id);
+          const points = componentPoints(component);
+          if (points.length) fitTo(points);
+        },
+      });
+    });
+  }
+  const plans = sortedPlans().filter((plan) => plan.id !== current?.id && matches(plan.name, summary(plan)));
+  for (const plan of plans.slice(0, words.length ? 8 : 5)) {
+    items.push({
+      group: "Misiones",
+      icon: planIcon(plan),
+      label: plan.name,
+      detail: summary(plan),
+      run: () => {
+        if (current) closeEditor();
+        openPlan(plan.id);
+      },
+    });
+  }
+  const actions = searchActions().filter((action) => matches(action.label, action.words));
+  items.push(...actions.slice(0, words.length ? 10 : 6));
+  return items;
+}
+
+function renderSearch() {
+  const query = searchInput.value.trim();
+  searchResults = [...searchItems(query), ...placeResults];
+  searchActive = Math.min(searchActive, Math.max(0, searchResults.length - 1));
+  const nodes = [];
+  let group = null;
+  searchResults.forEach((item, index) => {
+    if (item.group !== group) {
+      group = item.group;
+      const title = document.createElement("div");
+      title.className = "search-group";
+      title.textContent = group;
+      nodes.push(title);
+    }
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `search-item${index === searchActive ? " active" : ""}${item.place ? " place" : ""}`;
+    button.innerHTML = `<svg><use href="#i-${item.icon ?? "search"}" /></svg><span><b></b><small></small></span>`;
+    button.querySelector("b").textContent = item.label;
+    button.querySelector("small").textContent = item.detail ?? "";
+    button.addEventListener("mousedown", (event) => event.preventDefault());
+    button.addEventListener("click", () => runSearch(item));
+    button.addEventListener("mousemove", () => {
+      if (searchActive === index) return;
+      searchActive = index;
+      resultsBox.querySelectorAll(".search-item").forEach((b, i) => b.classList.toggle("active", i === index));
+    });
+    nodes.push(button);
+  });
+  if (!nodes.length && query) {
+    const empty = document.createElement("div");
+    empty.className = "search-empty";
+    empty.textContent = query.length < 3 ? "Escribe un poco más para buscar lugares" : "Buscando lugares…";
+    nodes.push(empty);
+  }
+  resultsBox.replaceChildren(...nodes);
+  resultsBox.hidden = nodes.length === 0;
+}
+
+function closeSearch() {
+  clearTimeout(searchTimer);
+  searchInput.value = "";
+  placeResults = [];
+  searchActive = 0;
+  resultsBox.hidden = true;
+  searchInput.blur();
+}
+
+function runSearch(item) {
+  closeSearch();
+  if (item.run) item.run();
+  else goToResult(item);
 }
 
 function goToResult(result) {
-  resultsBox.hidden = true;
-  searchInput.blur();
   if (result.bounds) map.fitBounds(result.bounds, { ...fitPadding(), maxZoom: 18 });
   else map.setView(result.center, 18);
 }
 
-searchInput.addEventListener("input", () => {
+function searchPlaces(query) {
   clearTimeout(searchTimer);
-  const query = searchInput.value.trim();
-  if (query.length < 3) return showResults([]);
+  placeResults = [];
+  if (query.length < 3) return;
   const coords = query.match(/^(-?\d+(?:[.,]\d+)?)\s*[,;\s]\s*(-?\d+(?:[.,]\d+)?)$/);
   if (coords) {
     const lat = Number(coords[1].replace(",", "."));
     const lon = Number(coords[2].replace(",", "."));
-    if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) return showResults([{ label: `Ir a ${lat}, ${lon}`, center: [lat, lon] }]);
+    if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) placeResults = [{ group: "Lugares", icon: "gps", place: true, label: `Ir a ${lat}, ${lon}`, center: [lat, lon] }];
+    return;
   }
   searchTimer = setTimeout(async () => {
     try {
       const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=es&q=${encodeURIComponent(query)}`;
       const results = await (await fetch(url)).json();
       if (searchInput.value.trim() !== query) return;
-      showResults(
-        results.map((r) => ({
-          label: r.display_name,
-          center: [Number(r.lat), Number(r.lon)],
-          bounds: r.boundingbox && [
-            [Number(r.boundingbox[0]), Number(r.boundingbox[2])],
-            [Number(r.boundingbox[1]), Number(r.boundingbox[3])],
-          ],
-        })),
-      );
+      placeResults = results.map((r) => ({
+        group: "Lugares",
+        icon: "search",
+        place: true,
+        label: r.display_name,
+        center: [Number(r.lat), Number(r.lon)],
+        bounds: r.boundingbox && [
+          [Number(r.boundingbox[0]), Number(r.boundingbox[2])],
+          [Number(r.boundingbox[1]), Number(r.boundingbox[3])],
+        ],
+      }));
     } catch {
-      showResults([]);
+      placeResults = [];
     }
+    if (document.activeElement === searchInput) renderSearch();
   }, 450);
+}
+
+searchInput.addEventListener("input", () => {
+  searchActive = 0;
+  searchPlaces(searchInput.value.trim());
+  renderSearch();
 });
+searchInput.addEventListener("focus", () => renderSearch());
 searchInput.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && searchResults[0]) goToResult(searchResults[0]);
-  if (event.key === "Escape") {
-    searchInput.value = "";
-    showResults([]);
-    searchInput.blur();
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    if (!searchResults.length) return;
+    searchActive = (searchActive + (event.key === "ArrowDown" ? 1 : -1) + searchResults.length) % searchResults.length;
+    renderSearch();
+    resultsBox.querySelector(".search-item.active")?.scrollIntoView({ block: "nearest" });
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    if (searchResults[searchActive]) runSearch(searchResults[searchActive]);
+  } else if (event.key === "Escape") {
+    event.stopPropagation();
+    closeSearch();
   }
 });
+searchInput.addEventListener("blur", () => setTimeout(() => {
+  if (document.activeElement !== searchInput) resultsBox.hidden = true;
+}, 150));
 document.addEventListener("click", (event) => {
   if (!$("map-search").contains(event.target)) resultsBox.hidden = true;
+});
+document.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    searchInput.focus();
+    searchInput.select();
+    renderSearch();
+  }
 });
 
 // ---------- Avisos ----------
