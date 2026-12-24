@@ -1691,6 +1691,71 @@ body.previewing .zone-warning {
   }
 }
 
+/* Dividir y unir misiones */
+.tool-result {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 12px 0 0;
+  color: var(--text) !important;
+  font-size: 13px;
+}
+
+.tool-row {
+  color: var(--text-2);
+}
+
+.tool-warn {
+  color: var(--warn);
+}
+
+.tool-note {
+  color: var(--text-3);
+}
+
+.tool-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.tool-choices label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.tool-choices input {
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
+.tool-list {
+  max-height: 260px;
+  overflow: auto;
+  padding: 4px 2px;
+}
+
+.tool-list .name {
+  color: var(--text);
+}
+
+.tool-list .dist {
+  margin-left: auto;
+  color: var(--text-3);
+}
+
+.button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .dialog-actions {
   display: flex;
   align-items: center;
