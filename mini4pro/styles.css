@@ -1,6 +1,7 @@
 :root {
+  /* Oscuro (el de siempre). El claro, abajo: cristal blanco como la web nueva de Dronelink. */
   --bg: #0b0e11;
-  --panel: rgba(16, 20, 24, 0.94);
+  --panel: rgba(16, 20, 24, 0.9);
   --panel-solid: #12171c;
   --card: rgba(255, 255, 255, 0.06);
   --card-hover: rgba(255, 255, 255, 0.1);
@@ -9,14 +10,72 @@
   --text: #ffffff;
   --text-2: rgba(255, 255, 255, 0.68);
   --text-3: rgba(255, 255, 255, 0.42);
-  --accent: #2f9bff;
-  --accent-soft: rgba(47, 155, 255, 0.16);
+  /* Morado de Dronelink para la interfaz; la ruta en el mapa sigue azul para verse sobre la foto. */
+  --accent: #6d5cf0;
+  --accent-hover: #7f70f5;
+  --accent-text: #a99dff;
+  --accent-soft: rgba(124, 108, 246, 0.2);
+  --accent-line: rgba(140, 126, 255, 0.55);
+  --accent-gradient: linear-gradient(135deg, #8b7bff, #5b45e0);
+  --route: #2f9bff;
   --ok: #3ddc84;
   --warn: #ffc107;
   --danger: #ff453a;
-  --panel-width: 380px;
+  --error-text: #ffb4ae;
+  --off-icon: #5d666e;
+  --seg-selected: rgba(255, 255, 255, 0.18);
+  --seg-shadow: none;
+  --shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
+  --shadow-menu: 0 10px 30px rgba(0, 0, 0, 0.45);
+  --shadow-sm: 0 4px 16px rgba(0, 0, 0, 0.35);
+  --shadow-dialog: 0 20px 60px rgba(0, 0, 0, 0.6);
+  --backdrop: rgba(0, 0, 0, 0.55);
+  --blur: 18px;
+  --map-bg: #1a1f24;
+  --chart-grid: rgba(255, 255, 255, 0.08);
+  --chart-zero: rgba(255, 255, 255, 0.22);
+  --chart-cursor: rgba(255, 255, 255, 0.35);
+  /* Ancho del panel del plan; con un componente abierto en pantalla ancha, --panel-width suma los dos. */
+  --plan-width: 380px;
+  --comp-width: 360px;
+  --panel-width: var(--plan-width);
   --radius: 14px;
   color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --bg: #eef1f5;
+  --panel: rgba(255, 255, 255, 0.8);
+  --panel-solid: #ffffff;
+  --card: rgba(15, 23, 42, 0.04);
+  --card-hover: rgba(15, 23, 42, 0.075);
+  --field: rgba(15, 23, 42, 0.06);
+  --stroke: rgba(15, 23, 42, 0.1);
+  --text: #0f172a;
+  --text-2: #475569;
+  --text-3: #64748b;
+  --accent: #5b45e0;
+  --accent-hover: #4c37d1;
+  --accent-text: #5b45e0;
+  --accent-soft: rgba(91, 69, 224, 0.14);
+  --accent-line: rgba(91, 69, 224, 0.45);
+  --ok: #15803d;
+  --warn: #b45309;
+  --danger: #dc2626;
+  --error-text: #b91c1c;
+  --off-icon: #94a3b8;
+  --seg-selected: #ffffff;
+  --seg-shadow: 0 1px 3px rgba(15, 23, 42, 0.18);
+  --shadow: 0 12px 40px rgba(15, 23, 42, 0.16);
+  --shadow-menu: 0 12px 32px rgba(15, 23, 42, 0.18);
+  --shadow-sm: 0 4px 16px rgba(15, 23, 42, 0.14);
+  --shadow-dialog: 0 24px 64px rgba(15, 23, 42, 0.25);
+  --backdrop: rgba(15, 23, 42, 0.35);
+  --map-bg: #dde3ea;
+  --chart-grid: rgba(15, 23, 42, 0.08);
+  --chart-zero: rgba(15, 23, 42, 0.25);
+  --chart-cursor: rgba(15, 23, 42, 0.35);
+  color-scheme: light;
 }
 
 * {
@@ -57,12 +116,12 @@ button {
 #map {
   position: fixed;
   inset: 0;
-  background: #1a1f24;
+  background: var(--map-bg);
 }
 
 .leaflet-container {
   font: inherit;
-  background: #1a1f24;
+  background: var(--map-bg);
 }
 
 .leaflet-control-attribution {
@@ -100,7 +159,7 @@ button {
   height: 18px;
   border-radius: 50%;
   background: #fff;
-  border: 3px solid var(--accent);
+  border: 3px solid var(--route);
   box-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
   cursor: grab;
   transition: transform 0.1s;
@@ -120,7 +179,7 @@ button {
   height: 16px;
   border-radius: 50%;
   background: #fff;
-  color: var(--accent);
+  color: var(--route);
   font-size: 15px;
   font-weight: 700;
   line-height: 15px;
@@ -272,7 +331,7 @@ button {
   width: 16px;
   height: 16px;
   border-radius: 4px;
-  background: var(--accent);
+  background: var(--route);
   border: 2px solid #fff;
   box-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
   cursor: ew-resize;
@@ -284,7 +343,7 @@ button {
   width: 26px;
   height: 26px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--route);
   border: 2px solid #fff;
   box-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
   display: grid;
@@ -370,7 +429,7 @@ button {
   height: 0;
   border-left: 6px solid transparent;
   border-right: 6px solid transparent;
-  border-bottom: 13px solid var(--accent);
+  border-bottom: 13px solid var(--route);
   transform-origin: 50% 60%;
 }
 
@@ -412,7 +471,7 @@ button {
   color: var(--text) !important;
   border: 1px solid var(--stroke) !important;
   border-radius: 8px !important;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4) !important;
+  box-shadow: var(--shadow-sm) !important;
   font-weight: 600;
 }
 
@@ -422,21 +481,64 @@ button {
 
 /* ---------- Panel ---------- */
 
-#panel {
+/*
+ * Dos paneles de cristal, como la web nueva de Dronelink: el del plan y, al abrir un componente, el
+ * suyo al lado (en pantallas angostas el del componente ocupa el lugar del plan, como antes).
+ */
+.panel {
   position: fixed;
   top: 12px;
   left: 12px;
   bottom: 12px;
-  width: var(--panel-width);
+  width: var(--plan-width);
   background: var(--panel);
-  backdrop-filter: blur(14px);
+  backdrop-filter: blur(var(--blur)) saturate(1.4);
   border: 1px solid var(--stroke);
-  border-radius: 18px;
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
   z-index: 1000;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+#component-panel {
+  display: none;
+}
+
+body.component-open #component-panel {
+  display: flex;
+}
+
+body.component-open #panel {
+  display: none;
+}
+
+@media (min-width: 1180px) {
+  :root {
+    --plan-width: 330px;
+    --comp-width: 350px;
+  }
+
+  body.component-open {
+    --panel-width: calc(var(--plan-width) + 12px + var(--comp-width));
+  }
+
+  body.component-open #panel {
+    display: flex;
+  }
+
+  body.component-open #component-panel {
+    left: calc(24px + var(--plan-width));
+    width: var(--comp-width);
+  }
+}
+
+@media (min-width: 1500px) {
+  :root {
+    --plan-width: 350px;
+    --comp-width: 380px;
+  }
 }
 
 .view {
@@ -478,9 +580,10 @@ button {
   width: 38px;
   height: 38px;
   border-radius: 11px;
-  background: linear-gradient(135deg, #2f9bff, #1565c0);
+  background: var(--accent-gradient);
   display: grid;
   place-items: center;
+  color: #fff;
 }
 
 .sync-chip {
@@ -495,6 +598,8 @@ button {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-2);
+  white-space: nowrap;
+  flex: none;
 }
 
 .sync-chip:hover {
@@ -554,13 +659,13 @@ button {
 }
 
 .button.primary:hover {
-  background: #4aa9ff;
+  background: var(--accent-hover);
 }
 
 .button.outline {
   background: transparent;
-  border-color: rgba(47, 155, 255, 0.55);
-  color: var(--accent);
+  border-color: var(--accent-line);
+  color: var(--accent-text);
 }
 
 .button.outline:hover {
@@ -633,6 +738,14 @@ a.button {
   padding: 0;
 }
 
+/* Caben en el panel más angosto de dos paneles. */
+.new-actions .button:not(.icon-only) {
+  min-width: 0;
+  gap: 6px;
+  padding: 0 8px;
+  font-size: 13px;
+}
+
 .new-actions + .add-menu {
   margin: -2px 0 10px;
 }
@@ -682,7 +795,7 @@ a.button {
 .mission-card:hover,
 .mission-card.hover {
   background: var(--card-hover);
-  border-color: rgba(47, 155, 255, 0.4);
+  border-color: var(--accent-line);
 }
 
 .mission-card .type {
@@ -693,6 +806,7 @@ a.button {
   display: grid;
   place-items: center;
   flex: none;
+  color: #fff;
 }
 
 .mission-card .type svg {
@@ -761,7 +875,7 @@ a.button {
 }
 
 .type-icon {
-  color: var(--accent);
+  color: var(--accent-text);
   width: 22px;
   height: 22px;
   margin: 0 2px;
@@ -786,7 +900,7 @@ a.button {
 
 .name-input:focus {
   outline: none;
-  border-color: var(--accent);
+  border-color: var(--accent-text);
   background: var(--field);
 }
 
@@ -831,11 +945,65 @@ a.button {
 }
 
 .section-title {
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-2);
   margin: 22px 0 4px;
+}
+
+/* Se pliega con un toque; lo plegado se recuerda en este navegador. */
+.section-title.foldable {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 14px -8px 0;
+  padding: 8px 8px 6px;
+  border-radius: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.section-title.foldable:hover {
+  background: var(--card);
+  color: var(--text);
+}
+
+.section-title.foldable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.section-title.foldable::after {
+  content: "";
+  margin-left: auto;
+  width: 6px;
+  height: 6px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform 0.15s;
+  opacity: 0.7;
+}
+
+.section-title.foldable.folded::after {
+  transform: rotate(-45deg);
+}
+
+.section-title .fold-summary {
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-3);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.section-body > :first-child {
+  margin-top: 6px;
 }
 
 .param {
@@ -869,7 +1037,7 @@ a.button {
 }
 
 .value-box:focus-within {
-  border-color: var(--accent);
+  border-color: var(--accent-text);
 }
 
 .value-box.invalid {
@@ -919,7 +1087,7 @@ a.button {
 .param input[type="range"] {
   width: 100%;
   margin: 8px 0 0;
-  accent-color: var(--accent);
+  accent-color: var(--accent-text);
 }
 
 .segmented {
@@ -941,7 +1109,8 @@ a.button {
 }
 
 .segmented button.selected {
-  background: rgba(255, 255, 255, 0.18);
+  background: var(--seg-selected);
+  box-shadow: var(--seg-shadow);
   color: var(--text);
   font-weight: 600;
 }
@@ -983,7 +1152,7 @@ a.button {
 
 .select-box select:focus {
   outline: none;
-  border-color: var(--accent);
+  border-color: var(--accent-text);
 }
 
 .select-box select option {
@@ -1048,7 +1217,7 @@ a.button {
 
 .param.toggle input:checked {
   background: var(--accent);
-  border-color: var(--accent);
+  border-color: var(--accent-text);
 }
 
 .param.toggle input:checked::after {
@@ -1062,15 +1231,6 @@ a.button {
 
 .param-button {
   margin-top: 10px;
-}
-
-.editor-footer {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 12px 18px 16px;
-  border-top: 1px solid var(--stroke);
-  margin: 0 -18px;
 }
 
 /* ---------- Componentes del plan ---------- */
@@ -1095,7 +1255,12 @@ a.button {
 
 .component-card:hover {
   background: var(--card-hover);
-  border-color: rgba(47, 155, 255, 0.4);
+  border-color: var(--accent-line);
+}
+
+.component-card.selected {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
 }
 
 .component-card .body {
@@ -1133,11 +1298,12 @@ a.button {
   display: grid;
   place-items: center;
   flex: none;
+  color: #fff;
 }
 
 .component-card.off .component-icon,
 .component-icon.off {
-  background: #5d666e;
+  background: var(--off-icon);
 }
 
 .component-icon .n {
@@ -1154,6 +1320,7 @@ a.button {
   font-weight: 700;
   line-height: 14px;
   text-align: center;
+  color: #fff;
 }
 
 .component-icon.small {
@@ -1177,7 +1344,7 @@ a.button {
   background: var(--panel-solid);
   border: 1px solid var(--stroke);
   border-radius: 12px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-menu);
 }
 
 .add-menu button {
@@ -1197,7 +1364,28 @@ a.button {
 }
 
 .add-menu button svg {
-  color: var(--accent);
+  color: var(--accent-text);
+}
+
+.add-menu button.danger b,
+.add-menu button.danger svg {
+  color: var(--danger);
+}
+
+/* El menú "⋯" del plan flota debajo de su encabezado. */
+#plan-view {
+  position: relative;
+}
+
+.editor-header + .add-menu {
+  position: absolute;
+  top: 62px;
+  left: 12px;
+  right: 12px;
+  z-index: 5;
+  margin: 0;
+  max-height: calc(100% - 80px);
+  overflow-y: auto;
 }
 
 .add-menu b {
@@ -1296,10 +1484,10 @@ a.button {
   gap: 8px;
   padding: 0 14px;
   background: var(--panel);
-  backdrop-filter: blur(14px);
+  backdrop-filter: blur(var(--blur)) saturate(1.4);
   border: 1px solid var(--stroke);
   border-radius: 12px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-sm);
   color: var(--text-2);
 }
 
@@ -1325,27 +1513,97 @@ a.button {
   border: 1px solid var(--stroke);
   border-radius: 12px;
   overflow: hidden;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-menu);
 }
 
-.search-results button {
-  display: block;
+.search-results {
+  max-height: min(70vh, 560px);
+  overflow-y: auto;
+  padding: 6px;
+}
+
+/* El buscador también abre misiones y hace acciones (Ctrl+K), como en Dronelink. */
+.search-group {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  padding: 10px 10px 4px;
+}
+
+.search-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   width: 100%;
   text-align: left;
-  padding: 10px 14px;
+  padding: 8px 10px;
   border: none;
+  border-radius: 8px;
   background: transparent;
   color: var(--text);
   font-size: 13px;
-  border-bottom: 1px solid var(--stroke);
 }
 
-.search-results button:last-child {
-  border-bottom: none;
+.search-item.active {
+  background: var(--accent-soft);
 }
 
-.search-results button:hover {
-  background: var(--card-hover);
+.search-item svg {
+  color: var(--accent-text);
+}
+
+.search-item span {
+  min-width: 0;
+}
+
+.search-item b {
+  display: block;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.search-item.place b {
+  font-weight: 500;
+  white-space: normal;
+}
+
+.search-item small {
+  display: block;
+  color: var(--text-3);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.search-item small:empty {
+  display: none;
+}
+
+.search-empty {
+  padding: 10px;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.search-kbd {
+  flex: none;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+  border: 1px solid var(--stroke);
+  border-radius: 6px;
+  padding: 2px 6px;
+  background: var(--card);
+}
+
+.map-search:focus-within .search-kbd {
+  display: none;
 }
 
 .map-tools {
@@ -1363,11 +1621,11 @@ a.button {
   display: flex;
   flex-direction: column;
   background: var(--panel);
-  backdrop-filter: blur(14px);
+  backdrop-filter: blur(var(--blur)) saturate(1.4);
   border: 1px solid var(--stroke);
   border-radius: 12px;
   overflow: hidden;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-sm);
 }
 
 .tool {
@@ -1397,7 +1655,7 @@ a.button {
 }
 
 .tool.active {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .layer-menu {
@@ -1409,7 +1667,7 @@ a.button {
   background: var(--panel-solid);
   border: 1px solid var(--stroke);
   border-radius: 12px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-menu);
 }
 
 .layer-menu .menu-title {
@@ -1457,8 +1715,15 @@ a.button {
   border-radius: 4px;
 }
 
+.layer-menu button svg {
+  width: 16px;
+  height: 16px;
+  margin-left: auto;
+  color: var(--text-3);
+}
+
 .layer-menu button.selected .check {
-  border-color: var(--accent);
+  border-color: var(--accent-text);
   background: radial-gradient(circle, var(--accent) 45%, transparent 50%);
 }
 
@@ -1480,13 +1745,15 @@ a.button {
   z-index: 1000;
   padding: 10px 18px;
   background: var(--panel);
-  backdrop-filter: blur(14px);
+  backdrop-filter: blur(var(--blur)) saturate(1.4);
   border: 1px solid var(--stroke);
-  border-radius: 999px;
   font-weight: 600;
   font-size: 13px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
-  white-space: nowrap;
+  box-shadow: var(--shadow-sm);
+  width: max-content;
+  max-width: calc(100vw - var(--panel-width) - 140px);
+  text-align: center;
+  border-radius: 18px;
   pointer-events: none;
 }
 
@@ -1510,7 +1777,7 @@ a.button {
   font-weight: 600;
   font-size: 13px;
   text-align: left;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-sm);
   cursor: pointer;
 }
 
@@ -1548,13 +1815,13 @@ body.previewing .zone-warning {
   border: 1px solid var(--stroke);
   border-radius: 12px;
   font-weight: 600;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-menu);
   max-width: min(560px, 90vw);
 }
 
 .toast.error {
   border-color: rgba(255, 69, 58, 0.6);
-  color: #ffb4ae;
+  color: var(--error-text);
 }
 
 /* ---------- Diálogo ---------- */
@@ -1566,11 +1833,11 @@ body.previewing .zone-warning {
   border: 1px solid var(--stroke);
   border-radius: 18px;
   padding: 22px 24px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--shadow-dialog);
 }
 
 .dialog::backdrop {
-  background: rgba(0, 0, 0, 0.55);
+  background: var(--backdrop);
 }
 
 .dialog header {
@@ -1585,7 +1852,7 @@ body.previewing .zone-warning {
 }
 
 .dialog-icon {
-  color: var(--accent);
+  color: var(--accent-text);
   width: 26px;
   height: 26px;
 }
@@ -1596,7 +1863,7 @@ body.previewing .zone-warning {
 }
 
 .dialog a {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .steps {
@@ -1636,7 +1903,7 @@ body.previewing .zone-warning {
 
 .field input:focus {
   outline: none;
-  border-color: var(--accent);
+  border-color: var(--accent-text);
 }
 
 .fine {
@@ -1645,7 +1912,7 @@ body.previewing .zone-warning {
 }
 
 .error {
-  color: #ffb4ae !important;
+  color: var(--error-text) !important;
   font-size: 13px;
 }
 
@@ -1730,7 +1997,7 @@ body.previewing .zone-warning {
 }
 
 .tool-choices input {
-  accent-color: var(--accent);
+  accent-color: var(--accent-text);
   width: 16px;
   height: 16px;
   margin: 0;
@@ -1785,10 +2052,10 @@ body.previewing .zone-warning {
   gap: 12px;
   padding: 10px 10px 10px 12px;
   background: var(--panel);
-  backdrop-filter: blur(14px);
+  backdrop-filter: blur(var(--blur)) saturate(1.4);
   border: 1px solid var(--stroke);
   border-radius: 18px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow);
 }
 
 .preview-play {
@@ -1805,7 +2072,7 @@ body.previewing .zone-warning {
 }
 
 .preview-play:hover {
-  background: #4aa9ff;
+  background: var(--accent-hover);
 }
 
 .preview-play svg {
@@ -1845,7 +2112,7 @@ body.previewing .zone-warning {
   display: block;
   width: 100%;
   margin: 6px 0 2px;
-  accent-color: var(--accent);
+  accent-color: var(--accent-text);
 }
 
 .preview-times {
@@ -1959,7 +2226,7 @@ body.previewing .zone-warning {
   height: 30px;
   margin: -15px 0 0 -15px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--route);
   border: 2px solid #fff;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
   display: grid;
@@ -1974,7 +2241,8 @@ body.previewing .zone-warning {
 
 @media (max-width: 760px) {
   /* En el teléfono la vista previa ocupa la pantalla: el panel vuelve al cerrarla. */
-  body.previewing #panel {
+  body.previewing .panel,
+  body.previewing.component-open #component-panel {
     display: none;
   }
 
@@ -2005,7 +2273,8 @@ body.previewing .zone-warning {
     --panel-width: 0px;
   }
 
-  #panel {
+  .panel,
+  body.component-open #component-panel {
     top: auto;
     left: 8px;
     right: 8px;
@@ -2024,6 +2293,10 @@ body.previewing .zone-warning {
   .map-tools {
     top: 8px;
     right: 8px;
+  }
+
+  .search-kbd {
+    display: none;
   }
 
   .map-hint,
@@ -2119,12 +2392,12 @@ body.previewing .zone-warning {
 }
 
 .terrain-plot .grid {
-  stroke: rgba(255, 255, 255, 0.08);
+  stroke: var(--chart-grid);
   stroke-width: 1;
 }
 
 .terrain-plot .grid.zero {
-  stroke: rgba(255, 255, 255, 0.22);
+  stroke: var(--chart-zero);
 }
 
 .terrain-plot .tick {
@@ -2141,7 +2414,7 @@ body.previewing .zone-warning {
 }
 
 .terrain-plot .cursor {
-  stroke: rgba(255, 255, 255, 0.35);
+  stroke: var(--chart-cursor);
   stroke-width: 1;
 }
 
@@ -2156,7 +2429,7 @@ body.previewing .zone-warning {
   font-size: 12px;
   color: var(--text-2);
   white-space: nowrap;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-sm);
 }
 
 .terrain-tip div {
@@ -2209,4 +2482,12 @@ body.previewing .zone-warning {
 .terrain-table th:first-child,
 .terrain-table td:first-child {
   text-align: left;
+}
+
+/* La página de PPK conserva su panel ancho: sus botones de abajo no caben en el angosto. */
+@media (min-width: 761px) {
+  .ppk-page {
+    --plan-width: 380px;
+    --panel-width: 380px;
+  }
 }
