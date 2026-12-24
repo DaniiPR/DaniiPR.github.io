@@ -93,9 +93,9 @@ import {
   zoneHeights,
   TerrainFollow,
   MotionTimes,
-} from "./planner.js?v=20261224b";
-import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261224b";
-import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261224b";
+} from "./planner.js?v=20261224c";
+import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261224c";
+import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261224c";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
