@@ -4,6 +4,15 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#0b0e11" />
+    <script>
+      // Tema antes de pintar, para que no parpadee: Sistema (por defecto), Claro u Oscuro.
+      try {
+        const theme = localStorage.getItem("mini4pro.theme");
+        const dark = theme === "dark" || (theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        document.querySelector('meta[name="theme-color"]').content = dark ? "#0b0e11" : "#eef1f5";
+      } catch {}
+    </script>
     <meta name="robots" content="noindex" />
     <title>Mini 4 Pro · Misiones</title>
     <link rel="icon" href="icon.svg" type="image/svg+xml" />
@@ -51,12 +60,19 @@
       <symbol id="i-stop" viewBox="0 0 24 24"><path d="M6,6h12v12H6z" /></symbol>
       <symbol id="i-heading" viewBox="0 0 24 24"><path d="M12,2L20,21 12,16.5 4,21z" /></symbol>
       <symbol id="i-altitude" viewBox="0 0 24 24"><path d="M12,2l-5,5h3.5v10H7l5,5 5,-5h-3.5V7H17z" /></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><path d="M6,10c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2zM18,10c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2zM12,10c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2z" /></symbol>
+      <symbol id="i-split" viewBox="0 0 24 24"><path d="M14,4l2.29,2.29 -2.88,2.88 1.42,1.42 2.88,-2.88L20,10V4zM10,4H4v6l2.29,-2.29 4.71,4.7V20h2v-8.41l-5.29,-5.3z" /></symbol>
+      <symbol id="i-join" viewBox="0 0 24 24"><path d="M17,20.41L18.41,19 15,15.59 13.59,17 17,20.41zM7.5,8H11v5.59L5.59,19 7,20.41l6,-6V8h3.5L12,3.5 7.5,8z" /></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M19,9h-4V3H9v6H5l7,7 7,-7zM5,18v2h14v-2H5z" /></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5" /><path d="M12,1.5v3M12,19.5v3M1.5,12h3M19.5,12h3M4.6,4.6l2.1,2.1M17.3,17.3l2.1,2.1M4.6,19.4l2.1,-2.1M17.3,6.7l2.1,-2.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12,3c-4.97,0 -9,4.03 -9,9s4.03,9 9,9 9,-4.03 9,-9c0,-0.46 -0.04,-0.92 -0.1,-1.36 -0.98,1.37 -2.58,2.26 -4.4,2.26 -2.98,0 -5.4,-2.42 -5.4,-5.4 0,-1.81 0.89,-3.42 2.26,-4.4C12.92,3.04 12.46,3 12,3z" /></symbol>
+      <symbol id="i-theme" viewBox="0 0 24 24"><path d="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM12,20V4c4.42,0 8,3.58 8,8s-3.58,8 -8,8z" /></symbol>
       <symbol id="i-move" viewBox="0 0 24 24"><path d="M10,9h4V6h3l-5,-5 -5,5h3v3zM9,10H6V7l-5,5 5,5v-3h3v-4zM23,12l-5,-5v3h-3v4h3v3l5,-5zM14,15h-4v3H7l5,5 5,-5h-3v-3z" /></symbol>
     </svg>
 
     <div id="map" aria-label="Mapa"></div>
 
-    <aside id="panel">
+    <aside id="panel" class="panel">
       <!-- Lista de misiones -->
       <section id="list-view" class="view">
         <header class="panel-header">
@@ -94,18 +110,17 @@
           <button id="plan-back" class="icon-button" type="button" title="Volver a la lista (Esc)"><svg><use href="#i-back" /></svg></button>
           <svg class="type-icon plan"><use href="#i-plan" /></svg>
           <input id="plan-name" class="name-input" type="text" maxlength="80" spellcheck="false" aria-label="Nombre de la misión" />
+          <button id="plan-more" class="icon-button" type="button" title="Dividir, unir, duplicar, exportar o borrar la misión" aria-label="Más opciones de la misión"><svg><use href="#i-more" /></svg></button>
           <button id="plan-done" class="button primary small" type="button">Listo</button>
         </header>
         <p id="plan-summary" class="summary"></p>
         <div id="plan-stats" class="stats"></div>
         <div id="plan-body" class="params"></div>
-        <footer class="editor-footer">
-          <button id="plan-duplicate" class="button outline small" type="button" title="Una copia aparte para probar otros parámetros; esta queda como está"><svg><use href="#i-copy" /></svg>Duplicar misión</button>
-          <button id="plan-delete" class="button danger-outline small" type="button"><svg><use href="#i-delete" /></svg>Borrar misión</button>
-        </footer>
       </section>
+    </aside>
 
-      <!-- Un componente del plan: mapa u órbita -->
+    <!-- Un componente del plan: al lado del plan en pantallas anchas, en su lugar en las angostas -->
+    <aside id="component-panel" class="panel">
       <section id="component-view" class="view" hidden>
         <header class="panel-header editor-header">
           <button id="component-back" class="icon-button" type="button" title="Volver a la misión (Esc)"><svg><use href="#i-back" /></svg></button>
@@ -130,7 +145,8 @@
     <!-- Herramientas del mapa -->
     <div id="map-search" class="map-search">
       <svg><use href="#i-search" /></svg>
-      <input id="search-input" type="search" placeholder="Buscar un lugar o pegar coordenadas" autocomplete="off" />
+      <input id="search-input" type="search" placeholder="Buscar misiones, acciones o lugares" autocomplete="off" aria-label="Buscar misiones, acciones, lugares o coordenadas" />
+      <kbd id="search-kbd" class="search-kbd" title="Atajo para buscar">Ctrl K</kbd>
       <div id="search-results" class="search-results" hidden></div>
     </div>
 
@@ -144,7 +160,7 @@
         <button id="tool-fit" class="tool" type="button" title="Ver toda la misión"><svg><use href="#i-fit" /></svg></button>
         <button id="tool-locate" class="tool" type="button" title="Ir a mi ubicación"><svg><use href="#i-gps" /></svg></button>
         <button id="tool-photos" class="tool" type="button" title="Ver dónde se toma cada foto" aria-label="Puntos de las fotos"><svg><use href="#i-camera" /></svg></button>
-        <button id="tool-layers" class="tool" type="button" title="Capas del mapa"><svg><use href="#i-labels" /></svg></button>
+        <button id="tool-layers" class="tool" type="button" title="Capas del mapa y tema"><svg><use href="#i-labels" /></svg></button>
       </div>
       <div id="layer-menu" class="layer-menu" hidden>
         <div class="menu-title">Imágenes satelitales</div>
@@ -152,6 +168,11 @@
         <button type="button" data-base="bing"><span class="check"></span>Bing</button>
         <div class="menu-sep"></div>
         <button type="button" id="layer-labels"><span class="check square"></span>Nombres de lugares</button>
+        <div class="menu-sep"></div>
+        <div class="menu-title">Tema</div>
+        <button type="button" data-theme-choice="system"><span class="check"></span>Sistema<svg><use href="#i-theme" /></svg></button>
+        <button type="button" data-theme-choice="light"><span class="check"></span>Claro<svg><use href="#i-sun" /></svg></button>
+        <button type="button" data-theme-choice="dark"><span class="check"></span>Oscuro<svg><use href="#i-moon" /></svg></button>
       </div>
     </div>
 
