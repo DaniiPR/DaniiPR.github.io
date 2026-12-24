@@ -9,8 +9,14 @@ function fakeGitHub(files = {}) {
   let counter = 0;
   return {
     files,
-    async list() {
-      return Object.values(files).map(({ sha, mission }) => ({ sha, mission: structuredClone(mission) }));
+    // Como GitHubSync.list: el id del nombre del archivo, sin bajar los que ya se tienen con ese sha
+    // y null si el archivo está dañado.
+    async list(known = {}) {
+      return Object.entries(files).map(([id, { sha, mission }]) => ({
+        id,
+        sha,
+        mission: known[id] === sha ? undefined : mission === null ? null : structuredClone(mission),
+      }));
     },
     async save(mission, sha) {
       if (files[mission.id] && files[mission.id].sha !== sha) throw new Error("sha viejo");
@@ -89,4 +95,32 @@ test("una edición hecha mientras sube queda pendiente", async () => {
   };
   await syncAll(github, state);
   assert.equal(state.dirty.a, true);
+});
+
+test("un archivo dañado en GitHub no borra la copia de aquí", async () => {
+  const github = fakeGitHub({ a: { sha: "s2", mission: null } });
+  const state = emptyState();
+  state.missions.a = mission("a", 10, "buena");
+  state.shas.a = "s1";
+  await syncAll(github, state);
+  assert.equal(state.missions.a.name, "buena");
+  assert.equal(state.shas.a, "s1");
+});
+
+test("un archivo dañado que no está aquí no se baja ni se borra", async () => {
+  const github = fakeGitHub({ a: { sha: "s1", mission: null } });
+  const state = emptyState();
+  await syncAll(github, state);
+  assert.deepEqual(state.missions, {});
+  assert.ok(github.files.a);
+});
+
+test("no vuelve a bajar las misiones que no cambiaron", async () => {
+  const github = fakeGitHub({ a: { sha: "s1", mission: mission("a", 10, "nube") } });
+  const state = emptyState();
+  state.missions.a = mission("a", 10, "aquí");
+  state.shas.a = "s1";
+  await syncAll(github, state);
+  assert.equal(state.missions.a.name, "aquí");
+  assert.equal(state.shas.a, "s1");
 });

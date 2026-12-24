@@ -1,6 +1,6 @@
 // Sincronización con GitHub: un archivo JSON por misión en la rama "misiones" de Fidcom/mini4pro-app,
 // la misma que lee la app del teléfono. El token se guarda solo en este navegador.
-import { normalizePlan, serializePlan } from "./planner.js?v=20261224a";
+import { normalizePlan, serializePlan } from "./planner.js?v=20261224c";
 
 const REPO = "Fidcom/mini4pro-app";
 const BRANCH = "misiones";
@@ -65,8 +65,12 @@ export class GitHubSync {
     await this.request(`/repos/${REPO}/branches/${BRANCH}`);
   }
 
-  /** Misiones guardadas en GitHub: [{ sha, mission }]. */
-  async list() {
+  /**
+   * Misiones guardadas en GitHub: [{ id, sha, mission }]. El id sale del nombre del archivo, como
+   * en el teléfono; `mission` es null si el archivo está dañado (no se puede leer, pero existe).
+   * `known`: { id: sha } ya descargados; esos no se vuelven a bajar (mission queda undefined).
+   */
+  async list(known = {}) {
     let entries;
     try {
       entries = await this.request(`/repos/${REPO}/contents/${FOLDER}?ref=${BRANCH}`);
@@ -75,17 +79,18 @@ export class GitHubSync {
       throw error;
     }
     const files = entries.filter((entry) => entry.type === "file" && entry.name.endsWith(".json"));
-    const results = await Promise.all(
+    return Promise.all(
       files.map(async (file) => {
+        const id = file.name.slice(0, -".json".length);
+        if (known[id] === file.sha) return { id, sha: file.sha, mission: undefined };
         const blob = await this.request(`/repos/${REPO}/git/blobs/${file.sha}`);
         try {
-          return { sha: file.sha, mission: normalizePlan(JSON.parse(decodeBase64(blob.content))) };
+          return { id, sha: file.sha, mission: { ...normalizePlan(JSON.parse(decodeBase64(blob.content))), id } };
         } catch {
-          return null; // Un archivo dañado no detiene la sincronización.
+          return { id, sha: file.sha, mission: null }; // Un archivo dañado no detiene la sincronización.
         }
       }),
     );
-    return results.filter(Boolean);
   }
 
   /** Guarda una misión y devuelve el sha nuevo del archivo. */
@@ -120,22 +125,26 @@ export class GitHubSync {
  * Si la misma misión cambió en los dos lados, gana la que se editó más recientemente.
  */
 export async function syncAll(sync, state) {
-  const remote = await sync.list();
+  // Las que ya están aquí con el mismo sha no se vuelven a descargar.
+  const known = Object.fromEntries(Object.entries(state.shas).filter(([id]) => state.missions[id]));
+  const remote = await sync.list(known);
   const remoteIds = new Set();
 
-  for (const { sha, mission } of remote) {
-    const id = mission.id;
+  for (const { id, sha, mission } of remote) {
+    // Un archivo dañado cuenta como que existe (así no se borra la copia de aquí), pero no se usa.
     remoteIds.add(id);
     const local = state.missions[id];
     if (id in state.deleted) {
       await sync.remove(id, sha, state.deleted[id]);
       delete state.deleted[id];
       delete state.shas[id];
+    } else if (local && state.shas[id] === sha) {
+      if (state.dirty[id]) await upload(sync, state, local, sha);
+    } else if (!mission) {
+      continue;
     } else if (!local) {
       state.missions[id] = mission;
       state.shas[id] = sha;
-    } else if (state.shas[id] === sha) {
-      if (state.dirty[id]) await upload(sync, state, local, sha);
     } else if (state.dirty[id] && local.updatedAt > mission.updatedAt) {
       await upload(sync, state, local, sha);
     } else {
