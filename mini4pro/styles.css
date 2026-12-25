@@ -2140,13 +2140,51 @@ body.previewing .zone-warning {
   margin: 4px 0 6px;
 }
 
+/* La vista previa en 3D tapa el mapa y queda debajo de los paneles. */
+.view3d {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+}
+
+.preview-views {
+  position: fixed;
+  top: 12px;
+  left: calc(50% + var(--panel-width) / 2);
+  transform: translateX(-50%);
+  z-index: 1000;
+  margin: 0;
+  background: var(--panel);
+  backdrop-filter: blur(var(--blur)) saturate(1.4);
+  border: 1px solid var(--stroke);
+  box-shadow: var(--shadow-sm);
+}
+
+.preview-views button {
+  min-width: 68px;
+  padding: 0 14px;
+  color: var(--text);
+}
+
+.preview-views button.selected {
+  background: var(--accent);
+  box-shadow: none;
+  color: #fff;
+}
+
+/* Las vistas van donde está el buscador; en 3D las herramientas del mapa no hacen nada. */
+body.previewing .map-search,
+body.preview3d .map-tools {
+  display: none;
+}
+
 .preview-bar {
   position: fixed;
   bottom: 24px;
   left: calc(50% + var(--panel-width) / 2);
   transform: translateX(-50%);
   z-index: 1000;
-  width: min(620px, calc(100vw - var(--panel-width) - 64px));
+  width: min(680px, calc(100vw - var(--panel-width) - 64px));
   display: flex;
   align-items: center;
   gap: 12px;

@@ -56,6 +56,7 @@ import {
   componentSummary,
   importKml,
   FlightPreview,
+  Scene3d,
   MissionParts,
   exportKml,
   planPoints,
@@ -1632,6 +1633,65 @@ test("vista previa: igual que FlightPreviewTest.kt (rumbo, giros quietos, veloci
   assert.equal(stats(0.1), "40 m · 3.5 m/s · 18 de 208 fotos");
   assert.equal(stats(0.8), "25 m · ↓ 1.9 m/s · 172 de 208 fotos");
   assert.equal(stats(1), "0 m · ↓ 1.0 m/s · 208 de 208 fotos");
+});
+
+test("vista previa: hacia dónde mira la cámara en cada momento, igual que FlightPreviewTest.kt", () => {
+  const plan = normalizePlan(JSON.parse(PREVIEW_FIXTURE));
+  const timeline = FlightPreview.timeline(plan);
+  const expected = [
+    [0, 0, 0],
+    [0.1, 180, -90],
+    [0.17, 166.363, -20],
+    // En el tránsito ya va con el ángulo del componente al que llega.
+    [0.2, 47.769, -30],
+    // La panorámica, foto por foto.
+    [0.3, 215.207, 0],
+    [0.31, 315, -19.173],
+    [0.33, 74.136, -30],
+    [0.35, 183.958, -60],
+    [0.36, 0, -90],
+    [0.8, 90, 0],
+    [0.97, 171.874, -30],
+  ];
+  for (const [f, heading, pitch] of expected) {
+    const s = FlightPreview.at(timeline, timeline.duration * f);
+    near(Math.abs(((s.heading - heading + 540) % 360) - 180), 0, 2e-3, `rumbo a ${f}`);
+    near(s.pitch, pitch, 2e-3, `cámara a ${f}`);
+  }
+  // Con punto de interés, la órbita lo sigue mirando mientras sube.
+  const poi = { ...plan, components: [{ ...plan.components[1], poiAltitude: 10 }] };
+  const orbit = FlightPreview.timeline(poi);
+  const route = orbit.segments.filter((s) => s.kind === "route");
+  near(FlightPreview.at(orbit, route[0].t0).pitch, -Math.atan2(20, 25) * (180 / Math.PI), 0.05);
+  near(FlightPreview.at(orbit, route.at(-1).t1 - 1e-6).pitch, -Math.atan2(35, 25) * (180 / Math.PI), 0.05);
+  // De lado entre waypoints, el rumbo va a 90° de hacia donde vuela.
+  const side = FlightPreview.timeline({ ...plan, components: [{ ...plan.components[2], heading: "right" }] });
+  const leg = side.segments.find((s) => s.kind === "route");
+  near(FlightPreview.at(side, leg.t0 + 0.1).heading, Geo.normalize(Geo.bearing(leg.from.position, leg.to.position) + 90), 1e-6);
+});
+
+test("escena 3D: tramos, fotos y formas, igual que Scene3dTest.kt", () => {
+  const plan = normalizePlan(JSON.parse(PREVIEW_FIXTURE));
+  plan.components[0].terrainFollow = true;
+  plan.components.push(newZoneComponent("polygon", [[18.1801, -65.8188], [18.1804, -65.8188], [18.1804, -65.8184]]));
+  const timeline = FlightPreview.timeline(plan);
+  const scene = Scene3d.of(plan, timeline);
+  assert.equal(scene.segments.length, timeline.segments.length);
+  assert.equal(scene.shots.length, 208);
+  assert.deepEqual(scene.shapes.map((s) => s.type), ["area", "pole", "area", "wall", "zone"]);
+  assert.deepEqual(scene.labels.map((l) => l.text), ["1", "2", "3", "4", "5", "6", "7", "8"]);
+  assert.deepEqual([scene.shapes[3].closed, scene.shapes[3].bottom, scene.shapes[3].top], [false, 0, 30]);
+  assert.deepEqual([scene.shapes[4].bottom, scene.shapes[4].top], [0, 120]);
+  // Solo los tramos del mapa van sobre el suelo; los tránsitos, no.
+  const follows = scene.segments.filter((s) => s[5]);
+  assert.equal(follows.length, timeline.segments.filter((s) => s.component?.type === "map").length);
+  assert.ok(follows.every((s) => !s[4]));
+  assert.equal(scene.labels[0].follows, true);
+  assert.equal(scene.segments.filter((s) => s[4]).length, timeline.segments.filter((s) => s.kind === "transit").length);
+  near(scene.lens[0], 1.43601, 1e-5);
+  near(scene.lens[1], 1.07738, 1e-5);
+  // Lo mismo que manda la app a la vista 3D.
+  assert.equal(JSON.stringify(scene.segments[0]), JSON.stringify([0, timeline.segments[0].t1, [18.1797305, -65.8200946, 0], [18.1797305, -65.8200946, 1.2], true, false]));
 });
 
 test("vista previa: de lado mantiene el rumbo; adelante se detiene a girar en cada línea", () => {

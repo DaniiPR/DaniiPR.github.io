@@ -20,7 +20,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <link rel="stylesheet" href="styles.css?v=20261225a" />
+    <link rel="stylesheet" href="styles.css?v=20261225b" />
   </head>
   <body>
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -71,6 +71,7 @@
     </svg>
 
     <div id="map" aria-label="Mapa"></div>
+    <div id="view3d" class="view3d" aria-label="Vista 3D del vuelo" hidden></div>
 
     <aside id="panel" class="panel">
       <!-- Lista de misiones -->
@@ -180,6 +181,12 @@
     <button id="zone-warning" class="zone-warning" type="button" hidden><svg><use href="#i-zone" /></svg><span></span></button>
 
     <!-- Vista previa del vuelo -->
+    <div id="preview-views" class="preview-views segmented" role="group" aria-label="Cómo se ve el vuelo" hidden>
+      <button type="button" data-view="map" title="Desde arriba, sobre el mapa">Mapa</button>
+      <button type="button" data-view="free" title="En 3D: arrastra para girar, rueda para acercar">3D</button>
+      <button type="button" data-view="follow" title="En 3D, siguiendo al dron">Seguir</button>
+      <button type="button" data-view="camera" title="Lo que ve la cámara del dron">Cámara</button>
+    </div>
     <div id="preview-bar" class="preview-bar" hidden>
       <button id="preview-play" class="preview-play" type="button" title="Reproducir (espacio)" aria-label="Reproducir"><svg><use href="#i-play" /></svg></button>
       <div class="preview-main">
@@ -247,6 +254,6 @@
     </dialog>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script type="module" src="app.js?v=20261225a"></script>
+    <script type="module" src="app.js?v=20261225b"></script>
   </body>
 </html>
