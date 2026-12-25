@@ -1738,6 +1738,39 @@ button.check:hover {
   }
 }
 
+.compare-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 6px 4px 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--stroke);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.compare-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.compare-legend i {
+  width: 18px;
+  height: 0;
+  border-top: 3px solid var(--c);
+  border-radius: 2px;
+}
+
+.compare-legend i.dashed {
+  border-top-style: dashed;
+}
+
+.review.compare .button-row {
+  margin: 8px 0 2px;
+}
+
 /* ---------- Herramientas del mapa ---------- */
 
 .map-search {
