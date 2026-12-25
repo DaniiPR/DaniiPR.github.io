@@ -17,6 +17,7 @@ export const SOURCES = [
   "exclusions.js",
   "folders.js",
   "ground-control.js",
+  "waypoints.js",
   "sync.js",
   "mcp/rpc.mjs",
   "mcp/store.mjs",

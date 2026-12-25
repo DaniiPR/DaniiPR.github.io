@@ -291,6 +291,38 @@ button {
   fill: #fff;
 }
 
+/* El punto al que mira un recorrido: azul, con un ojo. */
+.look-at {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: #2b8ff2;
+  border: 3px solid #fff;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 0 0 6px rgba(43, 143, 242, 0.3), 0 1px 6px rgba(0, 0, 0, 0.5);
+  cursor: move;
+}
+
+.look-at svg {
+  width: 17px;
+  height: 17px;
+  fill: #fff;
+}
+
+.look-at.small {
+  width: 22px;
+  height: 22px;
+  border-width: 2px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  cursor: pointer;
+}
+
+.look-at.small svg {
+  width: 13px;
+  height: 13px;
+}
+
 /* Pines: azul con el número del componente donde empieza; azul oscuro con H en el despegue. */
 .pin {
   position: relative;

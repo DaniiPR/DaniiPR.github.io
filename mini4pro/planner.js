@@ -2,6 +2,7 @@
 // Los puntos son [latitud, longitud]; las distancias en metros, velocidades en m/s y ángulos en grados.
 import { CLEARANCE, cellsOf, centeredPhotos, coveredArea, freePieces, linker, minimumPiece, orderCells } from "./exclusions.js?v=20261225u";
 import { cleanFolder, folderMoveOf } from "./folders.js?v=20261225u";
+import { waypointTools } from "./waypoints.js?v=20261225u";
 
 const EARTH_RADIUS = 6371000;
 const METERS_PER_DEG = 111320;
@@ -258,6 +259,8 @@ export const TRAVEL_HEADINGS = [
   ["forward", "Adelante"],
   ["left", "Izquierda"],
   ["right", "Derecha"],
+  // Siempre hacia `poi`; sin punto puesto, hacia adelante.
+  ["poi", "A un punto"],
 ];
 
 /** Grados respecto a hacia donde vuela. */
@@ -281,6 +284,8 @@ export const WAYPOINT_ACTIONS = [
   ["none", "Nada"],
   ["photo", "Foto"],
   ["hover", "Esperar"],
+  ["videoStart", "Empezar a grabar"],
+  ["videoStop", "Parar de grabar"],
 ];
 
 /** Las panorámicas de DJI Fly (PanoType en Panorama.kt). */
@@ -312,6 +317,7 @@ export const COMMAND_TYPES = [
   ["gimbal", "Mover el gimbal", "°", -90],
   ["heading", "Girar", "°", 0],
   ["altitude", "Cambiar de altura", "m", 30],
+  ["zoom", "Cambiar el zoom", "x", 1],
 ];
 
 /** Forma de una zona restringida. */
@@ -1788,11 +1794,15 @@ export const LENS_DEGREES = 70;
 /**
  * Hacia dónde mira el dron en el waypoint `i`: su rumbo propio o, si no tiene, como llega volando
  * (hacia adelante o de lado, según `heading`). En el primero, `arrival` (de donde viene el dron) o
- * el del primer tramo; de lado, siempre el del primer tramo.
+ * el del primer tramo; de lado, siempre el del primer tramo. Mirando a un punto, hacia él (el rumbo
+ * propio solo cuenta donde se detiene).
  */
 export function waypointHeading(component, i, arrival = null) {
   const points = component.points;
-  if (points[i].heading !== null && points[i].heading !== undefined) return points[i].heading;
+  const target = targetOf(component);
+  const aim = target && Geo.distance(points[i].position, target) > 1 ? target : null;
+  if (points[i].heading !== null && points[i].heading !== undefined && (!aim || !WaypointRuns.passes(component, i))) return points[i].heading;
+  if (aim) return Geo.bearing(points[i].position, aim);
   const offset = travelOffset(component.heading);
   const leg = (from) => {
     const a = points[from];
@@ -1803,9 +1813,29 @@ export function waypointHeading(component, i, arrival = null) {
   return leg(i - 1) ?? (i === 0 && !offset ? arrival : null) ?? leg(i) ?? 0;
 }
 
+export const { WaypointRuns, WaypointPlanner, WaypointImport, WaypointTexts, waypointPath, targetOf } = waypointTools({
+  Geo,
+  projection,
+  MotionTimes,
+  angleDifference,
+  travelOffset,
+  waypointHeading,
+  photoSeconds,
+  captureInterval,
+  TURN_SECONDS,
+});
+
+/** El modo en que empieza la cámara en unos waypoints: el de la ruta o, sin él, el de la primera foto o grabación. */
+export function waypointsCaptureMode(c) {
+  if (c.captureMode !== "none") return c.captureMode;
+  const first = c.points.find((p) => p.action === "photo" || p.action === "videoStart");
+  return first?.action === "photo" ? "photo" : first?.action === "videoStart" ? "video" : "none";
+}
+
 export const PointsPlanner = {
   waypoints(c) {
     if (!c.points.length) return null;
+    if (WaypointRuns.flows(c)) return WaypointPlanner.plan(c);
     let horizontal = 0;
     let flying = 0;
     // Como lo vuela el piloto automático: sube antes y baja después de cada tramo, gira quieto si el
@@ -2049,13 +2079,25 @@ export function newWaypointsComponent(points = []) {
     captureMode: "none",
     photoInterval: 5,
     photoSize: "48mp",
+    // A cuántos metros de cada punto empieza la curva para pasarlo sin detenerse; 0 = se detiene.
+    curve: 0,
+    // El rumbo y la cámara van cambiando poco a poco de un punto al siguiente.
+    smooth: false,
+    // El punto al que mira con "A un punto", y su altura para que la cámara también le apunte.
+    poi: null,
+    poiAltitude: null,
+    // Zoom de todo el recorrido (1 a 4); null = no lo cambia.
+    zoom: null,
     ...emptyCameraSettings(),
   };
 }
 
-/** Un punto de un recorrido. heading y gimbalPitch null: hacia donde vuela y el del componente. */
+/**
+ * Un punto de un recorrido. heading y gimbalPitch null: hacia donde vuela y el del componente; speed
+ * (del tramo que sale de aquí), curve y zoom null: los del componente.
+ */
 export function newWaypoint(position, altitude) {
-  return { position, altitude, heading: null, gimbalPitch: null, action: "none", hoverSeconds: 3 };
+  return { position, altitude, heading: null, gimbalPitch: null, action: "none", hoverSeconds: 3, speed: null, curve: null, zoom: null };
 }
 
 /** Una foto desde un punto: el dron va ahí, se gira, apunta la cámara y dispara. */
@@ -2263,6 +2305,9 @@ function normalizeWaypoint(json, altitude) {
   point.gimbalPitch = optionalNumber(json.gimbalPitch);
   if (WAYPOINT_ACTIONS.some(([value]) => value === json.action)) point.action = json.action;
   if (Number.isFinite(json.hoverSeconds) && json.hoverSeconds >= 0) point.hoverSeconds = json.hoverSeconds;
+  if (Number.isFinite(json.speed) && json.speed > 0) point.speed = json.speed;
+  point.curve = within(json.curve, 0, WaypointRuns.MAX_CURVE);
+  point.zoom = within(json.zoom, 1, WaypointRuns.MAX_ZOOM);
   return point;
 }
 
@@ -2274,6 +2319,9 @@ function normalizeControlPoint(json, index) {
     target: Number.isInteger(json.target) && json.target >= 1 && json.target <= 161 ? json.target : null,
   });
 }
+
+/** Un número entre `min` y `max`, o null si no lo es. */
+const within = (value, min, max) => (Number.isFinite(value) && value >= min && value <= max ? value : null);
 
 /** Completa un componente leído de un archivo con los valores por defecto, como en Kotlin. */
 export function normalizeComponent(json) {
@@ -2308,6 +2356,11 @@ export function normalizeComponent(json) {
     component.points = (Array.isArray(json.points) ? json.points : []).map((p) => normalizeWaypoint(p, component.altitude)).filter(Boolean);
     if (!(component.speed > 0)) component.speed = base.speed;
     if (!(component.photoInterval > 0)) component.photoInterval = base.photoInterval;
+    component.curve = within(component.curve, 0, WaypointRuns.MAX_CURVE) ?? base.curve;
+    component.smooth = component.smooth === true;
+    if (!isPoint(component.poi)) component.poi = null;
+    component.poiAltitude = optionalNumber(component.poiAltitude);
+    component.zoom = within(component.zoom, 1, WaypointRuns.MAX_ZOOM);
   }
   if (type === "corridor") {
     component.path = (Array.isArray(json.path) ? json.path : []).filter(isPoint);
@@ -2426,6 +2479,13 @@ export function normalizePlan(json) {
   return bindDrone(plan);
 }
 
+/** Las curvas y el giro gradual solo se guardan si se usan: las misiones de antes quedan igual. */
+function compactWaypoints({ curve, smooth, ...c }) {
+  if (curve) c.curve = curve;
+  if (smooth) c.smooth = smooth;
+  return c;
+}
+
 /** El JSON que se guarda: sin campos vacíos, igual que lo escribe el teléfono. */
 export function serializePlan(plan) {
   const compact = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== null && value !== undefined));
@@ -2433,7 +2493,8 @@ export function serializePlan(plan) {
   // Tampoco las zonas que esquiva cada mapa (`avoid`), ni las excluidas si no tiene.
   const component = ({ drone, avoid, ...c }) => {
     if (c.type === "map" && !c.exclusions?.length) delete c.exclusions;
-    return (c.type === "waypoints" || c.type === "gcp") && Array.isArray(c.points) ? { ...compact(c), points: c.points.map(compact) } : compact(c);
+    const fields = c.type === "waypoints" ? compactWaypoints(compact(c)) : compact(c);
+    return (c.type === "waypoints" || c.type === "gcp") && Array.isArray(c.points) ? { ...fields, points: c.points.map(compact) } : fields;
   };
   const { drone, components, ...rest } = plan;
   // Después de otra edición ya no importa cuándo se movió de carpeta.
@@ -2469,6 +2530,8 @@ export function copyComponent(component, gap = 10) {
     const to = pr.toGeo({ x: Math.max(...xs) - Math.min(...xs) + gap, y: 0 });
     const moved = Geo.translate(copy.points.map((p) => p.position), anchor, to);
     copy.points = copy.points.map((p, i) => ({ ...p, position: moved[i] }));
+    // El punto al que mira va con ellos, a la misma distancia.
+    if (copy.poi) copy.poi = Geo.translate([copy.poi], anchor, to)[0];
   } else if (copy.type === "photo" || copy.type === "pano" || copy.type === "commands") {
     copy.position = pr.toGeo({ x: gap, y: 0 });
   } else if (copy.type === "zone") {
@@ -3384,11 +3447,13 @@ export const TerrainFollow = {
     return points;
   },
 
-  /** La altura sobre el suelo en cada punto de la ruta `path` del componente. */
-  aglAlong: (component, path) =>
-    component.type === "waypoints" && component.points.length === path.length
-      ? component.points.map((p) => p.altitude)
-      : path.map(() => component.altitude),
+  /** La altura sobre el suelo en cada punto de la ruta `path` del componente (o de toda su ruta, `route`). */
+  aglAlong: (component, path, route = null) =>
+    route?.moves
+      ? route.altitudes
+      : component.type === "waypoints" && component.points.length === path.length
+        ? component.points.map((p) => p.altitude)
+        : path.map(() => component.altitude),
 
   /** El suelo más alto (sobre el despegue) en línea recta de `from` a `to`. */
   highestGround(ref, from, to) {
@@ -3864,6 +3929,9 @@ export const PlanTransform = {
           break;
         case "waypoints":
           c.points = c.points.map((p) => ({ ...p, position: move(p.position), heading: p.heading === null || p.heading === undefined ? p.heading : turn(p.heading) }));
+          for (const p of c.points) if (p.curve) p.curve = Math.min(size(p.curve), WaypointRuns.MAX_CURVE);
+          if (c.curve) c.curve = Math.min(size(c.curve), WaypointRuns.MAX_CURVE);
+          if (c.poi) c.poi = move(c.poi);
           break;
         case "photo":
         case "pano":
@@ -3981,6 +4049,7 @@ export function exportGeoJson(plan) {
       case "waypoints":
         if (c.points.length >= 2) feature({ type: "LineString", coordinates: c.points.map((p) => ll(p.position)) }, properties);
         else if (c.points.length === 1) feature({ type: "Point", coordinates: ll(c.points[0].position) }, properties);
+        if (targetOf(c)) feature({ type: "Point", coordinates: ll(targetOf(c)) }, { name: `${componentName(c)} · punto al que mira`, type: "poi" });
         break;
       case "photo":
       case "pano":
@@ -4018,6 +4087,7 @@ export function exportGeoJson(plan) {
 /** Litchi deja hasta 15 acciones por punto. */
 const LITCHI_ACTIONS = 15;
 const LITCHI_SKIPPED = "las acciones de video, giro y gimbal de Litchi";
+const LITCHI_TARGETS = "los puntos de interés de Litchi (no son el mismo en todos los puntos)";
 
 /**
  * Una misión de Litchi en CSV (también la exportan YMapper y otros planificadores): un componente
@@ -4038,7 +4108,14 @@ export function importLitchiCsv(text) {
   const gimbal = col("gimbalpitchangle");
   const altitudeMode = col("altitudemode");
   const speedCol = col("speed(m/s)");
+  const curveCol = col("curvesize(m)");
+  const poiLat = col("poi_latitude");
+  const poiLon = col("poi_longitude");
   const points = [];
+  const speeds = [];
+  const curves = [];
+  const targets = [];
+  const aims = [];
   let terrain = false;
   let speed = null;
   const skipped = [];
@@ -4055,23 +4132,46 @@ export function importLitchiCsv(text) {
     for (let k = 1; k <= LITCHI_ACTIONS; k++) {
       const type = n(col(`actiontype${k}`));
       const param = n(col(`actionparam${k}`));
-      if (type === 1) point.action = "photo";
+      const recording = point.action === "videoStart" || point.action === "videoStop";
+      if (type === 1 && !recording) point.action = "photo";
+      else if ((type === 2 || type === 3) && point.action === "none") point.action = type === 2 ? "videoStart" : "videoStop";
       else if (type === 0 && point.action === "none") {
         point.action = "hover";
         point.hoverSeconds = Math.max(1, Math.round((param ?? 3000) / 1000));
-      } else if (type !== null && type >= 2 && !skipped.includes(LITCHI_SKIPPED)) skipped.push(LITCHI_SKIPPED);
+      } else if (type !== null && type >= 1 && !skipped.includes(LITCHI_SKIPPED)) skipped.push(LITCHI_SKIPPED);
     }
     if (n(altitudeMode) === 1) terrain = true;
     const sp = n(speedCol);
     if (speed === null && sp > 0) speed = sp;
+    const poi = [n(poiLat), n(poiLon)];
+    // Sin punto de interés, Litchi deja 0,0.
+    const target = Number.isFinite(poi[0]) && Number.isFinite(poi[1]) && poi[0] !== null && poi[1] !== null && (poi[0] !== 0 || poi[1] !== 0) ? poi.map((x) => Math.round(x * 1e7) / 1e7) : null;
+    // Modo 1 = la cámara apunta al punto de interés; su altura puede ser sobre el suelo, que aquí no se sabe.
+    const aim = target && n(gimbalMode) === 1 && !n(col("poi_altitudemode")) ? n(col("poi_altitude(m)")) : null;
     points.push(point);
+    speeds.push(sp);
+    curves.push(n(curveCol));
+    targets.push(target);
+    aims.push(Number.isFinite(aim) ? aim : null);
   }
   if (!points.length) return null;
-  const component = newWaypointsComponent(points);
+  let component = newWaypointsComponent(points);
   component.altitude = points[0].altitude;
   component.terrainFollow = terrain;
   if (speed !== null) component.speed = Math.max(1, Math.min(15, speed));
-  if (points.some((p) => p.action === "photo")) component.captureMode = "none";
+  component = WaypointImport.withPoints(component, speeds, curves);
+  const target = WaypointImport.common(targets);
+  if (target) {
+    // Todos miran al mismo punto: el rumbo de cada uno sale solo.
+    component.heading = "poi";
+    component.poi = target;
+    component.poiAltitude = WaypointImport.common(aims);
+    for (const p of component.points) p.heading = null;
+  } else {
+    if (targets.some(Boolean)) skipped.push(LITCHI_TARGETS);
+    // En las curvas, Litchi va girando poco a poco de un rumbo al siguiente.
+    if (component.curve > 0 || component.points.some((p) => p.curve !== null)) component.smooth = true;
+  }
   return { name: null, plan: null, components: [component], skipped };
 }
 
@@ -4746,9 +4846,10 @@ function componentDetails(component) {
       low === high ? `${num(low)} m` : `${num(low)}–${num(high)} m`,
       `${n} ${n === 1 ? "punto" : "puntos"}`,
       photos ? `${photos} con foto` : null,
-      travelOffset(component.heading) ? "de lado" : null,
+      component.points.some((_, i) => WaypointRuns.passes(component, i)) ? "en curva" : null,
+      targetOf(component) ? "mira a un punto" : travelOffset(component.heading) ? "de lado" : null,
       component.captureMode === "photo" ? `fotos cada ${num(component.photoInterval, component.photoInterval % 1 ? 1 : 0)} s` : null,
-      component.captureMode === "video" ? "video" : null,
+      component.captureMode === "video" || (component.captureMode === "none" && component.points.some((p) => p.action === "videoStart")) ? "video" : null,
     ]
       .filter(Boolean)
       .join(" · ");
@@ -4901,6 +5002,7 @@ export const PhotoPoints = {
       case "orbit":
         return PhotoPoints.orbit(component, route);
       case "waypoints":
+        if (route.moves) return WaypointPlanner.shots(component, route).map((shot) => point(shot.position, shot.along));
         return PhotoPoints.waypoints(component);
       case "photo":
         return route.path.slice(0, 1).map((p) => point(p, 0, shotsOf(component.photoType)));
@@ -5117,6 +5219,30 @@ export const FlightPreview = {
           shoot(shotsEach, at.position, start);
           previous = at;
         });
+      } else if (route.moves) {
+        // Unos waypoints con curvas o algo distinto en un punto: movimiento a movimiento, como se vuela.
+        const start = time;
+        // Desde cuándo graba (null si no).
+        let recording = null;
+        for (const move of route.moves) {
+          const fly = move.kind === "fly";
+          const shot = move.kind === "photo";
+          if (move.recording) recording ??= time;
+          else if (recording !== null) {
+            record(recording);
+            recording = null;
+          }
+          gimbal = move.pitch;
+          const extra = { kind: shot ? "shot" : "route" };
+          if (fly && move.heading !== null) extra.facing = move.heading;
+          if (fly && move.cruise !== null) extra.cruise = move.cruise;
+          if (fly && move.cruise === null) extra.sweep = move.turn;
+          if (!fly && move.heading !== null && (shot || move.kind === "turn" || move.turn !== 0)) extra.spinTo = move.heading + move.turn;
+          if (move.tilt) extra.tilt = move.tilt;
+          push(points[move.from], points[move.to], move.seconds, { ...info, ...extra });
+        }
+        if (recording !== null) record(recording);
+        for (const shot of WaypointPlanner.shots(component, route)) shots.push({ time: start + shot.time, position: shot.position });
       } else if (component.type === "commands") {
         // Uno tras otro, quieto en el punto: espera, fotos, giros y cambios de altura.
         let at = points[0];
@@ -5230,7 +5356,7 @@ export const FlightPreview = {
           for (let k = 0; k < p.shots; k++) shots.push({ time: t, position: p.position });
         }
       }
-      if (component.captureMode === "video") record(arrived);
+      if (component.captureMode === "video" && !route.moves) record(arrived);
       here = points.at(-1);
     }
     if (here && result.home) {
@@ -5269,6 +5395,13 @@ export const FlightPreview = {
         heading = segment.spinTo;
         continue;
       }
+      if (segment.sweep !== undefined) {
+        // Va girando mientras avanza: una curva, o un punto al que mirar.
+        segment.heading = segment.facing;
+        segment.turn = segment.sweep;
+        heading = segment.facing + segment.sweep;
+        continue;
+      }
       if (segment.facing !== undefined) heading = segment.facing;
       else if (segment.kind === "shot") heading = c.type === "photo" || c.type === "pano" ? c.heading : heading;
       else if (Geo.distance(segment.from.position, segment.to.position) > 0.5) heading = Geo.bearing(segment.from.position, segment.to.position);
@@ -5282,7 +5415,7 @@ export const FlightPreview = {
   /** El ángulo con el que la cámara llega a un componente. Igual que initialGimbal en Autopilot.kt. */
   initialGimbal(c) {
     if (c.type === "orbit") return OrbitPlanner.gimbalPitch(c);
-    if (c.type === "waypoints") return c.points[0]?.gimbalPitch ?? c.gimbalPitch;
+    if (c.type === "waypoints") return WaypointRuns.firstPitch(c);
     if (c.type === "pano") return PanoPlan.shots(c.panoType, c.heading, c.gimbalPitch)[0].pitch;
     return c.gimbalPitch ?? 0;
   },
@@ -5323,7 +5456,7 @@ export const FlightPreview = {
       else if (c.heading === "custom") heading = c.headingAngle;
     }
     const altitude = lerp(segment.from.altitude, segment.to.altitude);
-    let { pitch } = segment;
+    let pitch = segment.pitch + (segment.tilt ?? 0) * f;
     if (c?.type === "orbit" && c.center && segment.kind === "route" && c.poiAltitude !== null && c.poiAltitude !== undefined) {
       // Apunta al punto de interés aunque el dron cambie de altura o de radio.
       pitch = -deg(Math.atan2(altitude - c.poiAltitude, Math.max(1, Geo.distance(position, c.center))));
@@ -5415,9 +5548,16 @@ export const FlightActions = {
 
       // Hacia dónde mira: quieto en un rumbo, girando en el lugar, o girando mientras vuela.
       const orbit = !transit && c?.type === "orbit";
+      const aimed = s.sweep !== undefined && targetOf(c) !== null;
       if (orbit || (s.kind === "shot" && s.turn)) {
         const text = orbit ? { center: "Mira al centro", outward: "Mira hacia afuera", backward: "Mira hacia atrás", custom: `Mira al ${compass(c.headingAngle ?? 0)}` }[c.heading] ?? "Mira adelante" : "Da la vuelta";
         extend(heading, s, (last) => last.component === c && last.kind === "sweep", { t0, t1, kind: "sweep", label: text, component: c });
+      } else if (aimed) {
+        extend(heading, s, (last) => last.component === c && last.aimed, { t0, t1, kind: "sweep", label: "Mira al punto", component: c, aimed });
+      } else if (Math.abs(s.sweep ?? 0) > 0.01) {
+        // En una curva o girando poco a poco: un solo bloque hasta donde termina de girar.
+        const to = Geo.normalize(s.heading + s.sweep);
+        extend(heading, s, (last) => last.component === c && last.curved, { t0, t1, kind: "sweep", label: `Gira a ${headingText(to)}`, component: c, curved: true, to });
       } else if (Math.abs(s.turn) >= 5) {
         const to = Geo.normalize(s.heading + s.turn);
         heading.push({ t0, t1, kind: "turn", label: `Gira a ${headingText(to)}`, to });
@@ -5431,7 +5571,7 @@ export const FlightActions = {
       const pano = s.kind === "shot" && c?.type === "pano";
       const angles = pano ? PanoPlan.shots(c.panoType, c.heading, c.gimbalPitch).map((shot) => shot.pitch) : [at(t0 + 1e-6), at(t1 - 1e-6)];
       const [from, to] = pano ? [Math.max(...angles), Math.min(...angles)] : angles;
-      const steady = Math.abs(from - to) < 0.5;
+      const steady = Math.abs(from - to) < 0.5 && !s.tilt;
       extend(gimbal, s, (last) => (steady ? last.steady && Math.abs(last.to - to) < 0.5 : !last.steady && last.component === c), { t0, t1, steady, component: c, from, to });
     }
     for (const g of gimbal) g.label = Math.round(g.from) === Math.round(g.to) ? `${num(g.to)}°` : `${num(g.from)}° → ${num(g.to)}°`;
@@ -5504,6 +5644,7 @@ export const Scene3d = {
         const points = CorridorPlanner.outline(c);
         if (points.length >= 3) shapes.push({ type: "area", points });
       } else if (c.type === "orbit") shapes.push({ type: "pole", position: c.center, top: c.poiAltitude ?? 0 });
+      else if (c.type === "waypoints" && targetOf(c)) shapes.push({ type: "pole", position: targetOf(c), top: c.poiAltitude ?? 0 });
       else if (c.type === "facade") {
         shapes.push({ type: "wall", points: FacadePlanner.points(c), closed: c.face !== "line", bottom: 0, top: FacadePlanner.highest(c) });
       }
@@ -5574,6 +5715,19 @@ const round7 = (x) => Math.round(x * 1e7) / 1e7;
 /** El KML repite el primer punto al final para cerrar el polígono: sin ese. */
 const openRing = (ring) => (ring.length > 1 && ring[0][0] === ring.at(-1)[0] && ring[0][1] === ring.at(-1)[1] ? ring.slice(0, -1) : ring);
 
+/** La velocidad propia de un punto de DJI; null si usa la de todos. */
+const wpmlSpeed = (placemark) => (kmlNumber(placemark, "useGlobalSpeed") === 1 ? null : kmlNumber(placemark, "waypointSpeed"));
+
+/** A cuántos metros de un punto de DJI empieza su curva; 0 si se detiene ahí. */
+function wpmlCurve(placemark, global) {
+  const own = kmlNumber(placemark, "useGlobalTurnParam") === 1 ? null : kmlText(kmlFirst(placemark, "waypointTurnMode"));
+  const damping = kmlNumber(placemark, "waypointTurnDampingDist") ?? 0;
+  const mode = own ?? global;
+  if (mode === "coordinateTurn") return damping;
+  if (mode === "toPointAndPassWithContinuityCurvature") return damping >= WaypointRuns.MIN_CURVE ? damping : WaypointImport.PASS_CURVE;
+  return 0;
+}
+
 /**
  * Lee un KML (de Google Earth, de Dronelink, de DJI o de esta app). Devuelve {name, plan,
  * components}: `plan` si el archivo es de esta app (trae la misión entera); si no, los
@@ -5581,7 +5735,7 @@ const openRing = (ring) => (ring.length > 1 && ring[0][0] === ring.at(-1)[0] && 
  * - cada polígono, un mapa (sus huecos, zonas excluidas);
  * - cada línea, un corredor;
  * - los puntos, un recorrido de waypoints (o, si es uno solo, el centro de una órbita).
- * Los waypoints de DJI (WPML) traen su altura y su velocidad.
+ * Los waypoints de DJI (WPML) traen su altura, su velocidad y si se pasan en curva.
  */
 export function importKml(text) {
   const withoutPlacemarks = text.replace(new RegExp(`<${kmlTag("Placemark")}\\b[\\s\\S]*?</${kmlTag("Placemark")}>`, "g"), "");
@@ -5601,6 +5755,8 @@ export function importKml(text) {
   const heightMode = kmlText(kmlFirst(text, "heightMode")) ?? kmlText(kmlFirst(text, "executeHeightMode"));
   const globalHeight = kmlNumber(withoutPlacemarks, "globalHeight");
   const speed = kmlNumber(withoutPlacemarks, "autoFlightSpeed") ?? kmlNumber(withoutPlacemarks, "globalTransitionalSpeed");
+
+  const turnMode = kmlText(kmlFirst(withoutPlacemarks, "globalWaypointTurnMode"));
 
   const components = [];
   const points = [];
@@ -5633,7 +5789,7 @@ export function importKml(text) {
       } else if (mode === "relativeToGround") {
         altitude = coordinate.altitude;
       }
-      points.push({ position: coordinate.position, altitude: altitude > 0 ? altitude : null, aboveGround: !wpml && mode === "relativeToGround", index: kmlNumber(placemark, "index"), name: label });
+      points.push({ position: coordinate.position, altitude: altitude > 0 ? altitude : null, aboveGround: !wpml && mode === "relativeToGround", index: kmlNumber(placemark, "index"), name: label, speed: wpml ? wpmlSpeed(placemark) : null, curve: wpml ? wpmlCurve(placemark, turnMode) : null });
     }
   }
 
@@ -5645,7 +5801,7 @@ export function importKml(text) {
     const waypoints = newWaypointsComponent(points.map((p) => newWaypoint(p.position, p.altitude ?? KML_DEFAULT_ALTITUDE)));
     waypoints.terrainFollow = wpml ? heightMode === "aboveGroundLevel" || heightMode === "realTimeFollowSurface" : points.every((p) => p.aboveGround && p.altitude !== null);
     if (speed > 0) waypoints.speed = Math.min(15, Math.max(1, speed));
-    components.push(waypoints);
+    components.push(WaypointImport.withPoints(waypoints, points.map((p) => p.speed), points.map((p) => p.curve)));
   }
   return { name, plan: null, components: components.slice(0, KML_MAX_COMPONENTS) };
 }
@@ -6390,7 +6546,11 @@ export function exportDronelink(plan, takeoff = takeoffOf(plan), ids = () => cry
   function waypoints(c) {
     const first = c.points[0];
     if (!first) return null;
-    if (c.points.some((p) => (p.action ?? "none") !== "none")) notes.push(`${label(c)}: las fotos y esperas de los puntos no pasan a Dronelink.`);
+    if (c.points.some((p) => p.action === "photo" || p.action === "hover")) notes.push(`${label(c)}: las fotos y esperas de los puntos no pasan a Dronelink.`);
+    const missing = WaypointImport.missingInDronelink(c);
+    if (missing.length) notes.push(`${label(c)}: no pasa a Dronelink: ${missing.join(", ")}.`);
+    const target = targetOf(c);
+    if (target) notes.push(`${label(c)}: Dronelink mira al punto en cada waypoint y, entre uno y otro, va girando poco a poco.`);
     const system = c.terrainFollow ? "agl" : "atl";
     // Dronelink mira hacia donde vuela y, entre puntos con rumbo, gira poco a poco de uno al otro.
     // Si algún punto tiene rumbo (o vuela de lado), los que no tienen van respecto a la ruta para que no giren de más.
@@ -6400,8 +6560,9 @@ export function exportDronelink(plan, takeoff = takeoffOf(plan), ids = () => cry
     const capture = dlCapture(c.captureMode);
     if (capture) json.cameraCaptureConfigurations = capture;
     json.cornering = "intersect";
-    json.waypoints = c.points.map((p) => {
-      const heading = p.heading ?? null;
+    json.waypoints = c.points.map((p, i) => {
+      // Mirando a un punto, cada waypoint lleva el rumbo y la cámara con los que lo apunta.
+      const heading = target ? waypointHeading(c, i) : (p.heading ?? null);
       const marker = dlTyped("PathComponentMarker", {
         id: ids(),
         distance: 0,
@@ -6415,7 +6576,7 @@ export function exportDronelink(plan, takeoff = takeoffOf(plan), ids = () => cry
             : headings
               ? dlTyped("Orientation3Optional", { z: dlRad(side), zReference: "path" })
               : null,
-        gimbalOrientations: dlGimbal(p.gimbalPitch ?? c.gimbalPitch),
+        gimbalOrientations: dlGimbal(target ? WaypointRuns.pitchAt(c, i) : (p.gimbalPitch ?? c.gimbalPitch)),
       });
       return dlTyped("PathComponentWaypoint", { id: ids(), descriptors: dlTyped("Descriptors"), offset: offset(p.position), marker });
     });
@@ -6531,12 +6692,13 @@ function routePoints(component, route) {
     const stops = route.stations.map((s) => ({ position: s.position, altitude: s.altitude }));
     return route.entry ? [{ position: route.entry, altitude: stops[0].altitude }, ...stops] : stops;
   }
-  const altitudes = routeAltitudes(component, route.path);
+  const altitudes = routeAltitudes(component, route);
   return route.path.map((position, i) => ({ position, altitude: altitudes[i] }));
 }
 
 /** La altura sobre el despegue de cada punto de la ruta de un componente (sin seguir el terreno). */
-function routeAltitudes(component, path) {
+function routeAltitudes(component, { path, moves, altitudes }) {
+  if (moves) return altitudes;
   if (component.type === "waypoints" && component.points.length === path.length) return component.points.map((p) => p.altitude);
   if (component.type === "orbit") {
     const to = component.finalAltitude ?? component.altitude;
@@ -6570,7 +6732,7 @@ export function exportKml(plan, ground = null) {
     if (!component.enabled || !route) continue;
     let points;
     if (ground && TerrainFollow.follows(component)) {
-      points = TerrainFollow.alongRoute(ground, route.path, TerrainFollow.aglAlong(component, route.path)).map((s) => ({ position: s.position, altitude: base + s.altitude }));
+      points = TerrainFollow.alongRoute(ground, route.path, TerrainFollow.aglAlong(component, route.path, route)).map((s) => ({ position: s.position, altitude: base + s.altitude }));
     } else {
       points = routePoints(component, route).map((p) => ({ ...p, altitude: base + p.altitude }));
     }
@@ -6605,6 +6767,7 @@ export function exportKml(plan, ground = null) {
       component.points.forEach((p, i) =>
         placemark("points", `Punto ${i + 1} · ${num(p.altitude)} m`, "point", `<Point><coordinates>${kmlCoords([{ position: p.position, altitude: 0 }])}</coordinates></Point>`),
       );
+      if (targetOf(component)) placemark("points", `${name} · punto al que mira`, "point", `<Point><coordinates>${kmlCoords([{ position: targetOf(component), altitude: 0 }])}</coordinates></Point>`);
     } else if (component.position) {
       placemark("points", name, "point", `<Point><coordinates>${kmlCoords([{ position: component.position, altitude: 0 }])}</coordinates></Point>`);
     }

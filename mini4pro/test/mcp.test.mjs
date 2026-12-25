@@ -182,6 +182,37 @@ test("agregar, ordenar y quitar componentes", async () => {
   assert.deepEqual(mission.components.map((c) => c.type), ["photo"]);
 });
 
+test("waypoints con curvas, punto al que mirar, zoom y grabación por partes", async () => {
+  const { store, tools } = setup();
+  const created = await call(tools, "crear_mision", {
+    nombre: "Curvas",
+    componentes: [
+      {
+        type: "waypoints",
+        points: [[18.2, -66.05], { position: [18.201, -66.05], speed: 3, zoom: 2 }, { position: [18.201, -66.049], action: "videoStart" }, { position: [18.2, -66.049], curve: 0 }],
+        curve: 20,
+        smooth: true,
+        poi: [18.2005, -66.0495],
+        poiAltitude: 5,
+      },
+      { type: "commands", commands: [{ type: "zoom", value: 3 }] },
+    ],
+  });
+  assert.equal(created.estimado.componentes[0].pasa_sin_detenerse, "1 de 4 puntos");
+  const { mission } = await store.get(created.mision_id);
+  const [route, commands] = mission.components;
+  // Con poi y sin heading, mira al punto.
+  assert.deepEqual([route.curve, route.smooth, route.heading, route.poi, route.poiAltitude, route.zoom], [20, true, "poi", [18.2005, -66.0495], 5, null]);
+  assert.deepEqual(route.points.map((p) => [p.speed, p.curve, p.zoom, p.action]), [[null, null, null, "none"], [3, null, 2, "none"], [null, null, null, "videoStart"], [null, 0, null, "none"]]);
+  assert.deepEqual(commands.commands, [{ type: "zoom", value: 3 }]);
+  const tries = (component) => call(tools, "estimar_mision", { componentes: [{ type: "waypoints", points: [[18.2, -66.05], [18.201, -66.05]], ...component }] });
+  await assert.rejects(tries({ curve: 80 }), /curve/);
+  await assert.rejects(tries({ zoom: 5 }), /zoom/);
+  assert.ok((await tries({ heading: "poi" })).estimado.avisos.some((w) => /falta poi/.test(w)));
+  const timed = await tries({ captureMode: "photo", points: [{ position: [18.2, -66.05], action: "videoStart" }, [18.201, -66.05]] });
+  assert.ok(timed.estimado.avisos.some((w) => /videoStart/.test(w)));
+});
+
 test("zone, facade y commands con sus ayudas de geometría", async () => {
   const { store, tools } = setup();
   const created = await call(tools, "crear_mision", {

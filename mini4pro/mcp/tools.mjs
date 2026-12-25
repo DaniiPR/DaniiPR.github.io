@@ -34,6 +34,7 @@ import {
   TRAVEL_HEADINGS,
   VIDEO_RESOLUTIONS,
   WAYPOINT_ACTIONS,
+  WaypointRuns,
   WHITE_BALANCES,
   ZONE_SHAPES,
   ZonePlanner,
@@ -81,7 +82,7 @@ import { isMissionId } from "./store.mjs";
 export const SITE = "https://daniipr.github.io/mini4pro/";
 
 /** Versión del conector: súbela al cambiar algo y vuelve a empaquetar (node mini4pro/mcp/pack.mjs). */
-export const VERSION = "1.0.8";
+export const VERSION = "1.0.9";
 
 /** Lo que dura una batería normal del Mini 4 Pro y cuánto se usa de ella (como MissionRunner en la app). */
 const BATTERY_MINUTES = 28;
@@ -253,13 +254,18 @@ export const SPEC = {
     points: {
       kind: "waypoints",
       min: 1,
-      desc: "Los puntos en orden: [lat, lon] (a la altura del componente) o {position: [lat, lon], altitude, heading, gimbalPitch, action, hoverSeconds}. Cambiarla reemplaza la lista entera",
+      desc: "Los puntos en orden: [lat, lon] (a la altura del componente) o {position: [lat, lon], altitude, heading, gimbalPitch, action, hoverSeconds, speed, curve, zoom}. Cambiarla reemplaza la lista entera",
     },
     altitude: altitude(),
     terrainFollow,
     speed: num(0.8, 15, "m/s", "Velocidad entre puntos"),
-    heading: choice(TRAVEL_HEADINGS, "Hacia dónde mira entre puntos (left/right = de lado, toma travelling)"),
+    curve: num(0, WaypointRuns.MAX_CURVE, "m", "Curvas: a cuántos metros de cada punto empieza a doblar para pasarlo sin detenerse (0 = se detiene en cada punto). Donde hay acción o rumbo propio se detiene igual"),
+    smooth: bool("Giro y cámara graduales: el rumbo y la inclinación van cambiando poco a poco de un punto al siguiente, en vez de cambiar al llegar"),
+    heading: choice(TRAVEL_HEADINGS, "Hacia dónde mira entre puntos (left/right = de lado, toma travelling; poi = siempre al punto de poi)"),
+    poi: point("Con heading poi: el punto al que mira el dron durante todo el recorrido (null = sin poner)", { nullable: true }),
+    poiAltitude: num(-50, 200, "m", "Con heading poi: altura del punto sobre el despegue, para que la cámara también le apunte sola (null = la cámara va por los puntos)", { nullable: true }),
     gimbalPitch: pitch(30),
+    zoom: num(1, WaypointRuns.MAX_ZOOM, "x", "Zoom digital de todo el recorrido (null = sin cambiar). El Mini 4 Pro llega a 2x en fotos de 12 MP, 1x en 48 MP, 3x en 4K y 4x en Full HD", { nullable: true }),
     captureMode,
     photoInterval: interval("Con captureMode photo: una foto cada tantos segundos"),
     photoSize,
@@ -345,6 +351,9 @@ const WAYPOINT_SPEC = {
   gimbalPitch: num(-90, 30, "°", "Cámara en el punto (null = la del componente)", { nullable: true }),
   action: choice(WAYPOINT_ACTIONS, "Qué hace al llegar"),
   hoverSeconds: num(1, 600, "s", "Segundos que espera con action hover"),
+  speed: num(0.8, 15, "m/s", "Velocidad del tramo que sale de este punto (null = la del componente)", { nullable: true }),
+  curve: num(0, WaypointRuns.MAX_CURVE, "m", "Curva en este punto (null = la del componente; 0 = se detiene aquí)", { nullable: true }),
+  zoom: num(1, WaypointRuns.MAX_ZOOM, "x", "Zoom desde este punto (null = el que traía)", { nullable: true }),
 };
 
 const CONTROL_POINT_SPEC = {
@@ -360,6 +369,7 @@ const COMMAND_RANGES = {
   gimbal: [-90, 30],
   heading: [0, 359],
   altitude: [2, 120],
+  zoom: [1, WaypointRuns.MAX_ZOOM],
 };
 
 const PLAN_SPEC = {
@@ -608,6 +618,10 @@ export function buildComponent(input, existing = null, where = "componente") {
       }
     }
   }
+  if (type === "waypoints" && input.poi && input.heading === undefined && component.heading !== "poi") {
+    component.heading = "poi";
+    notes.push("heading quedó en poi: el dron mira al punto de poi durante todo el recorrido");
+  }
   if (type === "orbit" && component.finalAltitude === component.altitude) component.finalAltitude = null;
   if (type === "facade" && input.finalAltitude === undefined && !existing && input.altitude !== undefined && component.finalAltitude < component.altitude) {
     component.finalAltitude = component.altitude;
@@ -683,6 +697,11 @@ export function estimate(plan) {
       if (r.photoSpacing) out.entre_fotos_m = round(r.photoSpacing, 1);
       if (r.speed) out.velocidad_m_s = round(r.speed, 1);
       if (item.approach) out.llegada = formatDuration(item.approach.durationSeconds);
+      if (c.type === "waypoints" && WaypointRuns.flows(c)) out.pasa_sin_detenerse = `${c.points.filter((_, i) => WaypointRuns.passes(c, i)).length} de ${c.points.length} puntos`;
+    }
+    if (c.enabled && c.type === "waypoints") {
+      if (c.heading === "poi" && !c.poi) warnings.push(`${label} mira a un punto, pero falta poi: mientras tanto mira hacia donde vuela`);
+      if (c.captureMode === "photo" && c.points.some((p) => p.action === "videoStart")) warnings.push(`${label} toma fotos cada tantos segundos: videoStart y videoStop no graban. Usa captureMode none`);
     }
     return out;
   });
@@ -788,7 +807,7 @@ const MAIN_FIELDS = {
   map: ["boundary", "rectangle", "exclusions", "altitude", "frontOverlap", "sideOverlap", "direction", "pattern", "gimbalPitch", "maxSpeed", "photoSize", "terrainFollow"],
   corridor: ["path", "width", "altitude", "frontOverlap", "sideOverlap", "gimbalPitch"],
   orbit: ["center", "radius", "altitude", "finalAltitude", "finalRadius", "rotations", "clockwise", "speed", "heading", "gimbalPitch", "captureMode", "photoInterval"],
-  waypoints: ["points", "altitude", "speed", "heading", "gimbalPitch", "captureMode"],
+  waypoints: ["points", "altitude", "speed", "curve", "heading", "poi", "gimbalPitch", "captureMode"],
   photo: ["position", "altitude", "heading", "gimbalPitch", "photoType"],
   pano: ["position", "altitude", "panoType", "heading"],
   facade: ["face", "boundary", "circle", "rectangle", "side", "distance", "altitude", "finalAltitude", "pattern"],
@@ -806,7 +825,7 @@ function fieldHint(key, field) {
   if (field.kind === "polygons") return `${key} [[[lat, lon]…]…]`;
   if (field.kind === "rectangle") return "rectangle {center, width, length, rotation}";
   if (field.kind === "circle") return "circle {center, radius}";
-  if (field.kind === "waypoints") return "points [[lat, lon] o {position, altitude, action photo|hover|none, heading, gimbalPitch}…]";
+  if (field.kind === "waypoints") return `points [[lat, lon] o {position, altitude, action ${WAYPOINT_ACTIONS.map(([key]) => key).join("|")}, heading, gimbalPitch, speed, curve, zoom}…]`;
   if (field.kind === "controlPoints") return "points [{position [lat, lon], name, elevation, check true|false, target 1 a 161}…]";
   if (field.kind === "commands") return `commands [{type ${COMMAND_TYPES.map(([key]) => key).join("|")}, value}]`;
   return key;
