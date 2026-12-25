@@ -8,6 +8,7 @@ import {
   HEAD_BYTES,
   MIN_PHOTOS,
   TO_REVIEW,
+  dotSize,
   jpegInfo,
   judgeReadings,
   missingTargets,
@@ -16,9 +17,11 @@ import {
   parsePoints,
   photoCamera,
   pointsByTarget,
+  sameObject,
   targetPath,
   toOdmList,
   toReadingsCsv,
+  unseenTargets,
 } from "./gcp-photos.js";
 import { setupPrint } from "./gcp-print.js";
 import { createViewer } from "./gcp-viewer.js";
@@ -54,6 +57,9 @@ let nextId = 1;
 const number = (x, digits = 0) => x.toLocaleString(LOCALE, { minimumFractionDigits: digits, maximumFractionDigits: digits });
 const plural = (n, one, many) => `${number(n)} ${n === 1 ? one : many}`;
 const escape = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+/** El nombre que cabe debajo de un recorte: en los del dron lo que cambia va al final, después de la fecha y la hora. */
+const shortName = (name) => name.replace(/\.jpe?g$/i, "").replace(/^DJI_\d{14}_/, "DJI…");
 
 let toastTimer = null;
 function toast(message, { error = false, undo = null } = {}) {
@@ -604,7 +610,7 @@ function judge() {
   const cameras = new Map(state.photos.filter((p) => p.camera).map((p) => [p.name, p.camera]));
   const twins = twinNames();
   const points = placedPoints();
-  return { points, twins, problems: judgeReadings(points, state.readings, cameras, twins) };
+  return { points, twins, cameras, problems: judgeReadings(points, state.readings, cameras, twins) };
 }
 
 function update() {
@@ -680,7 +686,7 @@ const REASONS = {
   repetido: (t) => `El ${t} sale más de una vez en esta foto, y solo hay uno. Quita el que no es.`,
   dibujo: () => "Su anillo no mide como el de los demás blancos.",
   lejos: (t) => `Por la posición del dron, el ${t} no debería estar ahí.`,
-  común: (t) => `El ${t} se parece a una tapa, una rejilla o una rueda. Mira que sea un blanco de verdad.`,
+  común: () => "Una tapa, una rejilla o una rueda se ven casi igual. Mira que sea un blanco de verdad.",
   tapado: () => "Algo tapa un pedazo, o le cruza una sombra.",
   sectores: () => "Un sector no se ve ni blanco ni negro.",
   orilla: () => "No se ve papel blanco alrededor del anillo.",
@@ -688,9 +694,15 @@ const REASONS = {
 };
 
 /** Lo que falta decidir: lecturas que no cuadran y, después, lo que se parece a un blanco. */
-function reviewItems({ points, problems }) {
+function reviewItems({ points, cameras, problems }) {
   const known = pointsByTarget(points);
-  const items = state.readings.filter((r) => TO_REVIEW.has(problems.get(r.id))).map((r) => ({ r, target: r.target, reason: problems.get(r.id), reading: true }));
+  const toReview = state.readings.filter((r) => TO_REVIEW.has(problems.get(r.id)));
+  // Los números que otra cosa puede imitar se preguntan una vez por sitio, no en cada foto.
+  const groups = sameObject(toReview.filter((r) => problems.get(r.id) === "común"), cameras);
+  const items = [
+    ...groups.map((all) => ({ r: all[0], target: all[0].target, reason: "común", reading: true, all })),
+    ...toReview.filter((r) => problems.get(r.id) !== "común").map((r) => ({ r, target: r.target, reason: problems.get(r.id), reading: true })),
+  ];
   const missing = new Map();
   for (const p of state.photos) missing.set(p.id, new Set(missingTargets(points, p.camera, new Set()).map((m) => m.target)));
   const doubts = state.doubts
@@ -711,17 +723,17 @@ function updateReview(checked) {
   const names = pointsByTarget(checked.points);
   setCards(
     $("review-grid"),
-    shown.map(({ r, target, reason, reading }) => ({
+    shown.map(({ r, target, reason, reading, all = [r] }) => ({
       key: `${r.id}`,
       html: `<article class="gcp-review" data-id="${r.id}" data-target="${target}">
         <button class="gcp-crop-button" type="button" data-open aria-label="Abrir la foto ${escape(r.photo)}">${cropHtml(r)}</button>
         ${drawingHtml(target, r)}
         <div class="gcp-review-text">
           <b>¿Es el ${target}?</b>${names.has(target) ? ` <span>${escape(names.get(target).name)}</span>` : ""}
-          <p>${escape((REASONS[reason] ?? REASONS.forma)(target))}</p>
-          <p class="photo">${escape(r.photo)}</p>
+          <p>${escape((REASONS[reason] ?? REASONS.forma)(target))}${all.length > 1 ? ` Está en ${number(all.length)} fotos: contesta una vez para todas.` : ""}</p>
+          <p class="photo" title="${escape(r.photo)}">${escape(shortName(r.photo))}${all.length > 1 ? ` y ${number(all.length - 1)} más` : ""}</p>
           <div class="gcp-step-buttons">
-            ${reason === "repetido" ? "" : `<button class="button primary small" type="button" data-yes>Sí, es el ${target}</button>`}
+            ${reason === "repetido" ? "" : `<button class="button primary small" type="button" data-yes aria-label="Sí, es el ${target}">Sí</button>`}
             <button class="button outline small" type="button" data-no>${reading ? "Quitar" : "No"}</button>
           </div>
         </div>
@@ -746,7 +758,7 @@ $("review-grid").addEventListener("click", (event) => {
     state.unsaved = true;
     update();
   } else if (event.target.closest("[data-no]")) {
-    if (reading) removeReading(id);
+    if (reading) removeReadings(reviewItems(judge()).find((item) => item.r.id === id)?.all ?? [reading]);
     else {
       state.doubts = state.doubts.filter((d) => d !== doubt);
       update();
@@ -813,7 +825,7 @@ function updateTargets({ points, problems, items }) {
               (r) => `<figure data-id="${r.id}">
                 <button class="gcp-crop-button" type="button" data-open aria-label="Corregir en ${escape(r.photo)}">${cropHtml(r)}</button>
                 <button class="gcp-remove" type="button" data-remove aria-label="Quitar esta lectura" title="Quitar esta lectura"><svg><use href="#i-close" /></svg></button>
-                <figcaption title="${escape(r.photo)}">${r.confirmed ? `<i title="Revisada a mano"></i>` : ""}${escape(r.photo.replace(/\.jpe?g$/i, ""))}</figcaption>
+                <figcaption title="${escape(r.photo)}">${r.confirmed ? `<i title="Revisada a mano"></i>` : ""}${escape(shortName(r.photo))}</figcaption>
               </figure>`,
             )
             .join("")}</div>
@@ -852,33 +864,42 @@ $("target-cards").addEventListener("click", (event) => {
   else if (event.target.closest("[data-open]")) openPhotoAt(state.readings.find((r) => r.id === id));
 });
 
-function removeReading(id) {
-  const i = state.readings.findIndex((r) => r.id === id);
-  if (i < 0) return;
-  const [gone] = state.readings.splice(i, 1);
+function removeReadings(gone) {
+  if (!gone.length) return;
+  state.readings = state.readings.filter((r) => !gone.includes(r));
   state.unsaved = true;
   update();
-  toast(`Se quitó el ${gone.target} de ${gone.photo}.`, {
+  toast(`Se quitó el ${gone[0].target} de ${gone.length > 1 ? `${number(gone.length)} fotos` : gone[0].photo}.`, {
     undo: () => {
-      state.readings.push(gone);
+      state.readings.push(...gone);
       update();
     },
   });
 }
+const removeReading = (id) => removeReadings(state.readings.filter((r) => r.id === id));
 
-function updatePhotoList({ points }) {
+function updatePhotoList({ points, cameras, problems, items }) {
   $("photos").hidden = !state.photos.length;
   $("photos-count").textContent = number(state.photos.length);
+  const size = dotSize(state.readings.filter((r) => !TO_REVIEW.has(problems.get(r.id))), cameras);
+  /** Lo que falta por revisar en cada foto. */
+  const pending = new Map(state.photos.map((p) => [p.id, new Set()]));
+  for (const { r, target, all = [r] } of items) for (const one of all) pending.get(one.photoId)?.add(target);
+  const numbers = (set) => [...set].sort((a, b) => a - b);
   setCards(
     $("photo-list"),
     state.photos.map((p) => {
-      const found = state.readings.filter((r) => r.photoId === p.id).map((r) => r.target).sort((a, b) => a - b);
-      const missing = p.status === "lista" ? missingTargets(points, p.camera, new Set(found)).map((m) => m.target) : [];
+      const review = pending.get(p.id);
+      const found = numbers(new Set(state.readings.filter((r) => r.photoId === p.id && !TO_REVIEW.has(problems.get(r.id))).map((r) => r.target)));
+      const { missing, small, edge } = p.status === "lista" ? unseenTargets(points, p.camera, new Set([...found, ...review]), size) : { missing: [], small: [], edge: [] };
       let text = "";
       if (p.status === "error") text = `<span class="bad">No se pudo abrir</span>`;
       else if (p.status === "nueva") text = `<span>${state.search ? "En espera" : "Sin mirar"}</span>`;
-      else text = found.length ? `<span class="found">${found.join(", ")}</span>` : `<span>Ninguno</span>`;
+      else text = found.length ? `<span class="found">${found.join(", ")}</span>` : review.size ? "" : `<span>Ninguno</span>`;
+      if (review.size) text += `<span class="missing">Por revisar: ${numbers(review).join(", ")}</span>`;
       if (missing.length) text += `<span class="missing">Debería verse y no se encontró: ${missing.join(", ")}</span>`;
+      if (small.length) text += `<span>Muy lejos para leerse: ${small.join(", ")}</span>`;
+      if (edge.length) text += `<span>Quizás en la orilla: ${edge.join(", ")}</span>`;
       return { key: `${p.id}`, html: `<button class="gcp-photo" type="button" data-id="${p.id}"><b>${escape(p.name)}</b>${text}</button>` };
     }),
   );
