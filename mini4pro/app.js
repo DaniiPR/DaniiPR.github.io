@@ -516,7 +516,8 @@ function drawComponent({ component, result }, { faded, dim, arrows, interactive,
         }
       });
     }
-    layers.push(L.polyline(result.path, route));
+    // Simplificando menos la línea: las curvas se verían con esquinas.
+    layers.push(L.polyline(result.path, { ...route, smoothFactor: 0.5 }));
     // En curva, la ruta no pasa justo por los puntos: se dibujan donde están.
     const points = component.points.map((p) => p.position);
     if (arrows) {
@@ -1647,7 +1648,13 @@ function drawWaypointHandles(component) {
 
   // Con tres o más puntos, el círculo del medio mueve el recorrido entero.
   if (points.length >= 3) {
-    const at = () => Geo.centroid(component.points.map((p) => p.position));
+    // Si el punto al que mira queda en medio, el círculo va debajo de él para poder tocar los dos.
+    const at = () => {
+      const center = Geo.centroid(component.points.map((p) => p.position));
+      if (!targetOf(component)) return center;
+      const target = map.latLngToContainerPoint(targetOf(component));
+      return target.distanceTo(map.latLngToContainerPoint(center)) < 36 ? toPoint(map.containerPointToLatLng(target.add([0, 42]))) : center;
+    };
     const marker = L.marker(at(), {
       icon: divIcon("move-handle", 32, '<svg><use href="#i-move" /></svg>'),
       draggable: true,
