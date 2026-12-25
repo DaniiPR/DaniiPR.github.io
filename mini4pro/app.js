@@ -95,9 +95,13 @@ import {
   zoneHeights,
   TerrainFollow,
   MotionTimes,
-} from "./planner.js?v=20261225c";
-import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225c";
-import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225c";
+  RouteCheck,
+  Sun,
+  Weather,
+  TerrainMissingError,
+} from "./planner.js?v=20261225r";
+import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225r";
+import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225r";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
@@ -2110,6 +2114,12 @@ function buildPlanBody(body) {
   body.append(estimate);
   helpUpdaters.push(() => renderEstimate(estimate));
 
+  section(body, "REVISIÓN ANTES DE VOLAR");
+  const review = document.createElement("div");
+  review.className = "review";
+  body.append(review);
+  helpUpdaters.push(() => scheduleReview(review));
+
   section(body, "AL TERMINAR Y ENTRE COMPONENTES");
   choiceParam(body, current, {
     key: "finishAction",
@@ -2194,6 +2204,175 @@ function renderEstimate(el) {
         .join("")
     : '<div class="section-note">Marca un área, una órbita o unos puntos para ver el tiempo de vuelo.</div>';
   el.querySelectorAll(".estimate-row .label").forEach((span, i) => (span.textContent = rows[i].label));
+}
+
+// ---------- Revisión antes de volar ----------
+
+/** El pronóstico bajado para un lugar (redondeado a ~1 km): {key, hours, at, error}. */
+let forecast = null;
+let forecastLoading = null;
+/** La hora del pronóstico que se mira (ms); null = la de ahora. */
+let forecastHour = null;
+let reviewTimer = 0;
+/** El anillo en el mapa del punto de la revisión que se tocó. */
+let reviewMarker = null;
+const FORECAST_FRESH_MS = 30 * 60000;
+const FORECAST_RETRY_MS = 30000;
+
+/** La revisión se rehace un momento después del último cambio, para no frenar al arrastrar. */
+function scheduleReview(el) {
+  clearTimeout(reviewTimer);
+  reviewTimer = setTimeout(() => renderReview(el), 250);
+}
+
+const hourText = (ms) => new Date(ms).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const CHECK_MARKS = { ok: "✓", warn: "!", block: "✕", bad: "✕", info: "•" };
+
+/** Una línea de la revisión; con `position`, al tocarla se ve ese punto en el mapa. */
+function checkLine(level, text, position = null) {
+  const row = document.createElement(position ? "button" : "div");
+  if (position) {
+    row.type = "button";
+    row.title = "Ver en el mapa";
+    row.addEventListener("click", () => showReviewPoint(position));
+  }
+  row.className = `check ${level}`;
+  row.innerHTML = '<span class="mark" aria-hidden="true"></span><span class="text"></span>';
+  row.querySelector(".mark").textContent = CHECK_MARKS[level];
+  row.querySelector(".text").textContent = keepTogether(text);
+  return row;
+}
+
+function showReviewPoint(position) {
+  reviewMarker?.remove();
+  reviewMarker = L.circleMarker(position, { radius: 14, color: "#ffffff", weight: 3, fill: false, interactive: false, className: "review-ring" }).addTo(map);
+  map.setView(position, Math.max(map.getZoom(), 17));
+  const marker = reviewMarker;
+  setTimeout(() => {
+    marker.remove();
+    if (reviewMarker === marker) reviewMarker = null;
+  }, 4000);
+}
+
+/**
+ * La revisión antes de volar, como la de Waypoint Studio: la ruta sobre el terreno (lo más bajo,
+ * más de 120 m, lomas que tapan la señal, lo más lejos), el pronóstico de Open-Meteo hora por hora
+ * a la altura de la misión y la luz del sol.
+ */
+function renderReview(el) {
+  if (!el.isConnected || !current) return;
+  const timeline = planResult?.flown ? FlightPreview.timeline(current) : null;
+  const takeoff = timeline?.takeoff;
+  if (!takeoff) {
+    el.replaceChildren(checkLine("info", "Marca la misión en el mapa para revisar la ruta sobre el terreno, el viento y el sol."));
+    return;
+  }
+  const route = document.createElement("div");
+  route.className = "checks";
+  route.append(...routeChecks(timeline).map(({ level, text, position }) => checkLine(level, text, position)));
+  el.replaceChildren(route, forecastBlock(timeline, takeoff));
+}
+
+function routeChecks(timeline) {
+  const waiting = () => [{ level: "info", text: terrainLoading() ? "Bajando los datos del terreno de la zona…" : "Sin datos del terreno de esta zona: revisa la conexión a internet" }];
+  const base = terrain.elevation(timeline.takeoff);
+  if (base === null) return waiting();
+  try {
+    return RouteCheck.issues(RouteCheck.check(current, timeline, TerrainFollow.reference(terrain, base)));
+  } catch (error) {
+    if (error instanceof TerrainMissingError) return waiting();
+    throw error;
+  }
+}
+
+/** El pronóstico para el despegue (lo baja si hace falta) y la luz del sol a esa hora. */
+function forecastBlock(timeline, takeoff) {
+  const box = document.createElement("div");
+  box.className = "forecast";
+  const key = takeoff.map((v) => v.toFixed(2)).join(",");
+  const fresh = forecast?.key === key && Date.now() - forecast.at < (forecast.error ? FORECAST_RETRY_MS : FORECAST_FRESH_MS);
+  if (!fresh) loadForecast(takeoff, key);
+  const now = Date.now();
+  const hours = forecast?.key === key ? forecast.hours.filter((h) => h.time + 3600000 > now).slice(0, 24) : [];
+  const altitude = Math.round(Weather.altitudeOf(timeline));
+  const chosen = (forecastHour !== null && Weather.hourAt(hours, forecastHour)) || hours[0] || null;
+  const when = chosen ? Math.max(chosen.time, now) : now;
+  if (hours.length) {
+    const strip = document.createElement("div");
+    strip.className = "forecast-hours";
+    strip.setAttribute("role", "group");
+    strip.setAttribute("aria-label", "Pronóstico hora por hora");
+    for (const hour of hours) {
+      const cell = document.createElement("button");
+      cell.type = "button";
+      const wind = Weather.windAt(hour, altitude);
+      cell.className = `hour ${Weather.level(hour, altitude)}${hour === chosen ? " selected" : ""}`;
+      cell.title = Weather.issues(hour, altitude).map((i) => i.text).join("\n");
+      cell.innerHTML = '<span class="t"></span><span class="w"></span><span class="g"></span><span class="r"></span>';
+      cell.querySelector(".t").textContent = hour.time <= now ? "Ahora" : hourText(hour.time);
+      cell.querySelector(".w").textContent = num(wind, 1);
+      cell.querySelector(".g").textContent = hour.gust === null ? "" : num(hour.gust, 1);
+      cell.querySelector(".r").textContent = hour.rain === null ? "" : `${num(hour.rain)} %`;
+      cell.addEventListener("click", () => {
+        forecastHour = hour.time;
+        box.replaceWith(forecastBlock(timeline, takeoff));
+      });
+      strip.append(cell);
+    }
+    box.append(strip);
+    const legend = document.createElement("div");
+    legend.className = "forecast-legend";
+    legend.textContent = `Viento a ${num(altitude)} m (lo más alto de la misión), ráfagas en m/s y probabilidad de lluvia, de Open-Meteo`;
+    box.append(legend);
+  }
+  const checks = document.createElement("div");
+  checks.className = "checks";
+  if (chosen) {
+    const at = chosen.time <= now ? "Ahora" : `A las ${hourText(chosen.time)}`;
+    checks.append(...Weather.issues(chosen, altitude).map(({ level, text }, i) => checkLine(level, i === 0 ? `${at}: ${text.charAt(0).toLowerCase()}${text.slice(1)}` : text)));
+  } else if (forecast?.key === key && forecast.error) {
+    const row = checkLine("info", "Sin pronóstico del tiempo: revisa la conexión a internet");
+    checks.append(row);
+  } else {
+    checks.append(checkLine("info", "Bajando el pronóstico del tiempo…"));
+  }
+  checks.append(...sunChecks(takeoff, when));
+  box.append(checks);
+  return box;
+}
+
+/** La luz del sol el día de `time`, y si a esa hora ya es de noche (la FAA pide luz anticolisión). */
+function sunChecks(position, time) {
+  const sun = Sun.times(time, position);
+  const lines = [];
+  const phase = Sun.phase(sun, time);
+  if (phase !== "day") {
+    lines.push({ level: "warn", text: `${phase === "night" ? "De noche" : "En el crepúsculo"}: la FAA pide una luz anticolisión visible a 3 millas` });
+  }
+  if (sun.sunrise !== null && sun.sunset !== null) {
+    const day = new Date(time).toDateString() === new Date().toDateString() ? "Hoy" : new Date(time).toLocaleDateString(LOCALE, { weekday: "long" });
+    lines.push({
+      level: "info",
+      text: `${day.charAt(0).toUpperCase()}${day.slice(1)} el sol sale a las ${hourText(sun.sunrise)} y se pone a las ${hourText(sun.sunset)}; hora dorada desde las ${hourText(sun.goldenEvening)}, luz hasta las ${hourText(sun.dusk)}`,
+    });
+  }
+  return lines.map(({ level, text }) => checkLine(level, text));
+}
+
+async function loadForecast(position, key) {
+  if (forecastLoading === key) return;
+  forecastLoading = key;
+  try {
+    const response = await fetch(Weather.url(position));
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    forecast = { key, hours: Weather.parse(await response.json()), at: Date.now(), error: null };
+    if (!forecast.hours.length) forecast.error = "vacío";
+  } catch (error) {
+    forecast = { key, hours: [], at: Date.now(), error: String(error) };
+  } finally {
+    forecastLoading = null;
+  }
+  helpUpdaters.forEach((update) => update());
 }
 
 /** Menú de opciones debajo de `after` (o de `anchor`); se cierra al tocar fuera. */
@@ -3431,9 +3610,9 @@ function buildPanoParams(params, c) {
 /** No se pudo bajar parte del suelo (sin internet o sin datos). */
 let terrainFailed = false;
 
-/** Baja el suelo de la zona si algún componente lo sigue; al llegar, actualiza las ayudas y el perfil. */
+/** Baja el suelo de la zona (para seguirlo y para revisar la ruta); al llegar, actualiza las ayudas, el perfil y la revisión. */
 function loadTerrain() {
-  if (!current || !TerrainFollow.needed(current)) return;
+  if (!current || !hasGeometry(current)) return;
   const plan = current;
   ensureTerrain(planPoints(plan)).then((failed) => {
     terrainFailed = failed > 0;
@@ -4428,7 +4607,7 @@ async function setPreviewView(view) {
   }
   if (preview.view3d) return preview.view3d.setMode(view);
   try {
-    const { createView3d } = await import("./view3d.js?v=20261225c");
+    const { createView3d } = await import("./view3d.js?v=20261225r");
     // Mientras cargaba se pudo cerrar la vista previa o volver al mapa.
     if (!preview.timeline || preview.view === "map" || preview.view3d) return;
     const layer = map.hasLayer(baseLayers.esri) ? baseLayers.esri : baseLayers.bing;
