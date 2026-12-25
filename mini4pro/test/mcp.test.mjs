@@ -232,6 +232,31 @@ test("una ruta que entra en una zona restringida da aviso", async () => {
   assert.ok(result.estimado.avisos.some((w) => /entra en «Zona restringida 2»/.test(w)));
 });
 
+test("un mapa con zonas excluidas: se guardan, se rodean y se avisa lo que no se vuela", async () => {
+  const { store, tools } = setup();
+  const area = { center: CENTER, width: 200, length: 150 };
+  const hole = rectangleBoundary({ center: CENTER, width: 50, length: 40 }, "x");
+  const made = await call(tools, "crear_mision", { nombre: "Laguna", componentes: [{ type: "map", rectangle: area, altitude: 40, exclusions: [hole] }] });
+  assert.deepEqual((await store.get(made.mision_id)).mission.components[0].exclusions, [hole]);
+  assert.deepEqual(made.estimado.avisos, []);
+  assert.ok(Math.abs(made.estimado.componentes[0].area_ha - 2.8) < 0.01);
+
+  // Encima de todo el mapa: no hay ruta, y el aviso dice por qué (no que falte marcar el área).
+  const cover = rectangleBoundary({ center: CENTER, width: 300, length: 300 }, "x");
+  const covered = await call(tools, "estimar_mision", { componentes: [{ type: "map", rectangle: area, altitude: 40, exclusions: [cover] }] });
+  assert.deepEqual(covered.estimado.avisos, ["Mapa 1 no se vuela: sus zonas excluidas lo tapan entero"]);
+
+  // Con [] se quitan, y entonces no se guardan.
+  const id = (await store.get(made.mision_id)).mission.components[0].id;
+  const cleared = await call(tools, "cambiar_componente", { mision_id: made.mision_id, componente_id: id, cambios: { exclusions: [] } });
+  assert.ok(Math.abs(cleared.estimado.componentes[0].area_ha - 3) < 0.01);
+  assert.ok(!serializePlan((await store.get(made.mision_id)).mission).includes("exclusions"));
+
+  const bad = (exclusions) => call(tools, "estimar_mision", { componentes: [{ type: "map", rectangle: area, exclusions }] });
+  await assert.rejects(bad(hole), /exclusions\[0\]/);
+  await assert.rejects(bad([hole.slice(0, 2)]), /al menos 3 puntos/);
+});
+
 test("estimar_mision no guarda nada; con mision_id puede probar otros componentes", async () => {
   const { store, tools } = setup();
   const proposal = await call(tools, "estimar_mision", { componentes: [{ type: "orbit", center: CENTER, radius: 50 }] });
