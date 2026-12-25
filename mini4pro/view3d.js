@@ -322,11 +322,26 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
     const toLat = (z) => origin[0] - z / METERS_PER_DEGREE;
     const toLon = (x) => origin[1] + x / perLon;
     const reach = Math.max(toX(east), toZ(south), 40);
+    const corners = (half, zoom) => [worldPixel(toLat(-half), toLon(-half), zoom), worldPixel(toLat(half), toLon(half), zoom)];
+    /** El satélite más cercano con el que un cuadrado de `half` metros a cada lado no pasa de `maxPixels`. */
+    function zoomFor(half, maxPixels) {
+      let zoom = maxImageryZoom;
+      for (; zoom > 3; zoom--) {
+        const [[ax, ay], [bx, by]] = corners(half, zoom);
+        if (Math.max(bx - ax, by - ay) <= maxPixels) break;
+      }
+      return zoom;
+    }
 
     // Dos suelos: uno detallado alrededor de la misión y otro grande y sencillo para el horizonte.
     const farHalf = clamp(reach * 6, 1500, 14000);
     const cell = (2 * farHalf) / FAR_CELLS;
-    const nearCellsFar = Math.min(FAR_CELLS / 2 - 1, Math.ceil((reach * 1.1 + 45) / cell));
+    const nearPixels = Math.min(small ? 3072 : 4096, renderer.capabilities.maxTextureSize - 2 * TILE);
+    const farPixels = Math.min(small ? 1536 : 3072, renderer.capabilities.maxTextureSize - 2 * TILE);
+    const least = Math.min(FAR_CELLS / 2 - 1, Math.ceil((reach * 1.1 + 45) / cell));
+    let nearCellsFar = least;
+    // Si con la misma nitidez entra más, el detallado se agranda: lo borroso queda más lejos.
+    while (nearCellsFar < Math.min(FAR_CELLS / 2 - 1, least * 1.7) && zoomFor((nearCellsFar + 1) * cell, nearPixels) === zoomFor(least * cell, nearPixels)) nearCellsFar++;
     const nearHalf = nearCellsFar * cell;
 
     el("info").textContent = "Cargando el relieve…";
@@ -413,16 +428,8 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
 
     /** La imagen de satélite de un cuadrado de `half` metros a cada lado, que se va completando. */
     function groundTexture(half, maxPixels) {
-      // Los mosaicos de los bordes se pasan un poco de esa medida.
-      maxPixels = Math.min(maxPixels, renderer.capabilities.maxTextureSize - 2 * TILE);
-      let zoom = maxImageryZoom;
-      const corners = (z) => [worldPixel(toLat(-half), toLon(-half), z), worldPixel(toLat(half), toLon(half), z)];
-      while (zoom > 3) {
-        const [[ax, ay], [bx, by]] = corners(zoom);
-        if (Math.max(bx - ax, by - ay) <= maxPixels) break;
-        zoom--;
-      }
-      const [[ax, ay], [bx, by]] = corners(zoom);
+      const zoom = zoomFor(half, maxPixels);
+      const [[ax, ay], [bx, by]] = corners(half, zoom);
       const x0 = Math.floor(ax / TILE);
       const y0 = Math.floor(ay / TILE);
       const x1 = Math.floor(bx / TILE);
@@ -470,10 +477,10 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
       for (const part of parts) scenery.add(part);
       group.add(...parts);
     };
-    addScenery(terrain(farHalf, FAR_CELLS, coarseAt, { hole: nearHalf, maxPixels: small ? 1536 : 2048, fade: true }));
+    addScenery(terrain(farHalf, FAR_CELLS, coarseAt, { hole: nearHalf, maxPixels: farPixels, fade: true }));
     const nearCells = 2 * nearCellsFar * Math.max(1, Math.floor(NEAR_CELLS / (2 * nearCellsFar)));
     // En el borde, la misma altura que el suelo de lejos: que no quede una rendija.
-    addScenery(terrain(nearHalf, nearCells, (x, z, border) => (border ? coarseAt(x, z) : ground(x, z)), { maxPixels: small ? 3072 : 4096 }));
+    addScenery(terrain(nearHalf, nearCells, (x, z, border) => (border ? coarseAt(x, z) : ground(x, z)), { maxPixels: nearPixels }));
 
     // ----- Ruta -----
     const heights = routeHeights(data.segments, (p) => ground(toX(p[1]), toZ(p[0])));
@@ -527,7 +534,12 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
       world.step = fatLines([0, 0, 0, 0, 0, 0], { color: COLORS.flown, width: 4, order: 4 });
       group.add(world.step);
     }
-    Object.assign(world, { heights, before, route });
+    // Lo que tiene que quedar a la vista: la ruta y, en el suelo, el despegue y las áreas.
+    const framed = [...route];
+    for (const p of [data.takeoff, ...data.shapes.filter((s) => s.type !== "zone").flatMap((s) => s.points ?? [s.position])]) {
+      if (p) framed.push(toX(p[1]), ground(toX(p[1]), toZ(p[0])), toZ(p[0]));
+    }
+    Object.assign(world, { heights, before, route, framed });
 
     // ----- Formas de la misión -----
     const outline = [];
@@ -898,10 +910,10 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
     if (!world) return;
     moved = false;
     const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < world.route.length; i += 3) {
+    for (let i = 0; i < world.framed.length; i += 3) {
       for (let k = 0; k < 3; k++) {
-        box[k] = Math.min(box[k], world.route[i + k]);
-        box[k + 3] = Math.max(box[k + 3], world.route[i + k]);
+        box[k] = Math.min(box[k], world.framed[i + k]);
+        box[k + 3] = Math.max(box[k + 3], world.framed[i + k]);
       }
     }
     if (!Number.isFinite(box[0])) box.splice(0, 6, -10, 0, -10, 10, 20, 10);
@@ -919,16 +931,16 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
     // El medio de la ruta tal como se ve desde ahí, que no es el de la caja.
     const p = new Vector3();
     const seen = [0, 0, 0, 0];
-    for (let i = 0; i < world.route.length; i += 3) {
-      p.fromArray(world.route, i).sub(center);
+    for (let i = 0; i < world.framed.length; i += 3) {
+      p.fromArray(world.framed, i).sub(center);
       const [x, y] = [p.dot(right), p.dot(up)];
       seen.splice(0, 4, Math.min(seen[0], x), Math.min(seen[1], y), Math.max(seen[2], x), Math.max(seen[3], y));
     }
     center.addScaledVector(right, (seen[0] + seen[2]) / 2).addScaledVector(up, (seen[1] + seen[3]) / 2);
     // La distancia más corta con la que toda la ruta cae dentro.
     let distance = 25;
-    for (let i = 0; i < world.route.length; i += 3) {
-      p.fromArray(world.route, i).sub(center);
+    for (let i = 0; i < world.framed.length; i += 3) {
+      p.fromArray(world.framed, i).sub(center);
       distance = Math.max(distance, p.dot(back) + Math.abs(p.dot(right)) / across, p.dot(back) + Math.abs(p.dot(up)) / half);
     }
     // Un poco más abajo que el medio de la pantalla: arriba van los datos.

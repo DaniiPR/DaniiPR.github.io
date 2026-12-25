@@ -20,7 +20,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <link rel="stylesheet" href="styles.css?v=20261225b" />
+    <link rel="stylesheet" href="styles.css?v=20261225c" />
   </head>
   <body>
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -194,7 +194,17 @@
           <span id="preview-label" class="preview-label"></span>
           <span id="preview-stats" class="preview-stats"></span>
         </div>
-        <input id="preview-scrub" type="range" min="0" max="1000" step="1" value="0" aria-label="Momento del vuelo" />
+        <!-- La altura del dron a lo largo del vuelo; encima va el control para ir a otro momento. -->
+        <div id="preview-profile" class="preview-profile">
+          <svg class="rest" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true"><path class="area" /><path class="line" /></svg>
+          <svg class="flown" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+            <defs><linearGradient id="preview-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" /><stop offset="1" /></linearGradient></defs>
+            <path class="area" /><path class="line" />
+          </svg>
+          <span id="preview-highest" class="highest"></span>
+          <span class="cursor"></span>
+          <input id="preview-scrub" type="range" min="0" max="1000" step="1" value="0" aria-label="Momento del vuelo" />
+        </div>
         <div class="preview-times"><span id="preview-time">0:00</span><span id="preview-total">0:00</span></div>
       </div>
       <div class="preview-speed segmented" role="group" aria-label="Velocidad de la vista previa">
@@ -254,6 +264,6 @@
     </dialog>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script type="module" src="app.js?v=20261225b"></script>
+    <script type="module" src="app.js?v=20261225c"></script>
   </body>
 </html>
