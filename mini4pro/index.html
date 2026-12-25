@@ -20,10 +20,11 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <link rel="stylesheet" href="styles.css?v=20261225c" />
+    <link rel="stylesheet" href="styles.css?v=20261225e" />
   </head>
   <body>
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <defs><linearGradient id="preview-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" /><stop offset="1" /></linearGradient></defs>
       <symbol id="i-grid" viewBox="0 0 24 24"><path d="M20,2H4c-1.1,0 -2,0.9 -2,2v16c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2zM8,20H4v-4h4v4zM8,14H4v-4h4v4zM8,8H4V4h4v4zM14,20h-4v-4h4v4zM14,14h-4v-4h4v4zM14,8h-4V4h4v4zM20,20h-4v-4h4v4zM20,14h-4v-4h4v4zM20,8h-4V4h4v4z" /></symbol>
       <symbol id="i-orbit" viewBox="0 0 24 24"><path d="M12,6v3l4,-4 -4,-4v3c-4.42,0 -8,3.58 -8,8 0,1.57 0.46,3.03 1.24,4.26L6.7,14.8c-0.45,-0.83 -0.7,-1.79 -0.7,-2.8 0,-3.31 2.69,-6 6,-6zM18.76,7.74L17.3,9.2c0.44,0.84 0.7,1.79 0.7,2.8 0,3.31 -2.69,6 -6,6v-3l-4,4 4,4v-3c4.42,0 8,-3.58 8,-8 0,-1.57 -0.46,-3.03 -1.24,-4.26z" /></symbol>
       <symbol id="i-upload" viewBox="0 0 24 24"><path d="M9,16h6v-6h4l-7,-7 -7,7h4zM5,18h14v2H5z" /></symbol>
@@ -55,6 +56,7 @@
       <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6,19h4V5H6v14zM14,5v14h4V5h-4z" /></symbol>
       <symbol id="i-play" viewBox="0 0 24 24"><path d="M8,5.14v13.72c0,0.79 0.87,1.27 1.54,0.84l10.78,-6.86c0.62,-0.39 0.62,-1.29 0,-1.68L9.54,4.3C8.87,3.87 8,4.35 8,5.14z" /></symbol>
       <symbol id="i-commands" viewBox="0 0 24 24"><path d="M3,5.5l3.5,-2.2v4.4zM3,12l3.5,-2.2v4.4zM3,18.5l3.5,-2.2v4.4z" /><path d="M9.5,5.5H21M9.5,12H21M9.5,18.5H17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></symbol>
+      <symbol id="i-timeline" viewBox="0 0 24 24"><path d="M3,4h9v4H3zM8,10h13v4H8zM3,16h7v4H3zM12,16h6v4h-6z" /></symbol>
       <symbol id="i-zone" viewBox="0 0 24 24"><path d="M12,3a9,9 0,1 1,0 18a9,9 0,1 1,0 -18zM5.8,5.8L18.2,18.2" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" /></symbol>
       <symbol id="i-video" viewBox="0 0 24 24"><path d="M17,10.5V7c0,-0.55 -0.45,-1 -1,-1H4c-0.55,0 -1,0.45 -1,1v10c0,0.55 0.45,1 1,1h12c0.55,0 1,-0.45 1,-1v-3.5l4,4v-11l-4,4z" /></symbol>
       <symbol id="i-stop" viewBox="0 0 24 24"><path d="M6,6h12v12H6z" /></symbol>
@@ -196,11 +198,12 @@
         </div>
         <!-- La altura del dron a lo largo del vuelo; encima va el control para ir a otro momento. -->
         <div id="preview-profile" class="preview-profile">
-          <svg class="rest" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true"><path class="area" /><path class="line" /></svg>
-          <svg class="flown" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
-            <defs><linearGradient id="preview-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" /><stop offset="1" /></linearGradient></defs>
-            <path class="area" /><path class="line" />
-          </svg>
+          <div id="preview-graph" class="preview-graph">
+            <svg class="rest" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true"><path class="area" /><path class="line" /></svg>
+            <svg class="flown" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+              <path class="area" /><path class="line" />
+            </svg>
+          </div>
           <span id="preview-highest" class="highest"></span>
           <span class="cursor"></span>
           <input id="preview-scrub" type="range" min="0" max="1000" step="1" value="0" aria-label="Momento del vuelo" />
@@ -213,7 +216,10 @@
         <button type="button" data-speed="30">×30</button>
         <button type="button" data-speed="100">×100</button>
       </div>
+      <button id="preview-actions" class="icon-button" type="button" title="Línea de tiempo: vuelo, rumbo, cámara y fotos" aria-label="Línea de tiempo" aria-controls="preview-timeline"><svg><use href="#i-timeline" /></svg></button>
       <button id="preview-close" class="icon-button" type="button" title="Cerrar la vista previa (Esc)" aria-label="Cerrar la vista previa"><svg><use href="#i-close" /></svg></button>
+      <!-- Lo que hace el dron en cada momento (timeline.js). -->
+      <div id="preview-timeline" class="preview-timeline" hidden></div>
     </div>
     <div id="toast" class="toast" hidden></div>
 
@@ -264,6 +270,6 @@
     </dialog>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script type="module" src="app.js?v=20261225c"></script>
+    <script type="module" src="app.js?v=20261225e"></script>
   </body>
 </html>

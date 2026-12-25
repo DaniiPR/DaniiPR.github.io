@@ -55,6 +55,7 @@ import {
   commandsCaptureMode,
   componentSummary,
   importKml,
+  FlightActions,
   FlightPreview,
   Scene3d,
   MissionParts,
@@ -2164,4 +2165,53 @@ test("Dronelink: comprime como Dronelink", () => {
 test("Dronelink: el nombre del archivo", () => {
   assert.equal(dronelinkFileName("Finca / norte"), "Finca norte.dronelink");
   assert.equal(dronelinkFileName("?"), "Mision.dronelink");
+});
+
+test("la línea de tiempo dice qué hace el dron en cada momento, sin huecos", () => {
+  const timeline = FlightPreview.timeline(normalizePlan(JSON.parse(PREVIEW_FIXTURE)));
+  const actions = FlightActions.of(timeline);
+  for (const row of ["motion", "heading", "gimbal"]) {
+    near(actions[row][0].t0, 0, 1e-9);
+    near(actions[row].at(-1).t1, timeline.duration, 1e-6);
+    actions[row].slice(1).forEach((block, i) => near(block.t0, actions[row][i].t1, 1e-6));
+  }
+  assert.deepEqual(
+    actions.motion.filter((m) => !m.of).map((m) => m.label),
+    ["Despegando", "Hacia 1. Mapa", "1. Mapa", "Hacia 2. Órbita", "2. Órbita", "Hacia 3. Waypoints", "3. Waypoints", "Hacia 4. Foto", "4. Foto", "Hacia 5. Panorama", "5. Panorama", "Hacia 6. Corredor", "6. Corredor", "Hacia 7. Fachada", "7. Fachada", "Hacia 8. Comandos", "Regreso al despegue", "Aterrizando"],
+  );
+  // Cada comando es un bloque.
+  assert.deepEqual(
+    actions.motion.filter((m) => m.of).map((m) => m.label),
+    ["Espera", "Foto", "Gira al O", "Sube a 50 m", "Foto"],
+  );
+  // La panorámica da la vuelta y baja la cámara; el mapa va con la cámara hacia abajo.
+  assert.equal(actions.heading.find((h) => h.component?.type === "pano").label, "Da la vuelta");
+  assert.equal(actions.gimbal.find((g) => g.component?.type === "pano" && !g.steady).label, "0° → -90°");
+  const map = actions.motion.find((m) => m.component?.type === "map");
+  assert.equal(actions.gimbal.find((g) => g.t0 <= map.t0 && g.t1 >= map.t1).label, "-90°");
+  // Las fotos, por componente: la primera de cada uno no se cuenta con el tramo que llega.
+  const photos = actions.captures.filter((c) => c.kind === "photo");
+  assert.deepEqual(photos.map((c) => c.count), [30, 8, 1, 23, 94, 50, 2]);
+  assert.equal(photos.reduce((sum, c) => sum + c.count, 0), timeline.photoCount);
+  assert.equal(actions.shots.length, timeline.photoCount);
+  assert.equal(photos[0].label, "30 fotos · cada 5.0 s");
+  assert.equal(photos[2].label, "1 foto");
+});
+
+test("la línea de tiempo muestra cuándo graba", () => {
+  const plan = normalizePlan(JSON.parse(PREVIEW_FIXTURE));
+  const orbit = { ...plan.components.find((c) => c.type === "orbit"), captureMode: "video" };
+  const commands = {
+    ...plan.components.find((c) => c.type === "commands"),
+    // Graba, y la foto lo corta; vuelve a grabar y para al terminar.
+    commands: [newCommand("videoStart"), newCommand("wait", 10), newCommand("photo"), newCommand("videoStart"), newCommand("wait", 4), newCommand("videoStop"), newCommand("wait", 6), newCommand("videoStart"), newCommand("wait", 3)],
+  };
+  const timeline = FlightPreview.timeline({ ...plan, components: [orbit, commands] });
+  const videos = FlightActions.of(timeline).captures.filter((c) => c.kind === "video");
+  assert.equal(videos.length, 4);
+  const flown = timeline.segments.filter((s) => s.component === orbit && s.kind === "route");
+  near(videos[0].t0, flown[0].t0, 1e-6);
+  near(videos[0].t1, flown.at(-1).t1, 1e-6);
+  [10, 4, 3].forEach((seconds, i) => near(videos[i + 1].t1 - videos[i + 1].t0, seconds, 1e-6));
+  assert.equal(videos[1].label, "Video · 0:10 min");
 });

@@ -32,6 +32,8 @@
   --backdrop: rgba(0, 0, 0, 0.55);
   --blur: 18px;
   --map-bg: #1a1f24;
+  --photo-text: #ffdf4d;
+  --photo-line: #ffd60a;
   --chart-grid: rgba(255, 255, 255, 0.08);
   --chart-zero: rgba(255, 255, 255, 0.22);
   --chart-cursor: rgba(255, 255, 255, 0.35);
@@ -62,6 +64,8 @@
   --accent-soft: rgba(31, 111, 224, 0.12);
   --accent-line: rgba(31, 111, 224, 0.45);
   --ok: #15803d;
+  --photo-text: #7a5600;
+  --photo-line: #d99a00;
   --warn: #b45309;
   --danger: #dc2626;
   --error-text: #b91c1c;
@@ -2248,60 +2252,64 @@ body.preview3d .map-tools {
 
 /* La altura del dron a lo largo del vuelo, como en la app. --done: lo ya volado. */
 .preview-profile {
-  --done: 0%;
   position: relative;
   height: 46px;
   margin: 4px 0 3px;
   border-bottom: 1px solid var(--stroke);
 }
 
-.preview-profile svg {
+.preview-graph {
   position: absolute;
   inset: 13px 0 0;
+}
+
+.preview-graph svg {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
-  height: calc(100% - 13px);
+  height: 100%;
   overflow: visible;
 }
 
-.preview-profile .line {
+.preview-graph .line {
   fill: none;
   stroke-width: 1.5;
   stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
 }
 
-.preview-profile .rest {
+.preview-graph .rest {
   clip-path: inset(-4px -4px -4px var(--done));
 }
 
-.preview-profile .rest .area {
+.preview-graph .rest .area {
   fill: var(--text);
   opacity: 0.12;
 }
 
-.preview-profile .rest .line {
+.preview-graph .rest .line {
   stroke: var(--text-3);
 }
 
-.preview-profile .flown {
+.preview-graph .flown {
   clip-path: inset(-4px calc(100% - var(--done)) -4px -4px);
 }
 
-.preview-profile .flown .area {
+.preview-graph .flown .area {
   fill: url(#preview-fill);
 }
 
-.preview-profile .flown .line {
+.preview-graph .flown .line {
   stroke: var(--accent-text);
 }
 
-.preview-profile stop {
+#preview-fill stop {
   stop-color: var(--route);
   stop-opacity: 0.55;
 }
 
-.preview-profile stop:last-child {
+#preview-fill stop:last-child {
   stop-opacity: 0.1;
 }
 
@@ -2389,6 +2397,378 @@ body.preview3d .map-tools {
   padding: 0 10px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+
+/* La línea de tiempo (timeline.js): la barra crece a lo ancho y las filas van debajo de los controles. */
+.preview-bar.actions {
+  container: preview-bar / inline-size;
+  right: 24px;
+  left: calc(var(--panel-width) + 24px);
+  transform: none;
+  width: auto;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 10px 12px 12px;
+}
+
+.preview-bar.actions .preview-profile {
+  display: none;
+}
+
+.preview-bar.actions .preview-main {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+}
+
+.preview-bar.actions .preview-info {
+  flex: 1;
+}
+
+/* Con los dos paneles abiertos queda angosta: el nombre y debajo el tiempo; la altura ya está en las filas. */
+@container preview-bar (max-width: 640px) {
+  .preview-bar.actions .preview-main {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .preview-bar.actions .preview-info {
+    max-width: 100%;
+  }
+
+  .preview-bar.actions .preview-stats {
+    display: none;
+  }
+}
+
+.preview-bar.actions .preview-times {
+  gap: 4px;
+  font-size: 12px;
+}
+
+.preview-bar.actions #preview-time {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.preview-bar.actions #preview-total::before {
+  content: "/ ";
+}
+
+#preview-actions[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+/* La barra tapa la parte de abajo del mapa (--bar-height la pone placeTimeline). */
+body.previewing .leaflet-right .leaflet-control-zoom {
+  margin-bottom: calc(var(--bar-height, 0px) + 36px);
+}
+
+.preview-timeline {
+  flex: 1 0 100%;
+  min-width: 0;
+  display: flex;
+  gap: 10px;
+  user-select: none;
+}
+
+.preview-timeline[hidden] {
+  display: none;
+}
+
+.tl-names,
+.tl-content {
+  display: grid;
+  grid-template-rows: 18px 34px 28px 22px 22px 28px;
+  gap: 4px;
+}
+
+.tl-names {
+  flex: none;
+  width: 62px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.tl-name {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  line-height: 13px;
+}
+
+.tl-name small {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.tl-zoom {
+  display: flex;
+  gap: 4px;
+}
+
+.tl-zoom button {
+  width: 24px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 16px;
+}
+
+.tl-zoom button:hover {
+  background: var(--card-hover);
+}
+
+.tl-zoom button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.tl-scroll {
+  flex: 1;
+  min-width: 0;
+  overflow: auto hidden;
+  border-radius: 6px;
+}
+
+.tl-content {
+  position: relative;
+  min-width: 100%;
+  overflow: clip;
+  overflow-clip-margin: 1px;
+  cursor: pointer;
+  touch-action: pan-x;
+}
+
+.tl-content:focus {
+  outline: none;
+}
+
+.tl-scroll:has(.tl-content:focus-visible) {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 2px;
+}
+
+.tl-ruler {
+  position: relative;
+  overflow: hidden;
+  border-bottom: 1px solid var(--stroke);
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.tl-ruler span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  padding-left: 4px;
+  border-left: 1px solid var(--stroke);
+}
+
+.tl-row {
+  position: relative;
+  min-width: 0;
+}
+
+.tl-row .preview-graph {
+  inset: 2px 0 0;
+  border-bottom: 1px solid var(--stroke);
+}
+
+/* overflow: clip y no hidden, para que el texto (sticky) se quede a la vista al desplazar. */
+.tl-block {
+  container-type: inline-size;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 2px;
+  overflow: clip;
+  border-radius: 6px;
+  background: var(--card);
+  background-clip: padding-box;
+  border-right: 1px solid transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tl-label {
+  position: sticky;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 100%;
+  padding: 0 7px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.tl-label > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tl-label b {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+
+.tl-label small {
+  font-size: 11px;
+  opacity: 0.75;
+}
+
+/* El número del componente, para cuando no cabe el nombre. */
+.tl-label i {
+  display: none;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.tl-label svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+}
+
+/* Donde no cabe el texto queda el color; el detalle sale al pasar el ratón. */
+@container (max-width: 64px) {
+  .tl-label svg + span,
+  .tl-label small {
+    display: none;
+  }
+}
+
+@container (max-width: 44px) {
+  .tl-label {
+    justify-content: center;
+    width: 100%;
+    padding: 0;
+  }
+
+  .tl-label i {
+    display: block;
+  }
+
+  .tl-label b,
+  .tl-label > span {
+    display: none;
+  }
+}
+
+@container (max-width: 13px) {
+  .tl-label {
+    display: none;
+  }
+}
+
+.motion .tl-block.route {
+  background-color: color-mix(in srgb, var(--accent) 62%, transparent);
+  color: #fff;
+}
+
+.motion .tl-block.route.now {
+  background-color: var(--accent);
+}
+
+.heading .tl-block.sweep,
+.heading .tl-block.turn {
+  background-color: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.gimbal .tl-block {
+  background-color: color-mix(in srgb, var(--ok) 16%, transparent);
+  color: var(--ok);
+}
+
+.captures .tl-block.photo {
+  background-color: rgba(255, 214, 10, 0.16);
+  color: var(--photo-text);
+}
+
+.captures .tl-block.video {
+  background-color: color-mix(in srgb, var(--danger) 22%, transparent);
+  color: var(--error-text);
+}
+
+.captures .tl-label {
+  height: 18px;
+}
+
+.tl-block.now {
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+
+.motion .tl-block.now {
+  box-shadow: inset 0 0 0 1.5px var(--text);
+}
+
+/* Una raya por foto, al pie de su bloque. */
+.tl-row .tl-shots {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 9px;
+  pointer-events: none;
+}
+
+.tl-row .tl-shots path {
+  fill: none;
+  stroke: var(--photo-line);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.tl-cursor {
+  position: absolute;
+  inset: 0;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.tl-cursor::before,
+.tl-cursor::after {
+  content: "";
+  position: absolute;
+  top: 0;
+}
+
+.tl-cursor::before {
+  bottom: 0;
+  left: -1px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--text);
+  box-shadow: 0 0 0 1px var(--panel);
+}
+
+.tl-cursor::after {
+  left: -5px;
+  border: 5px solid transparent;
+  border-top: 7px solid var(--text);
+  border-bottom: none;
+}
+
+@media (max-width: 760px), (max-height: 520px) {
+  #preview-actions {
+    display: none;
+  }
 }
 
 /* El dron: una flecha que apunta a donde va, con el abanico de lo que ve la cámara. */
