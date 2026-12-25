@@ -187,13 +187,13 @@ export function missionsWithPoints(saved) {
 export const HEAD_BYTES = 256 * 1024;
 
 /**
- * Lo que dice el comienzo de un JPEG: tamaño, giro del EXIF (1 = derecha) y en qué byte está, largo focal
- * equivalente y el texto del XMP. null si no es un JPEG.
+ * Lo que dice el comienzo de un JPEG: tamaño, giro del EXIF (1 = derecha) y en qué byte está, modelo de la cámara,
+ * largo focal equivalente y el texto del XMP. null si no es un JPEG.
  */
 export function jpegInfo(buffer) {
   const v = new DataView(buffer);
   if (v.byteLength < 4 || v.getUint16(0) !== 0xffd8) return null;
-  const info = { width: null, height: null, orientation: 1, orientationAt: null, focal35: null, xmp: "" };
+  const info = { width: null, height: null, orientation: 1, orientationAt: null, focal35: null, model: "", xmp: "" };
   let p = 2;
   while (p + 4 <= v.byteLength) {
     if (v.getUint8(p) !== 0xff) break;
@@ -239,6 +239,10 @@ function readExif(v, tiff, end, info) {
       const value = u16(at);
       if (value >= 1 && value <= 8) info.orientation = value;
       info.orientationAt = { byte: tiff + at, little };
+    } else if (tag === 0x0110) {
+      const long = u32(at - 4);
+      const from = long > 4 ? u32(at) : at;
+      if (long < 64 && inside(from, long)) info.model = String.fromCharCode(...new Uint8Array(v.buffer, v.byteOffset + tiff + from, long)).replace(/\0.*$/s, "").trim();
     } else if (tag === 0x8769) exif = u32(at);
   });
   if (exif !== null) {
@@ -541,6 +545,7 @@ function usedTargets(points, numbers) {
  * - «repetido»: el mismo número dos veces en una foto;
  * - «dibujo»: su anillo tiene otras medidas que los demás, y no está donde sale ese blanco;
  * - «lejos»: sale donde no puede estar ese blanco;
+ * - «alineadas»: lo pone la página, no esta función: con las fotos alineadas, las demás lo ponen en otro sitio;
  * - «no coincide»: las fotos lo ponen siempre en el mismo sitio, lejos de sus coordenadas: lo que está mal es la lista;
  * - «común»: es de los números que una tapa, una rejilla o una rueda pueden imitar (ver lookalike), y no hay nada que
  *   diga que es un blanco: ni se espera ese número, ni mide lo que los demás, ni se confirmó en otra foto;
@@ -778,7 +783,7 @@ export function linkTargets(points, readings, cameras) {
 }
 
 /** Problemas que se arreglan mirando la foto: esas lecturas van a «Por revisar». */
-export const TO_REVIEW = new Set(["repetido", "dibujo", "lejos", "común", "dudoso"]);
+export const TO_REVIEW = new Set(["repetido", "dibujo", "lejos", "alineadas", "común", "dudoso"]);
 /** Las lecturas buenas: solo las primeras tienen coordenadas con qué ir al archivo de WebODM. */
 export const READ = new Set([null, "sin coordenadas", "otro sitio", "no coincide"]);
 /** Lo que no se enseña: para la página, como si no se hubiera leído. */

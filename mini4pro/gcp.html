@@ -21,7 +21,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="styles.css?v=20261226a" />
     <link rel="stylesheet" href="ppk.css?v=20261226a" />
-    <link rel="stylesheet" href="gcp.css?v=20261226a" />
+    <link rel="stylesheet" href="gcp.css?v=20261226b" />
   </head>
   <body class="ppk-page gcp-page">
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -94,6 +94,20 @@
               <div class="gcp-step-buttons">
                 <button id="search-button" class="button primary small" type="button" disabled>Buscar los blancos</button>
                 <button id="cancel-button" class="button outline small" type="button" hidden>Cancelar</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="ppk-step" id="step-align">
+            <span class="ppk-n">4</span>
+            <div class="ppk-step-body">
+              <div class="ppk-step-title">Blancos que faltan</div>
+              <p class="ppk-step-status" id="align-status"></p>
+              <div id="align-bar" class="gcp-bar" hidden><span></span></div>
+              <div class="gcp-step-buttons">
+                <button id="align-button" class="button outline small" type="button" disabled>Alinear las fotos</button>
+                <button id="align-cancel" class="button outline small" type="button" hidden>Cancelar</button>
+                <button id="cloud-button" class="button outline small" type="button" hidden>Ver la nube de puntos</button>
               </div>
             </div>
           </div>
@@ -206,6 +220,22 @@
       </div>
     </main>
 
+    <dialog id="cloud-dialog" class="dialog gcp-cloud">
+      <header>
+        <svg class="dialog-icon"><use href="#i-photo" /></svg>
+        <h2>Nube ligera de puntos</h2>
+        <span class="spacer"></span>
+        <button class="icon-button" type="button" data-close aria-label="Cerrar"><svg><use href="#i-close" /></svg></button>
+      </header>
+      <div id="cloud-box" class="gcp-cloud-box"><div id="cloud-labels" class="gcp-cloud-labels"></div></div>
+      <footer class="gcp-cloud-bar">
+        <p id="cloud-note"></p>
+        <button id="cloud-top" class="button outline small" type="button">Desde arriba</button>
+        <button id="cloud-side" class="button outline small" type="button">De lado</button>
+        <button id="cloud-save" class="button outline small" type="button"><svg><use href="#i-download" /></svg>PLY</button>
+      </footer>
+    </dialog>
+
     <dialog id="points-dialog" class="dialog gcp-points">
       <header>
         <svg class="dialog-icon"><use href="#i-cct" /></svg>
@@ -277,6 +307,6 @@
     <div id="toast" class="toast gcp-toast" hidden><span id="toast-text"></span><button id="toast-undo" class="button text small" type="button" hidden>Deshacer</button></div>
     <div id="drop-veil" class="gcp-veil" hidden>Suelta las fotos</div>
 
-    <script type="module" src="gcp-app.js?v=20261226a"></script>
+    <script type="module" src="gcp-app.js?v=20261226b"></script>
   </body>
 </html>
