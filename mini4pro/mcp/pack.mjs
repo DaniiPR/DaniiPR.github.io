@@ -12,7 +12,7 @@ const MCP = fileURLToPath(new URL(".", import.meta.url));
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 /** Lo que va en la extensión, con su ruta dentro del zip (la misma que en el repositorio, desde mini4pro/). */
-export const SOURCES = ["planner.js", "sync.js", "mcp/rpc.mjs", "mcp/store.mjs", "mcp/tools.mjs", "mcp/server.mjs", "mcp/README.md"];
+export const SOURCES = ["planner.js", "waypoints.js", "sync.js", "mcp/rpc.mjs", "mcp/store.mjs", "mcp/tools.mjs", "mcp/server.mjs", "mcp/README.md"];
 export const BUNDLE = `${MCP}mini4pro.mcpb`;
 export const VERSION_FILE = `${MCP}version.json`;
 

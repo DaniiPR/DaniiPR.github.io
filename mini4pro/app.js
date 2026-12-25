@@ -101,6 +101,9 @@ import {
   transitPath,
   typeName,
   waypointHeading,
+  WaypointRuns,
+  WaypointTexts,
+  targetOf,
   zoneHeights,
   TerrainFollow,
   MotionTimes,
@@ -209,7 +212,8 @@ const TYPE_ICONS = {
   commands: "commands",
   zone: "zone",
 };
-const COMMAND_ICONS = { wait: "pause", photo: "camera", videoStart: "video", videoStop: "stop", gimbal: "down", heading: "heading", altitude: "altitude" };
+const COMMAND_ICONS = { wait: "pause", photo: "camera", videoStart: "video", videoStop: "stop", gimbal: "down", heading: "heading", altitude: "altitude", zoom: "search" };
+const WAYPOINT_ICONS = { photo: "camera", hover: "pause", videoStart: "video", videoStop: "stop" };
 const COMMAND_DETAILS = {
   wait: "Se queda quieto unos segundos",
   photo: "Una foto hacia donde mira",
@@ -218,6 +222,7 @@ const COMMAND_DETAILS = {
   gimbal: "Sube o baja la cámara",
   heading: "Gira el dron hacia un rumbo",
   altitude: "Sube o baja sin moverse",
+  zoom: "Acerca la imagen, de 1x a 4x",
 };
 const typeIcon = (component) => (component.type === "facade" && component.face !== "line" ? "inspection" : TYPE_ICONS[component.type] ?? "plan");
 const isPointType = (component) => component?.type === "photo" || component?.type === "pano";
@@ -506,19 +511,25 @@ function drawComponent({ component, result }, { faded, dim, arrows, interactive,
       // Lo que ve la cámara en los puntos con foto o con rumbo propio, y en el abierto, más grande.
       component.points.forEach((point, i) => {
         const open = editing && i === focusPoint;
-        if (open || point.action === "photo" || (point.heading !== null && point.heading !== undefined)) {
+        if (open || targetOf(component) || point.action === "photo" || (point.heading !== null && point.heading !== undefined)) {
           layers.push(viewCone(point.position, waypointHeading(component, i), LENS_DEGREES, open ? CONE_PX : 24, dim));
         }
       });
     }
     layers.push(L.polyline(result.path, route));
+    // En curva, la ruta no pasa justo por los puntos: se dibujan donde están.
+    const points = component.points.map((p) => p.position);
     if (arrows) {
-      result.path.slice(1).forEach((to, i) => {
-        const from = result.path[i];
+      points.slice(1).forEach((to, i) => {
+        const from = points[i];
         if (Geo.distance(from, to) > 8) layers.push(arrow([(from[0] + to[0]) / 2, (from[1] + to[1]) / 2], Geo.bearing(from, to)));
       });
     }
-    if (!editing) result.path.forEach((at) => layers.push(dot(at, ACCENT, interactive, off)));
+    if (!editing) points.forEach((at) => layers.push(dot(at, ACCENT, interactive, off)));
+    // El punto al que mira; en el componente abierto se arrastra (lo pone drawWaypointHandles).
+    if (targetOf(component) && !editing && !faded) {
+      layers.push(L.marker(targetOf(component), { icon: divIcon("look-at small", 22, '<svg><use href="#i-eye" /></svg>'), interactive, opacity: dim ? 0.7 : 1 }));
+    }
   } else if (component.type === "facade") {
     // La cara: una pared gruesa (un lado) o la planta de la estructura.
     const shape = FacadePlanner.points(component);
@@ -996,13 +1007,15 @@ function updateHint() {
   } else if (component.type === "waypoints") {
     const n = component.points.length;
     hint.textContent =
-      n === 0
-        ? "Haz clic en el mapa para poner el primer punto"
-        : selectedPoint !== null
-          ? `Haz clic en el mapa para poner un punto después del ${selectedPoint + 1} · arrastra un punto para moverlo o la flecha para cambiar hacia dónde mira`
-          : n === 1
-            ? "Haz clic en el mapa para poner el siguiente punto"
-            : "Haz clic en un punto para editarlo, en el mapa para poner otro al final o en un + para meter uno en medio · arrastra un punto para moverlo";
+      component.heading === "poi" && !component.poi
+        ? "Haz clic en el mapa donde está lo que el dron va a mirar"
+        : n === 0
+          ? "Haz clic en el mapa para poner el primer punto"
+          : selectedPoint !== null
+            ? `Haz clic en el mapa para poner un punto después del ${selectedPoint + 1} · arrastra un punto para moverlo o la flecha para cambiar hacia dónde mira`
+            : n === 1
+              ? "Haz clic en el mapa para poner el siguiente punto"
+              : "Haz clic en un punto para editarlo, en el mapa para poner otro al final o en un + para meter uno en medio · arrastra un punto para moverlo";
   } else if (isPointType(component)) {
     const what = component.type === "pano" ? "la panorámica" : "la foto";
     hint.textContent = !component.position
@@ -1084,6 +1097,9 @@ map.on("click", (event) => {
       editGeometry(() => (component.position = point));
       buildPanel();
     }
+  } else if (component.type === "waypoints" && component.heading === "poi" && !component.poi) {
+    editGeometry(() => (component.poi = point));
+    buildPanel();
   } else if (component.type === "waypoints") {
     insertWaypoint(component, selectedPoint !== null ? selectedPoint + 1 : component.points.length, point);
   } else if (isPointType(component) && !component.position) {
@@ -1112,7 +1128,9 @@ function insertWaypoint(component, index, at) {
   const before = component.points[index - 1];
   const after = component.points[index];
   const altitude = before && after ? Math.round((before.altitude + after.altitude) / 2) : (before?.altitude ?? component.altitude);
-  editGeometry(() => component.points.splice(index, 0, newWaypoint(at, altitude)));
+  // Partir un tramo no le cambia la velocidad.
+  const point = { ...newWaypoint(at, altitude), speed: (after && before?.speed) ?? null };
+  editGeometry(() => component.points.splice(index, 0, point));
   selectPoint(index);
 }
 
@@ -1590,7 +1608,7 @@ function drawWaypointHandles(component) {
       remember();
       const a = component.points[i];
       const b = component.points[i + 1];
-      component.points.splice(i + 1, 0, newWaypoint(toPoint(marker.getLatLng()), Math.round((a.altitude + b.altitude) / 2)));
+      component.points.splice(i + 1, 0, { ...newWaypoint(toPoint(marker.getLatLng()), Math.round((a.altitude + b.altitude) / 2)), speed: a.speed ?? null });
     });
     marker.on("drag", () => {
       component.points[i + 1].position = toPoint(marker.getLatLng());
@@ -1638,19 +1656,36 @@ function drawWaypointHandles(component) {
     });
     let from = null;
     let original = null;
+    let target = null;
     marker.on("dragstart", () => {
       from = at();
       original = component.points.map((p) => p.position);
+      target = component.poi ?? null;
     });
     draggable(marker, (to) => {
       const moved = Geo.translate(original, from, to);
       component.points.forEach((p, i) => (p.position = [round7(moved[i][0]), round7(moved[i][1])]));
+      // El punto al que mira va con el recorrido.
+      if (target) component.poi = Geo.translate([target], from, to)[0].map(round7);
     });
     addHandle(marker, at);
   }
 
+  // El punto al que mira todo el recorrido.
+  if (targetOf(component)) {
+    const marker = L.marker(component.poi, {
+      icon: divIcon("look-at", 30, '<svg><use href="#i-eye" /></svg>'),
+      draggable: true,
+      zIndexOffset: 1200,
+      title: "Arrastra para cambiar a dónde mira",
+    });
+    draggable(marker, (point) => (component.poi = point));
+    addHandle(marker, () => component.poi);
+  }
+
   const open = selectedPoint;
-  if (open !== null && points[open]) {
+  // Mirando a un punto, el rumbo propio solo cuenta donde se detiene.
+  if (open !== null && points[open] && !(targetOf(component) && WaypointRuns.passes(component, open))) {
     drawHeadingHandle(
       () => component.points[open]?.position,
       () => (component.points[open] ? waypointHeading(component, open) : null),
@@ -3589,6 +3624,7 @@ function buildCommandsParams(params, c) {
       gimbal: { label: "Inclinación", min: -90, max: 30, help: () => "0° = horizonte · -90° = hacia abajo" },
       heading: { label: "Rumbo", min: 0, max: 359, help: () => `Mira al ${compass(command.value)} · 0° = norte · 90° = este` },
       altitude: { label: "Altura", min: 2, max: 120, help: () => "Sube o baja sin moverse, sobre el despegue" },
+      zoom: { label: "Zoom", min: 1, max: WaypointRuns.MAX_ZOOM, decimals: 1, step: 0.1, help: () => WaypointTexts.ZOOM },
     }[command.type];
     if (!field) return;
     // Cada comando con su propia clave, para que los campos no se confundan entre sí.
@@ -3792,6 +3828,7 @@ function buildOrbitParams(params, c) {
 
 function buildWaypointsParams(params, c) {
   const photoPoints = c.points.filter((p) => p.action === "photo").length;
+  const records = c.captureMode === "none" && c.points.some((p) => p.action === "videoStart");
 
   section(params, "PUNTOS");
   if (!c.points.length) {
@@ -3801,26 +3838,32 @@ function buildWaypointsParams(params, c) {
     const card = document.createElement("button");
     card.type = "button";
     card.className = `component-card${c.enabled ? "" : " off"}`;
-    const icon = point.action === "photo" ? "camera" : point.action === "hover" ? "pause" : "waypoints";
     card.innerHTML = `
-      <span class="component-icon"><svg><use href="#i-${icon}" /></svg><span class="n">${i + 1}</span></span>
+      <span class="component-icon"><svg><use href="#i-${WAYPOINT_ICONS[point.action] ?? "waypoints"}" /></svg><span class="n">${i + 1}</span></span>
       <span class="body"><span class="name"></span><span class="meta"></span></span>
       <svg class="chevron"><use href="#i-chevron" /></svg>`;
     card.querySelector(".name").textContent = `Punto ${i + 1}`;
-    card.querySelector(".meta").textContent = [
-      altitudeText(point.altitude),
-      point.heading !== null ? `mira al ${compass(point.heading)}` : null,
-      point.gimbalPitch !== null ? `cámara ${num(point.gimbalPitch)}°` : null,
-      point.action === "photo" ? "foto" : point.action === "hover" ? `espera ${num(point.hoverSeconds)} s` : null,
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    // Si pasa en curva o se detiene depende también de lo que se escoge más abajo.
+    const showMeta = () => {
+      if (c.points[i] !== point) return;
+      card.querySelector(".meta").textContent = [
+        altitudeText(point.altitude),
+        point.heading !== null ? `mira al ${compass(point.heading)}` : null,
+        point.gimbalPitch !== null ? `cámara ${num(point.gimbalPitch)}°` : null,
+        WaypointTexts.arrival(point),
+        ...WaypointTexts.card(c, i),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    };
+    helpUpdaters.push(showMeta);
+    showMeta();
     card.addEventListener("click", () => selectPoint(i));
     params.append(card);
   });
   if (c.points.length >= 2) {
     buttonParam(params, "Invertir el orden", () => {
-      editGeometry(() => c.points.reverse());
+      editGeometry(() => (c.points = WaypointRuns.reversed(c.points)));
       buildPanel();
     });
   }
@@ -3835,17 +3878,42 @@ function buildWaypointsParams(params, c) {
     max: 54,
     step: 0.5,
     decimals: 1,
-    help: () => "Entre un punto y el siguiente; frena en cada uno",
+    help: () => WaypointTexts.speed(c),
+  });
+  numberParam(params, c, {
+    key: "curve",
+    label: "Curvas",
+    unit: "m",
+    min: 0,
+    max: WaypointRuns.MAX_CURVE,
+    decimals: 1,
+    slider: true,
+    help: () => WaypointTexts.curves(c),
   });
   choiceParam(params, c, {
     key: "heading",
     label: "El dron mira",
     options: TRAVEL_HEADINGS,
-    help: () =>
-      c.heading === "forward"
-        ? "Hacia donde vuela. En los puntos con rumbo propio, gira al llegar"
-        : `A la ${c.heading === "left" ? "izquierda" : "derecha"}: vuela de lado, como un travelling. En los puntos con rumbo propio, gira al llegar`,
+    rebuild: true,
+    help: () => WaypointTexts.heading(c),
   });
+  if (targetOf(c)) {
+    numberParam(params, c, {
+      key: "poiAltitude",
+      label: "Altura del punto",
+      unit: "m",
+      min: -50,
+      max: 200,
+      optional: true,
+      placeholder: "—",
+      help: () => WaypointTexts.targetAltitude(c),
+    });
+    buttonParam(params, "Quitar el punto al que mira", () => {
+      editGeometry(() => (c.poi = null));
+      buildPanel();
+    });
+  }
+  toggleParam(params, c, { key: "smooth", label: "Giro y cámara graduales", help: () => WaypointTexts.smooth(c) });
   terrainToggle(params, c);
   numberParam(params, c, {
     key: "altitude",
@@ -3872,7 +3940,21 @@ function buildWaypointsParams(params, c) {
     min: -90,
     max: 30,
     slider: true,
-    help: () => "En los puntos que no tienen una propia · 0° = horizonte · -90° = hacia abajo",
+    help: () =>
+      targetOf(c) && (c.poiAltitude ?? null) !== null
+        ? "La cámara apunta sola al punto; esta no se usa"
+        : "En los puntos que no tienen una propia · 0° = horizonte · -90° = hacia abajo",
+  });
+  numberParam(params, c, {
+    key: "zoom",
+    label: "Zoom",
+    unit: "x",
+    min: 1,
+    max: WaypointRuns.MAX_ZOOM,
+    decimals: 1,
+    optional: true,
+    placeholder: "—",
+    help: () => `${c.zoom === null ? "Vacío: no lo cambia. " : ""}${WaypointTexts.ZOOM}`,
   });
 
   section(params, "CAPTURA");
@@ -3881,12 +3963,7 @@ function buildWaypointsParams(params, c) {
     label: "Mientras vuela",
     options: CAPTURE_MODES,
     rebuild: true,
-    help: () =>
-      ({
-        photo: "Fotos cada cierto tiempo, además de las de los puntos con foto",
-        video: photoPoints ? "Graba todo el recorrido; los puntos con foto no toman foto" : "Graba todo el recorrido",
-        none: photoPoints ? `Solo las fotos de los puntos con foto (${photoPoints})` : "Para tomar fotos, ponle Foto a algún punto",
-      })[c.captureMode],
+    help: () => WaypointTexts.capture(c),
   });
   const photos = c.captureMode === "photo" || (c.captureMode === "none" && photoPoints > 0);
   if (photos) photoSizeParam(params, c, c.captureMode === "photo" ? "photoInterval" : null);
@@ -3897,7 +3974,7 @@ function buildWaypointsParams(params, c) {
       help: () => `Unas ${selectedItem()?.result?.photoCount ?? 0} fotos en total · ${intervalLimit(c)}`,
     });
   }
-  if (photos || c.captureMode === "video") cameraSettingsParams(params, c, { photo: photos });
+  if (photos || records || c.captureMode === "video") cameraSettingsParams(params, c, { photo: photos });
 }
 
 /** Un waypoint: su altura, lo que hace al llegar, hacia dónde mira y la cámara. */
@@ -3910,19 +3987,43 @@ function buildWaypointParams(params, c, index) {
     ["Siguiente ›", index < count - 1 ? () => selectPoint(index + 1) : null],
   ]);
   numberParam(params, point, { key: "altitude", label: altitudeLabel(c), unit: "m", min: 5, max: 120, slider: true, handles: true });
-  choiceParam(params, point, {
+  selectParam(params, point, {
     key: "action",
     label: "Al llegar",
     options: WAYPOINT_ACTIONS,
     rebuild: true,
-    help: () =>
-      ({
-        none: "Sigue al siguiente punto",
-        photo: c.captureMode === "video" ? "Con el componente en video no toma la foto" : "Se detiene, apunta y toma una foto",
-        hover: "Se queda quieto en el punto",
-      })[point.action],
+    help: () => WaypointTexts.action(c, index),
   });
   if (point.action === "hover") numberParam(params, point, { key: "hoverSeconds", label: "Esperar", unit: "s", min: 1, max: 600 });
+  // El último punto no sale hacia ningún lado, y en las puntas no hay curva.
+  if (index < count - 1) {
+    numberParam(params, point, {
+      key: "speed",
+      label: "Velocidad desde aquí",
+      unit: "km/h",
+      scale: KMH,
+      min: 3,
+      max: 54,
+      step: 0.5,
+      decimals: 1,
+      optional: true,
+      placeholder: "—",
+      help: () => (point.speed === null ? `Vacía: ${num(c.speed * KMH, 1)} km/h hasta el punto ${index + 2}, como el resto` : `Hasta el punto ${index + 2}`),
+    });
+  }
+  if (index > 0 && index < count - 1) {
+    numberParam(params, point, {
+      key: "curve",
+      label: "Curva aquí",
+      unit: "m",
+      min: 0,
+      max: WaypointRuns.MAX_CURVE,
+      decimals: 1,
+      optional: true,
+      placeholder: "—",
+      help: () => WaypointTexts.curve(c, index),
+    });
+  }
 
   section(params, "RUMBO Y GIMBAL");
   numberParam(params, point, {
@@ -3932,12 +4033,14 @@ function buildWaypointParams(params, c, index) {
     min: 0,
     max: 359,
     optional: true,
-    placeholder: "Hacia donde vuela",
+    placeholder: targetOf(c) ? "Hacia el punto" : "Hacia donde vuela",
     handles: true,
     help: () =>
-      point.heading === null
-        ? "Vacío: mira hacia donde llega volando. También puedes arrastrar la flecha en el mapa."
-        : "0° = norte · 90° = este. Bórralo para que mire hacia donde vuela.",
+      targetOf(c)
+        ? "Mira siempre al punto marcado. Un rumbo propio solo cuenta si se detiene aquí"
+        : point.heading === null
+          ? "Vacío: mira hacia donde llega volando. También puedes arrastrar la flecha en el mapa."
+          : "0° = norte · 90° = este. Bórralo para que mire hacia donde vuela.",
   });
   numberParam(params, point, {
     key: "gimbalPitch",
@@ -3947,7 +4050,23 @@ function buildWaypointParams(params, c, index) {
     max: 30,
     optional: true,
     placeholder: "La del componente",
-    help: () => (point.gimbalPitch === null ? `Vacío: ${num(c.gimbalPitch)}° como el resto de los puntos` : "0° = horizonte · -90° = hacia abajo"),
+    help: () =>
+      targetOf(c) && (c.poiAltitude ?? null) !== null
+        ? "La cámara apunta sola al punto. Una inclinación propia solo cuenta si se detiene aquí"
+        : point.gimbalPitch === null
+          ? `Vacío: ${num(c.gimbalPitch)}° como el resto de los puntos`
+          : "0° = horizonte · -90° = hacia abajo",
+  });
+  numberParam(params, point, {
+    key: "zoom",
+    label: "Zoom",
+    unit: "x",
+    min: 1,
+    max: WaypointRuns.MAX_ZOOM,
+    decimals: 1,
+    optional: true,
+    placeholder: "—",
+    help: () => (point.zoom === null ? "Vacío: sigue con el que traía" : WaypointTexts.ZOOM),
   });
 
   section(params, "PUNTO");
@@ -4059,7 +4178,8 @@ const altitudeLabel = (c) => (c.terrainFollow ? "Altura sobre el suelo" : "Altur
  * 5 m, {message} si faltan los datos, o null si todavía no hay ruta.
  */
 function terrainProfile(component) {
-  const path = planResult?.items.find((item) => item.component.id === component.id)?.result?.path;
+  const route = planResult?.items.find((item) => item.component.id === component.id)?.result;
+  const path = route?.path;
   const takeoff = takeoffOf(current);
   if (!path?.length || !takeoff) return null;
   const message = terrainLoading()
@@ -4071,7 +4191,7 @@ function terrainProfile(component) {
   if (base === null) return { message };
   try {
     const ref = TerrainFollow.reference(terrain, base);
-    return { profile: TerrainFollow.alongRoute(ref, path, TerrainFollow.aglAlong(component, path)) };
+    return { profile: TerrainFollow.alongRoute(ref, path, TerrainFollow.aglAlong(component, path, route)) };
   } catch {
     return { message };
   }
@@ -4987,6 +5107,7 @@ $("tool-clear").addEventListener("click", () => {
       component.center = null;
     } else if (component.type === "waypoints") {
       component.points = [];
+      component.poi = null;
       selectedPoint = null;
     } else if (isPointType(component)) {
       component.position = null;
