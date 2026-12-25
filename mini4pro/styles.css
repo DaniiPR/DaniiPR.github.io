@@ -1574,6 +1574,170 @@ a.button {
   margin: 8px 0;
 }
 
+/* Revisión antes de volar: la ruta sobre el terreno, el pronóstico y el sol. */
+.review {
+  margin-top: 8px;
+  border-radius: 12px;
+  background: var(--card);
+  padding: 6px 8px;
+}
+
+.review .checks {
+  display: flex;
+  flex-direction: column;
+}
+
+.review .forecast {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--stroke);
+}
+
+.check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 4px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+}
+
+button.check {
+  cursor: pointer;
+}
+
+button.check:hover {
+  background: var(--card-hover);
+}
+
+.check .mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--panel-solid);
+  background: var(--ok);
+}
+
+.check.warn .mark {
+  background: var(--warn);
+}
+
+.check.block .mark,
+.check.bad .mark {
+  background: var(--danger);
+}
+
+.check.info .mark {
+  background: none;
+  color: var(--text-3);
+  font-size: 14px;
+}
+
+.check.info .text {
+  color: var(--text-2);
+}
+
+.check.block .text,
+.check.bad .text {
+  color: var(--error-text);
+}
+
+.forecast-hours {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.forecast-hours .hour {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  min-width: 46px;
+  padding: 5px 3px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.forecast-hours .hour:hover {
+  background: var(--card-hover);
+}
+
+.forecast-hours .hour.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.forecast-hours .t {
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.forecast-hours .w {
+  font-size: 14px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--ok);
+}
+
+.forecast-hours .hour.warn .w {
+  color: var(--warn);
+}
+
+.forecast-hours .hour.bad .w {
+  color: var(--danger);
+}
+
+.forecast-hours .g {
+  font-size: 10px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.forecast-hours .r {
+  font-size: 10px;
+  color: var(--text-3);
+  min-height: 12px;
+}
+
+.forecast-legend {
+  margin: 2px 4px 4px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.review-ring {
+  animation: review-pulse 1s ease-in-out infinite alternate;
+}
+
+@keyframes review-pulse {
+  from {
+    stroke-opacity: 1;
+  }
+  to {
+    stroke-opacity: 0.25;
+  }
+}
+
 /* ---------- Herramientas del mapa ---------- */
 
 .map-search {

@@ -2927,6 +2927,292 @@ export const TerrainFollow = {
   },
 };
 
+// ---- Revisión antes de volar ----
+
+/**
+ * La ruta entera sobre el suelo, como la revisión de Waypoint Studio antes de volar: lo más cerca
+ * del suelo que pasa, si sube a más de 120 m sobre él (lo que permite la FAA), si una loma tapa el
+ * dron desde el despegue (se puede perder la señal) y lo más lejos que llega. El suelo es el de
+ * Terrarium, sin árboles ni edificios. Igual que RouteCheck en Kotlin.
+ */
+export const RouteCheck = {
+  /** Cada cuántos metros de ruta se mira el suelo. */
+  STEP: 10,
+  /** Cada cuántos metros se mira el suelo entre el despegue y el dron. */
+  SIGHT_STEP: 10,
+  /** El control, sobre el suelo del despegue (m). */
+  PILOT_HEIGHT: 1.5,
+  /** Cerca del piloto y del dron el suelo no tapa (los datos son cada 10 m). */
+  NEAR: 20,
+  /** Más cerca del suelo que esto (m) es poco margen para árboles, postes y edificios. */
+  LOW: 10,
+  /** 400 pies, el máximo sobre el suelo de la FAA. */
+  LEGAL: 121.9,
+  /** Más lejos que esto (m) un Mini casi no se ve. */
+  FAR: 500,
+
+  /**
+   * `timeline`: FlightPreview.timeline(plan), desde su despegue. `ref`: TerrainFollow.reference con
+   * el suelo del despegue. Da {lowest, highest, farthest, hidden, length} o null sin despegue; cada
+   * uno con `position` y `label` (el tramo); `hidden.length` = metros de ruta tapados. Lanza
+   * TerrainMissingError si falta el suelo.
+   */
+  check(plan, timeline, ref) {
+    const pilot = timeline.takeoff;
+    if (!pilot) return null;
+    // Siguiendo el terreno, el piloto automático va de un componente a otro 30 m sobre lo más alto.
+    const terrainPlan = TerrainFollow.needed(plan);
+    const sight = projection(pilot);
+    let lowest = null;
+    let highest = null;
+    let farthest = null;
+    let hidden = null;
+    let length = 0;
+    const visible = (v, distance, atl) => {
+      const span = distance - 2 * RouteCheck.NEAR;
+      if (span <= 0) return true;
+      const n = Math.max(1, Math.ceil(span / RouteCheck.SIGHT_STEP - 1e-9));
+      for (let j = 0; j <= n; j++) {
+        const f = (RouteCheck.NEAR + (span * j) / n) / distance;
+        const line = RouteCheck.PILOT_HEIGHT + (atl - RouteCheck.PILOT_HEIGHT) * f;
+        if (ref.ground(sight.toGeo({ x: v.x * f, y: v.y * f })) > line) return false;
+      }
+      return true;
+    };
+    const look = (segment, position, altitude, weight, follows) => {
+      const ground = ref.ground(position);
+      const agl = follows ? altitude : altitude - ground;
+      const atl = follows ? altitude + ground : altitude;
+      const label = segment.label;
+      length += weight;
+      if (!lowest || agl < lowest.agl) lowest = { agl, position, label };
+      if (!highest || agl > highest.agl) highest = { agl, position, label };
+      const v = sight.toLocal(position);
+      const distance = Math.hypot(v.x, v.y);
+      if (!farthest || distance > farthest.distance) farthest = { distance, position, label };
+      if (!visible(v, distance, atl)) {
+        hidden ??= { length: 0, position, label };
+        hidden.length += weight;
+      }
+    };
+    for (const segment of timeline.segments) {
+      if (terrainPlan && segment.kind === "transit") continue;
+      const { from, to } = segment;
+      const follows = segment.kind !== "transit" && !!segment.component && TerrainFollow.follows(segment.component);
+      const meters = Geo.distance(from.position, to.position);
+      if (meters < 0.5) {
+        // Subir o bajar en el lugar (el despegue, el aterrizaje, los tránsitos) se mira en los tramos de al lado.
+        if (Math.abs(to.altitude - from.altitude) <= 0.01) look(segment, from.position, from.altitude, 0, follows);
+        continue;
+      }
+      const n = Math.max(1, Math.ceil(meters / RouteCheck.STEP - 1e-9));
+      const proj = projection(from.position);
+      const end = proj.toLocal(to.position);
+      for (let k = 0; k <= n; k++) {
+        const f = k / n;
+        look(segment, proj.toGeo({ x: end.x * f, y: end.y * f }), from.altitude + (to.altitude - from.altitude) * f, k ? meters / n : 0, follows);
+      }
+    }
+    return lowest ? { lowest, highest, farthest, hidden, length } : null;
+  },
+
+  /** Lo que dice la revisión: [{level ok|warn|block, text, position}], lo más grave primero. */
+  issues(result) {
+    if (!result) return [];
+    const { lowest, highest, farthest, hidden } = result;
+    const list = [];
+    if (lowest.agl < 0) {
+      list.push({ level: "block", text: `«${lowest.label}» pasa ${num(-lowest.agl)} m por debajo del suelo: sube la altura`, position: lowest.position });
+    } else if (lowest.agl < RouteCheck.LOW) {
+      list.push({ level: "warn", text: `«${lowest.label}» pasa a solo ${num(lowest.agl)} m del suelo, y los datos no tienen árboles ni edificios`, position: lowest.position });
+    } else {
+      list.push({ level: "ok", text: `Lo más bajo: ${num(lowest.agl)} m sobre el suelo, en «${lowest.label}»`, position: lowest.position });
+    }
+    if (highest.agl > RouteCheck.LEGAL) {
+      list.push({ level: "warn", text: `«${highest.label}» llega a ${num(highest.agl)} m sobre el suelo: más de los 120 m (400 pies) que permite la FAA`, position: highest.position });
+    }
+    if (hidden) {
+      const where = hidden.length >= 1 ? ` (${meterText(hidden.length)} de ruta)` : "";
+      list.push({ level: "warn", text: `El terreno tapa el dron desde el despegue en «${hidden.label}»${where}: puede perder la señal`, position: hidden.position });
+    } else {
+      list.push({ level: "ok", text: "El despegue ve toda la ruta (sin contar árboles ni edificios)" });
+    }
+    if (farthest.distance > RouteCheck.FAR) {
+      list.push({ level: "warn", text: `Llega a ${meterText(farthest.distance)} del despegue: tan lejos un Mini casi no se ve, lleva un observador`, position: farthest.position });
+    } else {
+      list.push({ level: "ok", text: `Lo más lejos: ${meterText(farthest.distance)} del despegue`, position: farthest.position });
+    }
+    const rank = { block: 0, warn: 1, ok: 2 };
+    return list.sort((a, b) => rank[a.level] - rank[b.level]);
+  },
+};
+
+/** "850 m" o "1.2 km". */
+const meterText = (meters) => (meters >= 1000 ? `${num(meters / 1000, 1)} km` : `${num(meters)} m`);
+
+/**
+ * Las horas del sol: salida, puesta, crepúsculo civil y hora dorada (sol a menos de 6° del
+ * horizonte), con las fórmulas de Astronomy Answers que usa SunCalc. Igual que Sun en Kotlin.
+ */
+export const Sun = {
+  /**
+   * Las del día de `time` (ms) en `position`, en ms: {dawn, sunrise, goldenMorning, noon,
+   * goldenEvening, sunset, dusk}; null lo que ese día no pasa (cerca de los polos). `sunAlways` y
+   * `civilAlways` dicen, cuando no pasa, si el sol (o la luz civil) está todo el día arriba o abajo.
+   */
+  times(time, [lat, lon]) {
+    const DAY = 86400000;
+    const J1970 = 2440588;
+    const J2000 = 2451545;
+    const J0 = 0.0009;
+    const tilt = rad(23.4397);
+    const lw = rad(-lon);
+    const phi = rad(lat);
+    const days = time / DAY - 0.5 + J1970 - J2000;
+    const cycle = Math.floor(days - J0 - lw / (2 * Math.PI) + 0.5);
+    const approx = (hourAngle) => J0 + (hourAngle + lw) / (2 * Math.PI) + cycle;
+    const ds = approx(0);
+    const M = rad(357.5291 + 0.98560028 * ds);
+    const L = M + rad(1.9148 * Math.sin(M) + 0.02 * Math.sin(2 * M) + 0.0003 * Math.sin(3 * M)) + rad(102.9372) + Math.PI;
+    const dec = Math.asin(Math.sin(tilt) * Math.sin(L));
+    const transit = (j) => J2000 + j + 0.0053 * Math.sin(M) - 0.0069 * Math.sin(2 * L);
+    const fromJulian = (j) => (j + 0.5 - J1970) * DAY;
+    const noon = transit(ds);
+    /** [sube, baja, siempre] cuando el sol pasa por `degrees` sobre el horizonte; si no pasa, siempre = "up" o "down". */
+    const crossing = (degrees) => {
+      const w = (Math.sin(rad(degrees)) - Math.sin(phi) * Math.sin(dec)) / (Math.cos(phi) * Math.cos(dec));
+      if (w < -1) return [null, null, "up"];
+      if (w > 1) return [null, null, "down"];
+      const set = transit(approx(Math.acos(w)));
+      return [fromJulian(noon - (set - noon)), fromJulian(set), null];
+    };
+    const [sunrise, sunset, sunAlways] = crossing(-0.833);
+    const [dawn, dusk, civilAlways] = crossing(-6);
+    const [goldenMorning, goldenEvening] = crossing(6);
+    return { dawn, sunrise, goldenMorning, noon: fromJulian(noon), goldenEvening, sunset, dusk, sunAlways, civilAlways };
+  },
+
+  /** "day", "twilight" (entre la puesta y el fin de la luz civil, o al revés) o "night" a la hora `time`. */
+  phase(times, time) {
+    if (times.sunAlways === "up" || (times.sunrise !== null && time >= times.sunrise && time <= times.sunset)) return "day";
+    if (times.civilAlways === "up" || (times.dawn !== null && time >= times.dawn && time <= times.dusk)) return "twilight";
+    return "night";
+  },
+};
+
+/**
+ * El pronóstico del tiempo para volar, de Open-Meteo (libre y sin clave): viento a 10, 80 y 120 m,
+ * ráfagas, lluvia y temperatura hora por hora. Igual que Weather en Kotlin.
+ */
+export const Weather = {
+  /** El viento que aguanta el Mini 4 Pro (m/s, nivel 5 de DJI). */
+  LIMIT: 10.7,
+  /** Desde aquí (m/s) gasta bastante más batería y le cuesta volver contra el viento. */
+  STRONG: 8,
+  /** Probabilidad de lluvia (%) que ya merece aviso. */
+  RAIN: 50,
+  /** Temperaturas en las que vuela el Mini 4 Pro (°C). */
+  COLD: -10,
+  HOT: 40,
+  HEIGHTS: [10, 80, 120],
+
+  url([lat, lon]) {
+    const hourly = "temperature_2m,precipitation_probability,weather_code,wind_speed_10m,wind_speed_80m,wind_speed_120m,wind_direction_10m,wind_gusts_10m";
+    return `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&hourly=${hourly}&wind_speed_unit=ms&timeformat=unixtime&timezone=GMT&forecast_days=2`;
+  },
+
+  /** Las horas del pronóstico de Open-Meteo: [{time (ms), temperature, rain, code, wind: [10, 80, 120 m], direction, gust}]. */
+  parse(json) {
+    const h = json?.hourly;
+    if (!h || !Array.isArray(h.time)) return [];
+    const at = (key, i) => (typeof h[key]?.[i] === "number" ? h[key][i] : null);
+    const hours = [];
+    h.time.forEach((t, i) => {
+      const wind = [at("wind_speed_10m", i), at("wind_speed_80m", i), at("wind_speed_120m", i)];
+      if (typeof t !== "number" || wind[0] === null) return;
+      hours.push({
+        time: t * 1000,
+        temperature: at("temperature_2m", i),
+        rain: at("precipitation_probability", i),
+        code: at("weather_code", i),
+        wind,
+        direction: at("wind_direction_10m", i),
+        gust: at("wind_gusts_10m", i),
+      });
+    });
+    return hours;
+  },
+
+  /** El viento a `altitude` m: entre las alturas que da el pronóstico, en línea recta. */
+  windAt(hour, altitude) {
+    const known = Weather.HEIGHTS.map((height, i) => [height, hour.wind[i]]).filter(([, v]) => v !== null);
+    if (altitude <= known[0][0]) return known[0][1];
+    for (let i = 1; i < known.length; i++) {
+      const [h0, v0] = known[i - 1];
+      const [h1, v1] = known[i];
+      if (altitude <= h1) return v0 + ((v1 - v0) * (altitude - h0)) / (h1 - h0);
+    }
+    return known.at(-1)[1];
+  },
+
+  /** La hora del pronóstico en la que cae `time` (ms), o null. */
+  hourAt(hours, time) {
+    return hours.find((h) => time >= h.time && time < h.time + 3600000) ?? null;
+  },
+
+  /** Hasta dónde sube la misión (m sobre el despegue), para saber qué viento le toca. */
+  altitudeOf(timeline) {
+    return timeline.segments.reduce((top, s) => Math.max(top, s.from.altitude, s.to.altitude), 0);
+  },
+
+  /** La peor de viento y ráfagas, que es la que cuenta. */
+  worst(hour, altitude) {
+    return Math.max(Weather.windAt(hour, altitude), hour.gust ?? 0);
+  },
+
+  /** ok, warn o bad para esa hora a esa altura. */
+  level(hour, altitude) {
+    const worst = Weather.worst(hour, altitude);
+    if (worst > Weather.LIMIT || (hour.code ?? 0) >= 95) return "bad";
+    if (worst > Weather.STRONG || (hour.rain ?? 0) >= Weather.RAIN) return "warn";
+    if (hour.temperature !== null && (hour.temperature < Weather.COLD || hour.temperature > Weather.HOT)) return "warn";
+    return "ok";
+  },
+
+  /**
+   * Lo que dice el pronóstico de esa hora: [{level ok|warn|bad, text}]. La primera línea es el
+   * viento, con la lluvia y la temperatura si están bien; lo que no, va aparte.
+   */
+  issues(hour, altitude) {
+    const wind = Weather.windAt(hour, altitude);
+    const worst = Weather.worst(hour, altitude);
+    const from = hour.direction === null ? "" : ` del ${compass(hour.direction)}`;
+    const gust = hour.gust === null ? "" : ` (ráfagas de ${speedText(hour.gust)})`;
+    let what = `Viento${from} de ${speedText(wind)} a ${num(altitude)} m${gust}`;
+    let level = "ok";
+    if (worst > Weather.LIMIT) {
+      level = "bad";
+      what += `: más de lo que aguanta el Mini 4 Pro (${speedText(Weather.LIMIT)})`;
+    } else if (worst > Weather.STRONG) {
+      level = "warn";
+      what += ": gasta más batería y le cuesta volver contra el viento";
+    }
+    const parts = [what];
+    const more = [];
+    if ((hour.code ?? 0) >= 95) more.push({ level: "bad", text: "Tormenta eléctrica en el pronóstico: no vueles" });
+    if (hour.rain !== null) {
+      if (hour.rain >= Weather.RAIN) more.push({ level: "warn", text: `${num(hour.rain)} % de probabilidad de lluvia: el Mini 4 Pro no aguanta agua` });
+      else parts.push(`${num(hour.rain)} % de lluvia`);
+    }
+    if (hour.temperature !== null) {
+      const t = `${num(hour.temperature)} °C`;
+      if (hour.temperature < Weather.COLD || hour.temperature > Weather.HOT) more.push({ level: "warn", text: `${t}: el Mini 4 Pro vuela entre −10 y 40 °C` });
+      else parts.push(t);
+    }
+    return [{ level, text: parts.join(" · ") }, ...more];
+  },
+};
+
 // ---- Textos ----
 
 export function formatDuration(seconds) {
