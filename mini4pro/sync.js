@@ -1,6 +1,6 @@
 // Sincronización con GitHub: un archivo JSON por misión en la rama "misiones" de DaniiPR/mini4pro-app,
 // la misma que lee la app del teléfono. El token se guarda solo en este navegador.
-import { normalizePlan, serializePlan } from "./planner.js?v=20261225t";
+import { normalizePlan, serializePlan } from "./planner.js?v=20261225u";
 
 export const REPO = "DaniiPR/mini4pro-app";
 export const BRANCH = "misiones";

@@ -2146,6 +2146,28 @@ body.previewing .zone-warning {
   background: var(--backdrop);
 }
 
+/* Una ventana que deja mover el mapa: arriba a la derecha, sin tapar el panel. */
+.dialog.floating {
+  position: fixed;
+  inset: 72px 76px auto auto;
+  margin: 0;
+  width: min(360px, calc(100vw - 32px));
+  padding: 18px 20px;
+  max-height: calc(100vh - 96px);
+  overflow: auto;
+  z-index: 2000;
+}
+
+.tool-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 12px;
+}
+
+.tool-grid + .button {
+  margin-top: 14px;
+}
+
 .dialog header {
   display: flex;
   align-items: center;

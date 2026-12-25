@@ -3379,6 +3379,666 @@ export const Weather = {
   },
 };
 
+// ---- Escaneo 3D ----
+
+/**
+ * Escaneo 3D en hemisferio (idea de DJIGaussianSplat): anillos de órbita a varias alturas, todos a
+ * la misma distancia del centro del objeto y con la cámara apuntándole, más una foto desde arriba.
+ * Sirve para modelos 3D (fotogrametría) o Gaussian Splatting. Los mismos números que
+ * HemisphereScan.kt de la app.
+ */
+export const HemisphereScan = {
+  /** El anillo más bajo y el más alto, en grados sobre el horizonte del objeto. */
+  MIN_ELEVATION: 15,
+  MAX_ELEVATION: 75,
+  MIN_ALTITUDE: 5,
+  MAX_ALTITUDE: 120,
+  MIN_SPEED: 1,
+  MAX_SPEED: 4,
+  MAX_RINGS: 8,
+
+  /** Lo que propone la ventana a partir de una órbita: su centro y su radio como distancia. */
+  defaults(orbit, drone = orbit.drone ?? DEFAULT_DRONE) {
+    return {
+      center: orbit.center,
+      distance: Math.round(orbit.radius),
+      height: Math.round(orbit.poiAltitude ?? 0),
+      rings: 4,
+      photos: 24,
+      top: true,
+      photoSize: "12mp",
+      drone: droneOf(drone).key,
+    };
+  },
+
+  /** Los grados sobre el horizonte de cada anillo, de abajo hacia arriba. */
+  elevations(rings) {
+    const n = Math.max(1, Math.min(HemisphereScan.MAX_RINGS, Math.round(rings)));
+    if (n === 1) return [30];
+    return Array.from({ length: n }, (_, k) => HemisphereScan.MIN_ELEVATION + ((HemisphereScan.MAX_ELEVATION - HemisphereScan.MIN_ELEVATION) * k) / (n - 1));
+  },
+
+  /**
+   * Los componentes: un anillo por elevación (de abajo hacia arriba) y, con `top`, una foto mirando
+   * hacia abajo sobre el centro. Cada anillo va tan despacio como haga falta para `photos` fotos por
+   * vuelta, sin bajar del tiempo mínimo entre fotos de la cámara.
+   */
+  components({ center, distance, height, rings, photos, top, photoSize, drone = DEFAULT_DRONE }) {
+    const clampAlt = (a) => Math.min(HemisphereScan.MAX_ALTITUDE, Math.max(HemisphereScan.MIN_ALTITUDE, a));
+    const round1 = (x) => Math.round(x * 10) / 10;
+    const key = droneOf(drone).key;
+    const minInterval = minPhotoInterval(photoSize, key);
+    const perRing = Math.max(4, Math.round(photos));
+    const list = HemisphereScan.elevations(rings).map((elevation, k) => {
+      const radius = Math.max(5, round1(distance * Math.cos(rad(elevation))));
+      const altitude = round1(clampAlt(height + distance * Math.sin(rad(elevation))));
+      const circle = 2 * Math.PI * radius;
+      const speed = Math.floor(Math.min(HemisphereScan.MAX_SPEED, Math.max(HemisphereScan.MIN_SPEED, circle / (perRing * minInterval))) * 10) / 10;
+      const interval = Math.ceil(Math.max(minInterval, circle / (speed * perRing)) * 10 - 1e-9) / 10;
+      return {
+        ...newOrbitComponent(center),
+        name: `Anillo ${k + 1} · ${Math.round(elevation)}°`,
+        radius,
+        altitude,
+        speed,
+        heading: "center",
+        poiAltitude: height,
+        captureMode: "photo",
+        photoInterval: interval,
+        photoSize,
+        drone: key,
+      };
+    });
+    if (top) {
+      list.push({
+        ...newPhotoComponent(center),
+        name: "Desde arriba",
+        altitude: round1(clampAlt(height + distance)),
+        gimbalPitch: -90,
+        photoSize,
+        drone: key,
+      });
+    }
+    return list;
+  },
+};
+
+// ---- Mover, girar y escalar ----
+
+/**
+ * Mover, girar o escalar la misión entera (como en Waypoint Studio): todos los componentes y el
+ * despegue juntos, alrededor del centro de la misión. Los rumbos fijos giran con ella; las alturas
+ * quedan igual. Los mismos números que PlanTransform.kt de la app.
+ */
+export const PlanTransform = {
+  MIN_SCALE: 0.1,
+  MAX_SCALE: 10,
+
+  /** Los puntos que se dibujan de cada componente (sin calcular rutas), para el centro. */
+  points(plan) {
+    const list = [];
+    for (const c of plan.components) {
+      if (Array.isArray(c.boundary)) list.push(...c.boundary);
+      if (Array.isArray(c.path)) list.push(...c.path);
+      if (Array.isArray(c.points)) list.push(...c.points.map((p) => p.position));
+      if (c.center) list.push(c.center);
+      if (c.position) list.push(c.position);
+      if (c.start) list.push(c.start);
+    }
+    return list.filter(Boolean);
+  },
+
+  /** El centro del rectángulo que rodea la misión (sin el despegue); null si no tiene nada en el mapa. */
+  pivot(plan) {
+    const pts = PlanTransform.points(plan);
+    if (!pts.length) return null;
+    const lats = pts.map((p) => p[0]);
+    const lons = pts.map((p) => p[1]);
+    return [(Math.min(...lats) + Math.max(...lats)) / 2, (Math.min(...lons) + Math.max(...lons)) / 2];
+  },
+
+  /**
+   * Una copia de `plan` movida `east` y `north` metros, girada `rotate` grados (a la derecha) y
+   * escalada `scale` veces alrededor de `pivot` (o del centro de la misión).
+   */
+  apply(plan, { east = 0, north = 0, rotate = 0, scale = 1 }, pivot = PlanTransform.pivot(plan)) {
+    const copy = structuredClone(plan);
+    if (!pivot) return copy;
+    const k = Math.min(PlanTransform.MAX_SCALE, Math.max(PlanTransform.MIN_SCALE, scale));
+    const proj = projection(pivot);
+    const cos = Math.cos(rad(rotate));
+    const sin = Math.sin(rad(rotate));
+    const r7 = (x) => Math.round(x * 1e7) / 1e7;
+    const r6 = (x) => Math.round(x * 1e6) / 1e6;
+    const move = (p) => {
+      if (!p) return p;
+      const v = proj.toLocal(p);
+      const x = (v.x * cos + v.y * sin) * k + east;
+      const y = (-v.x * sin + v.y * cos) * k + north;
+      const g = proj.toGeo({ x, y });
+      return [r7(g[0]), r7(g[1])];
+    };
+    const turn = (bearing) => r6((((bearing + rotate) % 360) + 360) % 360);
+    const size = (meters) => r6(meters * k);
+    for (const c of copy.components) {
+      switch (c.type) {
+        case "map":
+          c.boundary = c.boundary.map(move);
+          c.start = move(c.start ?? null);
+          c.direction = turn(c.direction);
+          if (c.heading === "custom" && c.headingReference !== "path") c.headingAngle = turn(c.headingAngle);
+          break;
+        case "corridor":
+          c.path = c.path.map(move);
+          c.width = size(c.width);
+          break;
+        case "orbit":
+          c.center = move(c.center);
+          c.radius = size(c.radius);
+          if (c.finalRadius !== null && c.finalRadius !== undefined) c.finalRadius = size(c.finalRadius);
+          if (c.startBearing !== null && c.startBearing !== undefined) c.startBearing = turn(c.startBearing);
+          if (c.heading === "custom") c.headingAngle = turn(c.headingAngle);
+          break;
+        case "waypoints":
+          c.points = c.points.map((p) => ({ ...p, position: move(p.position), heading: p.heading === null || p.heading === undefined ? p.heading : turn(p.heading) }));
+          break;
+        case "photo":
+        case "pano":
+          c.position = move(c.position);
+          c.heading = turn(c.heading);
+          break;
+        case "facade":
+        case "zone":
+          c.boundary = c.boundary.map(move);
+          break;
+        case "commands":
+          c.position = move(c.position);
+          c.commands = c.commands.map((cmd) => (cmd.type === "heading" ? { ...cmd, value: turn(cmd.value) } : cmd));
+          break;
+        default:
+          break;
+      }
+    }
+    if (copy.takeoff) copy.takeoff = move(copy.takeoff);
+    return copy;
+  },
+
+  /** Los metros al este y al norte que llevan el centro de la misión a `target`. */
+  offsetTo(plan, target) {
+    const pivot = PlanTransform.pivot(plan);
+    if (!pivot || !target) return { east: 0, north: 0 };
+    const v = projection(pivot).toLocal(target);
+    return { east: v.x, north: v.y };
+  },
+};
+
+// ---- GPX, GeoJSON y CSV de Litchi ----
+
+/** Los puntos de la ruta (despegue, cada tramo y el regreso) con su altura, sin repetir. */
+function flightPathPoints(timeline) {
+  const list = [];
+  const add = ({ position, altitude }) => {
+    const last = list.at(-1);
+    if (last && last.position[0] === position[0] && last.position[1] === position[1] && Math.abs(last.altitude - altitude) < 0.05) return;
+    list.push({ position, altitude });
+  };
+  for (const segment of timeline.segments) {
+    add(segment.from);
+    add(segment.to);
+  }
+  return list;
+}
+
+const fixed7 = (x) => x.toFixed(7);
+const fixed1 = (x) => (Math.round(x * 10) / 10).toFixed(1);
+
+/**
+ * La ruta de la misión en GPX (para Google Earth, QGIS u otras apps): una traza con la altura
+ * sobre el despegue en <ele> (dice "sobre el despegue" en la descripción) y un punto por
+ * componente y por el despegue. Igual que PlanExport.gpx de la app.
+ */
+export function exportGpx(plan) {
+  const timeline = FlightPreview.timeline(plan);
+  const points = flightPathPoints(timeline);
+  const wpts = [];
+  if (timeline.takeoff) wpts.push(`<wpt lat="${fixed7(timeline.takeoff[0])}" lon="${fixed7(timeline.takeoff[1])}"><ele>0.0</ele><name>Despegue</name></wpt>`);
+  plan.components.forEach((c, i) => {
+    const at = c.type === "zone" || !c.enabled ? null : anchorOf(c);
+    if (at) wpts.push(`<wpt lat="${fixed7(at[0])}" lon="${fixed7(at[1])}"><name>${xmlEscape(`${i + 1}. ${componentName(c)}`)}</name></wpt>`);
+  });
+  const trkpts = points.map((p) => `<trkpt lat="${fixed7(p.position[0])}" lon="${fixed7(p.position[1])}"><ele>${fixed1(p.altitude)}</ele></trkpt>`);
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<gpx version="1.1" creator="Mini4Pro" xmlns="http://www.topografix.com/GPX/1/1">',
+    `<metadata><name>${xmlEscape(plan.name)}</name><desc>Alturas en metros sobre el despegue</desc></metadata>`,
+    ...wpts,
+    `<trk><name>${xmlEscape(plan.name)}</name><desc>Ruta planeada; alturas sobre el despegue</desc><trkseg>`,
+    ...trkpts,
+    "</trkseg></trk>",
+    "</gpx>",
+    "",
+  ].join("\n");
+}
+
+/**
+ * La misión en GeoJSON (QGIS, geojson.io, ArcGIS): cada componente con su forma, la ruta en 3D
+ * (altura sobre el despegue), las fotos y el despegue. Igual que PlanExport.geoJson de la app.
+ */
+export function exportGeoJson(plan) {
+  const timeline = FlightPreview.timeline(plan);
+  const ll = (p) => [Number(fixed7(p[1])), Number(fixed7(p[0]))];
+  const features = [];
+  const feature = (geometry, properties) => features.push({ type: "Feature", geometry, properties });
+  plan.components.forEach((c, i) => {
+    const properties = { name: componentName(c), type: c.type, index: i + 1 };
+    if (c.altitude !== undefined) properties.altitude = c.altitude;
+    const ring = (pts) => [...pts.map(ll), ll(pts[0])];
+    switch (c.type) {
+      case "map":
+        if (c.boundary.length >= 3) feature({ type: "Polygon", coordinates: [ring(c.boundary)] }, properties);
+        break;
+      case "corridor":
+        if (c.path.length >= 2) feature({ type: "LineString", coordinates: c.path.map(ll) }, { ...properties, width: c.width });
+        break;
+      case "orbit":
+        if (c.center) feature({ type: "Point", coordinates: ll(c.center) }, { ...properties, radius: c.radius });
+        break;
+      case "waypoints":
+        if (c.points.length >= 2) feature({ type: "LineString", coordinates: c.points.map((p) => ll(p.position)) }, properties);
+        else if (c.points.length === 1) feature({ type: "Point", coordinates: ll(c.points[0].position) }, properties);
+        break;
+      case "photo":
+      case "pano":
+      case "commands":
+        if (c.position) feature({ type: "Point", coordinates: ll(c.position) }, properties);
+        break;
+      case "facade":
+        if (c.face !== "line" && c.boundary.length >= 3) feature({ type: "Polygon", coordinates: [ring(c.boundary)] }, properties);
+        else if (c.boundary.length >= 2) feature({ type: "LineString", coordinates: c.boundary.map(ll) }, properties);
+        break;
+      case "zone":
+        if (c.shape === "circle" && c.boundary.length >= 2) feature({ type: "Point", coordinates: ll(c.boundary[0]) }, { ...properties, radius: Math.round(Geo.distance(c.boundary[0], c.boundary[1]) * 10) / 10 });
+        else if (c.boundary.length >= 3) feature({ type: "Polygon", coordinates: [ring(c.boundary)] }, properties);
+        break;
+      default:
+        break;
+    }
+  });
+  const route = flightPathPoints(timeline);
+  if (route.length >= 2) {
+    feature({ type: "LineString", coordinates: route.map((p) => [...ll(p.position), Number(fixed1(p.altitude))]) }, { name: "Ruta", type: "route", seconds: Math.round(timeline.duration) });
+  }
+  if (timeline.shots.length) feature({ type: "MultiPoint", coordinates: timeline.shots.map((shot) => ll(shot.position)) }, { name: "Fotos", type: "photos", count: timeline.shots.length });
+  if (timeline.takeoff) feature({ type: "Point", coordinates: ll(timeline.takeoff) }, { name: "Despegue", type: "takeoff" });
+  return JSON.stringify({ type: "FeatureCollection", name: plan.name, features }, null, 1) + "\n";
+}
+
+/** Litchi deja hasta 15 acciones por punto. */
+const LITCHI_ACTIONS = 15;
+const LITCHI_SKIPPED = "las acciones de video, giro y gimbal de Litchi";
+
+/**
+ * Una misión de Litchi en CSV (también la exportan YMapper y otros planificadores): un componente
+ * de waypoints con la altura, el rumbo, el gimbal, la velocidad y las acciones de cada punto (foto o
+ * esperar). Da {name, components, skipped} como importKml, o null si no es un CSV de Litchi.
+ */
+export function importLitchiCsv(text) {
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/).filter((l) => l.trim());
+  if (lines.length < 2) return null;
+  const head = lines[0].split(",").map((h) => h.trim().toLowerCase());
+  const col = (name) => head.indexOf(name);
+  const lat = col("latitude");
+  const lon = col("longitude");
+  const alt = col("altitude(m)");
+  if (lat < 0 || lon < 0 || alt < 0) return null;
+  const heading = col("heading(deg)");
+  const gimbalMode = col("gimbalmode");
+  const gimbal = col("gimbalpitchangle");
+  const altitudeMode = col("altitudemode");
+  const speedCol = col("speed(m/s)");
+  const points = [];
+  let terrain = false;
+  let speed = null;
+  const skipped = [];
+  for (const line of lines.slice(1)) {
+    const v = line.split(",").map((x) => x.trim());
+    const n = (i) => (i >= 0 && v[i] !== undefined && v[i] !== "" ? Number(v[i]) : null);
+    const position = [n(lat), n(lon)];
+    if (!Number.isFinite(position[0]) || !Number.isFinite(position[1]) || n(alt) === null) continue;
+    const point = newWaypoint([Math.round(position[0] * 1e7) / 1e7, Math.round(position[1] * 1e7) / 1e7], Math.round(n(alt) * 10) / 10);
+    const h = n(heading);
+    if (h !== null) point.heading = Math.round((((h % 360) + 360) % 360) * 10) / 10;
+    // Modo 2 = el gimbal pasa de un ángulo al siguiente entre puntos.
+    if (n(gimbalMode) === 2 && n(gimbal) !== null) point.gimbalPitch = Math.max(-90, Math.min(30, n(gimbal)));
+    for (let k = 1; k <= LITCHI_ACTIONS; k++) {
+      const type = n(col(`actiontype${k}`));
+      const param = n(col(`actionparam${k}`));
+      if (type === 1) point.action = "photo";
+      else if (type === 0 && point.action === "none") {
+        point.action = "hover";
+        point.hoverSeconds = Math.max(1, Math.round((param ?? 3000) / 1000));
+      } else if (type !== null && type >= 2 && !skipped.includes(LITCHI_SKIPPED)) skipped.push(LITCHI_SKIPPED);
+    }
+    if (n(altitudeMode) === 1) terrain = true;
+    const sp = n(speedCol);
+    if (speed === null && sp > 0) speed = sp;
+    points.push(point);
+  }
+  if (!points.length) return null;
+  const component = newWaypointsComponent(points);
+  component.altitude = points[0].altitude;
+  component.terrainFollow = terrain;
+  if (speed !== null) component.speed = Math.max(1, Math.min(15, speed));
+  if (points.some((p) => p.action === "photo")) component.captureMode = "none";
+  return { name: null, plan: null, components: [component], skipped };
+}
+
+/**
+ * Un GPX con una ruta (<rte>), una traza (<trk>, hasta 99 puntos repartidos) o puntos (<wpt>) como
+ * waypoints. Las alturas se usan si el archivo dice que son sobre el despegue (como el que exporta
+ * esta app); si no, quedan a 30 m. Da {name, components, skipped} o null.
+ */
+export function importGpx(text) {
+  if (!/<gpx\b/i.test(text)) return null;
+  const relative = /sobre el despegue/i.test(text);
+  const name = text.match(/<metadata>[\s\S]*?<name>([\s\S]*?)<\/name>/i)?.[1]?.trim() ?? text.match(/<name>([\s\S]*?)<\/name>/i)?.[1]?.trim() ?? null;
+  const read = (tag) =>
+    [...text.matchAll(new RegExp(`<${tag}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</${tag}>)`, "gi"))].map((m) => {
+      const lat = Number(m[1].match(/lat\s*=\s*["']([^"']+)/i)?.[1]);
+      const lon = Number(m[1].match(/lon\s*=\s*["']([^"']+)/i)?.[1]);
+      const ele = m[2]?.match(/<ele>([^<]+)<\/ele>/i)?.[1];
+      return { position: [lat, lon], ele: ele === undefined ? null : Number(ele) };
+    }).filter((p) => Number.isFinite(p.position[0]) && Number.isFinite(p.position[1]));
+  // Una ruta; si no, una traza (hasta 99 puntos repartidos); si no, los puntos sueltos.
+  let pts = read("rtept");
+  if (!pts.length) {
+    // El despegue y el aterrizaje de una ruta exportada (en el suelo) no son puntos de la misión.
+    const track = read("trkpt").filter((p) => !(relative && p.ele !== null && p.ele < 2));
+    const max = 99;
+    pts = track.length <= max ? track : Array.from({ length: max }, (_, k) => track[Math.round((k * (track.length - 1)) / (max - 1))]);
+  }
+  if (!pts.length) pts = read("wpt");
+  if (!pts.length) return null;
+  const points = pts.map((p) => newWaypoint([Math.round(p.position[0] * 1e7) / 1e7, Math.round(p.position[1] * 1e7) / 1e7], relative && p.ele !== null && Number.isFinite(p.ele) ? Math.max(5, Math.round(p.ele * 10) / 10) : 30));
+  const component = newWaypointsComponent(points);
+  component.altitude = points[0].altitude;
+  return { name: name ? kmlText(name) : null, plan: null, components: [component], skipped: [] };
+}
+
+// ---- Cobertura de fotos ----
+
+/**
+ * Después de volar un mapa: dónde quedaron pocas fotos (idea de OpenFlyScan y AeroGrid, sin IA).
+ * Cada foto hacia abajo cubre un rectángulo del suelo según la altura, la cámara y hacia dónde
+ * miraba; el área del mapa se parte en celdas y cada celda cuenta las fotos que la cubren, las
+ * reales y las del plan. Un hueco es una celda con menos de MIN_PHOTOS fotos (o menos de las que
+ * daba el plan, en las orillas). De los huecos sale una misión corta para repetirlos. Los mismos
+ * números que PhotoCoverage.kt de la app.
+ */
+export const PhotoCoverage = {
+  /** Fotos que necesita cada punto del suelo para un modelo o un mosaico (si el plan las daba). */
+  MIN_PHOTOS: 3,
+  /** Celdas por mapa, como mucho: con más, las celdas se agrandan. */
+  MAX_CELLS: 40000,
+  MIN_CELL: 2,
+  /** Más inclinada que esto (°), la foto no cuenta para el mapa. */
+  NADIR_LIMIT: -60,
+  /** Un hueco más chico que esto (m²) no vale una misión. */
+  MIN_REGION: 20,
+  /** Lo que se agranda cada hueco para la misión de repetirlo (m). */
+  MARGIN: 5,
+
+  /**
+   * Las fotos de la misión según el plan: [{position, altitude, yaw, pitch, componentId}]. La altura
+   * es sobre el despegue (sobre el suelo si el componente sigue el terreno).
+   */
+  plannedPhotos(timeline) {
+    return timeline.shots.map((shot) => {
+      const state = FlightPreview.at(timeline, shot.time);
+      return { position: shot.position, altitude: state.altitude, yaw: state.heading, pitch: state.pitch, componentId: state.component?.id ?? null };
+    });
+  },
+
+  /** Cuántas fotos cubren cada celda de `grid`. */
+  count(grid, photos, camera, fallbackAltitude) {
+    const counts = new Uint16Array(grid.nx * grid.ny);
+    const kw = camera.sensorWidthMm / (2 * camera.focalLengthMm);
+    const kh = camera.sensorHeightMm / (2 * camera.focalLengthMm);
+    let used = 0;
+    for (const p of photos) {
+      if (!p.position || (p.pitch !== null && p.pitch !== undefined && p.pitch > PhotoCoverage.NADIR_LIMIT)) continue;
+      const altitude = p.altitude ?? fallbackAltitude;
+      if (!(altitude > 1)) continue;
+      used++;
+      const c = grid.proj.toLocal(p.position);
+      const yaw = rad(p.yaw ?? 0);
+      const fx = Math.sin(yaw);
+      const fy = Math.cos(yaw);
+      const hw = altitude * kw;
+      const hh = altitude * kh;
+      const reach = Math.hypot(hw, hh);
+      const i0 = Math.max(0, Math.floor((c.x - reach - grid.x0) / grid.cell));
+      const i1 = Math.min(grid.nx - 1, Math.floor((c.x + reach - grid.x0) / grid.cell));
+      const j0 = Math.max(0, Math.floor((c.y - reach - grid.y0) / grid.cell));
+      const j1 = Math.min(grid.ny - 1, Math.floor((c.y + reach - grid.y0) / grid.cell));
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) {
+          const k = j * grid.nx + i;
+          if (!grid.inside[k]) continue;
+          const dx = grid.x0 + (i + 0.5) * grid.cell - c.x;
+          const dy = grid.y0 + (j + 0.5) * grid.cell - c.y;
+          // A lo largo (hacia donde mira, el lado corto de la foto) y de lado (el lado largo).
+          if (Math.abs(dx * fx + dy * fy) <= hh && Math.abs(dx * fy - dy * fx) <= hw) counts[k]++;
+        }
+      }
+    }
+    return { counts, used };
+  },
+
+  /** La cuadrícula del área de un mapa: celdas, cuáles caen adentro y su tamaño. */
+  grid(boundary) {
+    const proj = projection(boundary[0]);
+    const pts = boundary.map((p) => proj.toLocal(p));
+    const xs = pts.map((p) => p.x);
+    const ys = pts.map((p) => p.y);
+    const x0 = Math.min(...xs);
+    const y0 = Math.min(...ys);
+    const w = Math.max(...xs) - x0;
+    const h = Math.max(...ys) - y0;
+    const cell = Math.max(PhotoCoverage.MIN_CELL, Math.sqrt((w * h) / PhotoCoverage.MAX_CELLS));
+    const nx = Math.max(1, Math.ceil(w / cell));
+    const ny = Math.max(1, Math.ceil(h / cell));
+    const inside = new Uint8Array(nx * ny);
+    for (let j = 0; j < ny; j++) {
+      const y = y0 + (j + 0.5) * cell;
+      for (let i = 0; i < nx; i++) {
+        const x = x0 + (i + 0.5) * cell;
+        let hit = false;
+        for (let a = 0, b = pts.length - 1; a < pts.length; b = a++) {
+          if (pts[a].y > y !== pts[b].y > y && x < ((pts[b].x - pts[a].x) * (y - pts[a].y)) / (pts[b].y - pts[a].y) + pts[a].x) hit = !hit;
+        }
+        if (hit) inside[j * nx + i] = 1;
+      }
+    }
+    return { proj, x0, y0, cell, nx, ny, inside };
+  },
+
+  /**
+   * `photos`: [{position, altitude (sobre el despegue o null), yaw (o null), pitch (o null)}] del
+   * vuelo. Da {maps: [{id, name, cell, cells, gaps, gapArea, covered, regions: [{corners, area}],
+   * gapCells}], used, total} o null si la misión no tiene mapas.
+   */
+  check(plan, photos) {
+    const timeline = FlightPreview.timeline(plan);
+    const planned = PhotoCoverage.plannedPhotos(timeline);
+    const maps = plan.components.filter((c) => c.type === "map" && c.enabled && c.boundary.length >= 3 && c.captureMode === "photo");
+    if (!maps.length) return null;
+    let used = 0;
+    const results = maps.map((map) => {
+      const grid = PhotoCoverage.grid(map.boundary);
+      const camera = cameraFor(map);
+      const wanted = PhotoCoverage.count(grid, planned.filter((p) => p.componentId === map.id), camera, map.altitude).counts;
+      const real = PhotoCoverage.count(grid, photos, camera, map.altitude);
+      used = Math.max(used, real.used);
+      const gap = new Uint8Array(grid.nx * grid.ny);
+      let cells = 0;
+      let gaps = 0;
+      for (let k = 0; k < gap.length; k++) {
+        if (!grid.inside[k] || wanted[k] === 0) continue;
+        cells++;
+        if (real.counts[k] < Math.min(PhotoCoverage.MIN_PHOTOS, wanted[k])) {
+          gap[k] = 1;
+          gaps++;
+        }
+      }
+      // Los huecos juntos (de lado o de arriba abajo) son uno.
+      const regions = [];
+      const seen = new Uint8Array(gap.length);
+      for (let start = 0; start < gap.length; start++) {
+        if (!gap[start] || seen[start]) continue;
+        let n = 0;
+        let i0 = Infinity;
+        let i1 = -Infinity;
+        let j0 = Infinity;
+        let j1 = -Infinity;
+        const stack = [start];
+        seen[start] = 1;
+        while (stack.length) {
+          const k = stack.pop();
+          const i = k % grid.nx;
+          const j = (k - i) / grid.nx;
+          n++;
+          i0 = Math.min(i0, i);
+          i1 = Math.max(i1, i);
+          j0 = Math.min(j0, j);
+          j1 = Math.max(j1, j);
+          for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const a = i + di;
+            const b = j + dj;
+            if (a < 0 || b < 0 || a >= grid.nx || b >= grid.ny) continue;
+            const q = b * grid.nx + a;
+            if (gap[q] && !seen[q]) {
+              seen[q] = 1;
+              stack.push(q);
+            }
+          }
+        }
+        const area = n * grid.cell * grid.cell;
+        if (area < PhotoCoverage.MIN_REGION) continue;
+        const m = PhotoCoverage.MARGIN;
+        const xa = grid.x0 + i0 * grid.cell - m;
+        const xb = grid.x0 + (i1 + 1) * grid.cell + m;
+        const ya = grid.y0 + j0 * grid.cell - m;
+        const yb = grid.y0 + (j1 + 1) * grid.cell + m;
+        const corner = (x, y) => {
+          const g = grid.proj.toGeo({ x, y });
+          return [Math.round(g[0] * 1e7) / 1e7, Math.round(g[1] * 1e7) / 1e7];
+        };
+        regions.push({ corners: [corner(xa, ya), corner(xb, ya), corner(xb, yb), corner(xa, yb)], area });
+      }
+      regions.sort((a, b) => b.area - a.area);
+      const gapCells = [];
+      for (let k = 0; k < gap.length && gapCells.length < 5000; k++) {
+        if (!gap[k]) continue;
+        const i = k % grid.nx;
+        const j = (k - i) / grid.nx;
+        gapCells.push(grid.proj.toGeo({ x: grid.x0 + (i + 0.5) * grid.cell, y: grid.y0 + (j + 0.5) * grid.cell }));
+      }
+      return {
+        id: map.id,
+        name: componentName(map),
+        cell: grid.cell,
+        cells,
+        gaps,
+        gapArea: gaps * grid.cell * grid.cell,
+        covered: cells ? 1 - gaps / cells : 1,
+        regions,
+        gapCells,
+      };
+    });
+    return { maps: results, used, total: photos.length };
+  },
+
+  /** Lo que dice la revisión: [{level ok|warn|info, text}]. */
+  lines(result) {
+    const list = [];
+    for (const m of result.maps) {
+      const pct = Math.floor(m.covered * 1000) / 10;
+      if (!m.regions.length) list.push({ level: "ok", text: `«${m.name}»: bien cubierto (${num(pct, 1)} % con ${PhotoCoverage.MIN_PHOTOS} fotos o más)` });
+      else {
+        const area = m.regions.reduce((sum, r) => sum + r.area, 0);
+        const holes = m.regions.length === 1 ? "1 hueco" : `${m.regions.length} huecos`;
+        list.push({ level: "warn", text: `«${m.name}»: ${holes} con pocas fotos, ${num(area)} m² (${num(pct, 1)} % bien cubierto)` });
+      }
+    }
+    const skipped = result.total - result.used;
+    list.push({ level: "info", text: `Fotos que cuentan: ${num(result.used)} de ${num(result.total)}${skipped ? " (sin posición o inclinadas)" : ""}` });
+    return list;
+  },
+
+  /** Una misión con un mapa por hueco, con los ajustes del mapa original. Null si no hay huecos. */
+  reflyPlan(plan, result) {
+    const components = [];
+    for (const m of result.maps) {
+      const original = plan.components.find((c) => c.id === m.id);
+      m.regions.forEach((region, k) => {
+        components.push({ ...structuredClone(original), id: componentId(), name: `Hueco ${k + 1} · ${m.name}`, boundary: region.corners, start: null });
+      });
+    }
+    if (!components.length) return null;
+    const refly = newPlan(`${plan.name} · huecos`, components, plan.drone);
+    refly.takeoff = plan.takeoff ? [...plan.takeoff] : null;
+    refly.finishAction = plan.finishAction;
+    refly.transitSpeed = plan.transitSpeed;
+    return refly;
+  },
+
+  /**
+   * Las fotos de un registro de fotos de la app (Vuelos > Compartir > Fotos) o null:
+   * [{position, altitude, yaw, pitch}].
+   */
+  parseLog(text) {
+    const lines = String(text).replace(/^\uFEFF/, "").split(/\r?\n/).filter((l) => l.trim());
+    if (!lines.length || !lines[0].startsWith("# mini4pro-fotos")) return null;
+    const head = lines[1]?.split(",") ?? [];
+    const col = (name) => head.indexOf(name);
+    const at = { lat: col("latitud"), lon: col("longitud"), alt: col("altura_m"), heading: col("rumbo"), pitch: col("gimbal_pitch"), yaw: col("gimbal_yaw") };
+    if (at.lat < 0 || at.lon < 0) return null;
+    const n = (v) => (v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+    const photos = [];
+    for (const line of lines.slice(2)) {
+      const v = line.split(",");
+      if (v.length !== head.length) continue;
+      const lat = n(v[at.lat]);
+      const lon = n(v[at.lon]);
+      photos.push({
+        position: lat !== null && lon !== null && !(lat === 0 && lon === 0) ? [lat, lon] : null,
+        altitude: n(v[at.alt]),
+        yaw: n(v[at.yaw]) ?? n(v[at.heading]),
+        pitch: n(v[at.pitch]),
+      });
+    }
+    return photos;
+  },
+
+  /**
+   * La foto según el XMP de DJI (lo que va en el JPEG: posición, altura sobre el despegue, gimbal),
+   * o null. `text`: el principio del archivo leído como texto.
+   */
+  fromXmp(text) {
+    const tag = (name) => {
+      const m = text.match(new RegExp(`drone-dji:${name}\\s*=\\s*"([^"]*)"`)) ?? text.match(new RegExp(`<drone-dji:${name}>([^<]*)<`));
+      if (!m) return null;
+      const v = Number(m[1].trim().replace(/^\+/, ""));
+      return Number.isFinite(v) ? v : null;
+    };
+    const lat = tag("GpsLatitude") ?? tag("Latitude");
+    const lon = tag("GpsLongitude") ?? tag("GpsLongtitude") ?? tag("Longitude");
+    if (lat === null || lon === null || (lat === 0 && lon === 0)) return null;
+    return { position: [lat, lon], altitude: tag("RelativeAltitude"), yaw: tag("GimbalYawDegree") ?? tag("FlightYawDegree"), pitch: tag("GimbalPitchDegree") };
+  },
+};
+
 // ---- Plan contra vuelo real ----
 
 /**
