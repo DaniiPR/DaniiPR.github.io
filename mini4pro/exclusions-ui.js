@@ -74,7 +74,7 @@ export function createExclusionEditor(app) {
   /** Empieza a dibujar una zona nueva, o sigue la `index` que quedó a medias. */
   function start(index = null) {
     const c = app.selected();
-    if (c?.type !== "map") return;
+    if (c?.type !== "map" || component()) return;
     if (c.boundary.length < MIN_CORNERS) return app.toast("Primero marca el área en el mapa");
     drawing = index === null ? { id: c.id, index: c.exclusions.length, before: null } : { id: c.id, index, before: [...c.exclusions[index]] };
     show();
@@ -156,7 +156,7 @@ export function createExclusionEditor(app) {
     const count = c.exclusions[drawing.index]?.length ?? 0;
     bar.querySelector("span").textContent =
       count === 0
-        ? "Haz clic en las esquinas de la zona"
+        ? "Marca las esquinas de la zona"
         : count < MIN_CORNERS
           ? "Marca al menos 3 esquinas"
           : "Marca más esquinas o termina con Listo";
@@ -208,8 +208,10 @@ export function createExclusionEditor(app) {
       const row = document.createElement("div");
       row.className = `component-card exclusion-row${current ? " selected" : ""}`;
       row.innerHTML = `
-        <span class="component-icon exclusion-icon"><svg><use href="#i-zone" /></svg></span>
-        <span class="body"><span class="name">Zona excluida ${i + 1}</span><span class="meta"></span></span>
+        <button class="exclusion-main" type="button">
+          <span class="component-icon exclusion-icon"><svg><use href="#i-zone" /></svg></span>
+          <span class="body"><span class="name">Zona excluida ${i + 1}</span><span class="meta"></span></span>
+        </button>
         <button class="icon-button" type="button" title="Borrar" aria-label="Borrar la zona excluida ${i + 1}"><svg><use href="#i-delete" /></svg></button>`;
       const meta = row.querySelector(".meta");
       app.helpUpdaters.push(() => {
@@ -222,13 +224,14 @@ export function createExclusionEditor(app) {
         if (c.exclusions[i].length < MIN_CORNERS) start(i);
         else app.fitTo(c.exclusions[i]);
       });
-      row.querySelector("button").addEventListener("click", (event) => {
+      const trash = row.querySelector(".icon-button");
+      trash.addEventListener("click", (event) => {
         event.stopPropagation();
         if (current) cancel();
         else if (!component()) remove(c, i);
       });
       // Mientras se dibuja otra no se borra: cambiarían los lugares en la lista.
-      row.querySelector("button").disabled = Boolean(component()) && !current;
+      trash.disabled = Boolean(component()) && !current;
       params.append(row);
     });
     if (component()) {
@@ -276,6 +279,7 @@ export function createExclusionEditor(app) {
     get drawing() {
       return component() !== null;
     },
+    start,
     click,
     cancel,
     leave,

@@ -561,3 +561,10 @@ export function parseNumbers(text) {
   }
   return [...set].sort((a, b) => a - b);
 }
+
+/** Lo que [parseNumbers] se salta: letras y blancos que no existen. «3-» es un rango a medio escribir. */
+export const skippedNumbers = (text) =>
+  String(text)
+    .replace(/\s*[-–]\s*/g, "-")
+    .split(/[\s,;]+/)
+    .filter((part) => part && !/^\d+-$/.test(part) && !parseNumbers(part).length);

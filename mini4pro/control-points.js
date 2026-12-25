@@ -187,6 +187,9 @@ export function createControlPoints(editor) {
     section(params, "TAMAÑO DE LOS BLANCOS");
     const size = el("div", "section-note");
     params.append(size);
+    const targets = el("a", "button outline small wide param-button", "Imprimir o leer los blancos");
+    Object.assign(targets, { href: "gcp.html", target: "_blank", title: "Se abre en otra pestaña" });
+    params.append(targets);
 
     editor.helpUpdaters.push(() => {
       const result = GroundControl.review(plan());

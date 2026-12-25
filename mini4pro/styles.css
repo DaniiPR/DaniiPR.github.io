@@ -703,14 +703,14 @@ body.component-open #panel {
 .panel-header {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-height: 44px;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   flex: 1;
   min-width: 0;
 }
@@ -883,8 +883,17 @@ a.button {
   text-decoration: none;
 }
 
-.ppk-link {
+/* Las páginas para después del vuelo, una al lado de la otra. */
+.photo-links {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
   margin-top: 4px;
+}
+
+.photo-links .button {
+  padding: 0 8px;
+  font-size: 13px;
 }
 
 .icon-button {
@@ -1112,13 +1121,11 @@ a.button {
   gap: 8px;
   height: 40px;
   margin-bottom: 4px;
-  padding: 0 4px 0 8px;
+  padding-right: 4px;
   border-radius: 10px;
   color: var(--text-2);
   font-size: 13px;
   font-weight: 650;
-  cursor: pointer;
-  user-select: none;
 }
 
 .folder-header:hover {
@@ -1126,7 +1133,22 @@ a.button {
   color: var(--text);
 }
 
-.folder-header:focus-visible {
+.folder-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 0 0 8px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  font-weight: inherit;
+  text-align: left;
+}
+
+.folder-toggle:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -1320,6 +1342,12 @@ a.button {
   color: var(--text-2);
 }
 
+/* "Puntos de control" cabe entero. */
+#component-name:placeholder-shown {
+  font-size: 16px;
+  letter-spacing: -0.01em;
+}
+
 .name-input:hover {
   border-color: var(--stroke);
 }
@@ -1478,6 +1506,11 @@ a.button {
   height: 36px;
   width: 132px;
   flex: none;
+}
+
+/* "La del componente" y otros textos de un campo vacío caben enteros. */
+.param.long-placeholder .value-box {
+  width: 168px;
 }
 
 .value-box:focus-within {
@@ -2409,8 +2442,10 @@ button.check:hover {
   pointer-events: none;
 }
 
+/* Dibujando una zona excluida, ahí va lo que hay que tocar. */
 .faa-status[hidden],
-body.previewing .faa-status {
+body.previewing .faa-status,
+body:has(.draw-bar:not([hidden])) .faa-status {
   display: none;
 }
 
@@ -2468,14 +2503,15 @@ body.previewing .faa-status {
 /* Algo de la misión entra en una zona restringida: arriba de la pista del mapa. */
 .zone-warning {
   position: fixed;
-  bottom: 76px;
+  /* La pista puede tener varias líneas: app.js dice cuánto ocupa. */
+  bottom: calc(38px + var(--hint-height, 38px));
   left: calc(50% + var(--panel-width) / 2);
   transform: translateX(-50%);
   z-index: 1000;
   display: flex;
   align-items: center;
   gap: 8px;
-  max-width: min(640px, calc(100vw - var(--panel-width) - 48px));
+  max-width: min(640px, calc(100vw - var(--panel-width) - 140px));
   padding: 9px 16px 9px 12px;
   background: var(--danger);
   color: #fff;
@@ -2557,6 +2593,20 @@ body.previewing .draw-bar {
   cursor: pointer;
 }
 
+.exclusion-main {
+  display: flex;
+  align-items: center;
+  gap: inherit;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
 .component-icon.exclusion-icon {
   background: var(--danger);
 }
@@ -2573,7 +2623,8 @@ body.previewing .draw-bar {
   border-radius: 12px;
   font-weight: 600;
   box-shadow: var(--shadow-menu);
-  max-width: min(560px, 90vw);
+  width: max-content;
+  max-width: min(560px, calc(100vw - var(--panel-width) - 48px));
 }
 
 .toast.error {
@@ -2600,7 +2651,8 @@ body.previewing .draw-bar {
 /* Una ventana que deja mover el mapa: arriba a la derecha, sin tapar el panel. */
 .dialog.floating {
   position: fixed;
-  inset: 72px 76px auto auto;
+  /* Al lado de los botones del mapa; en el teléfono no cabe al lado y va encima. */
+  inset: 72px clamp(16px, calc(100vw - 376px), 76px) auto auto;
   margin: 0;
   width: min(360px, calc(100vw - 32px));
   padding: 18px 20px;
@@ -2859,6 +2911,22 @@ body.previewing .draw-bar {
   align-items: center;
   gap: 8px;
   margin-top: 18px;
+}
+
+/* En una ventana larga, los botones se quedan a la vista. */
+.tool-dialog .dialog-actions {
+  position: sticky;
+  bottom: -22px;
+  z-index: 1;
+  margin: 6px -24px -22px;
+  padding: 12px 24px 22px;
+  background: var(--panel-solid);
+}
+
+.dialog.floating .dialog-actions {
+  bottom: -18px;
+  margin: 6px -20px -18px;
+  padding: 12px 20px 18px;
 }
 
 .spacer {
@@ -3689,8 +3757,21 @@ body.previewing .leaflet-right .leaflet-control-zoom {
   }
 
   .zone-warning {
-    bottom: calc(52vh + 68px);
+    bottom: calc(52vh + 28px + var(--hint-height, 38px));
     max-width: 90vw;
+  }
+
+  /* En la mitad de la pantalla no cabe la lista: se desplaza todo el panel. */
+  #list-view {
+    overflow-y: auto;
+  }
+
+  #list-view > * {
+    flex: none;
+  }
+
+  #list-view .mission-list {
+    overflow: visible;
   }
 
   .map-hint {
@@ -3910,8 +3991,20 @@ body.previewing .leaflet-right .leaflet-control-zoom {
   padding: 0 10px;
 }
 
-.field select {
+.field > select {
   height: 42px;
+  padding-right: 34px;
+  text-overflow: ellipsis;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%238b96a3'%3E%3Cpath d='M7.41,8.59L12,13.17l4.59,-4.58L18,10l-6,6 -6,-6z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 18px;
+}
+
+.field > select option {
+  background: var(--panel-solid);
+  color: var(--text);
 }
 
 .field textarea {

@@ -2,7 +2,7 @@
 // hojas carta cuando no caben en una. Cada hoja es un dibujo en milímetros.
 import { DRONES, MapPlanner, droneCamera, hasPhotoSizes, photoSizeLabel } from "./planner.js?v=20261225u";
 import { suggestTargets } from "./cct.js";
-import { CAPTION, DOT_PIXELS, LETTER, PRINT_MARGIN, PRINT_RING, dotForGsd, parseNumbers, printSheets, targetPath } from "./gcp-photos.js";
+import { CAPTION, DOT_PIXELS, LETTER, PRINT_MARGIN, PRINT_RING, dotForGsd, parseNumbers, printSheets, skippedNumbers, targetPath } from "./gcp-photos.js";
 
 const $ = (id) => document.getElementById(id);
 const PRINT_KEY = "mini4pro.gcp.print.v1";
@@ -97,6 +97,9 @@ export function setupPrint({ segmented, pick, number, plural, escape }) {
     pick("print-photo", options.photo);
 
     const targets = parseNumbers(options.numbers);
+    const skipped = skippedNumbers(options.numbers);
+    $("print-skipped").hidden = !skipped.length;
+    $("print-skipped").textContent = `No se imprime ${skipped.map((t) => `«${t}»`).join(", ")}: los blancos van del 1 al 161.`;
     const dot = dotMm();
     const { cols, rows } = printSheets(dot);
     const each = cols * rows;

@@ -767,6 +767,8 @@ function openPlan(id, plan = null, componentId = null) {
 function showView(componentId) {
   document.activeElement?.blur?.();
   closePreview();
+  // Lo que se tocó en la capa de la FAA era de antes.
+  map.closePopup();
   const next = current.components.some((c) => c.id === componentId) ? componentId : null;
   if (next !== selectedId) {
     exclusionEditor.leave();
@@ -1033,7 +1035,13 @@ function renderComponentStats(component) {
   $("component-stats").innerHTML = statsHtml(stats);
 }
 
+/** La pista de abajo del mapa. Dice cuánto ocupa, para que el aviso de las zonas quede encima. */
 function updateHint() {
+  showHint();
+  document.body.style.setProperty("--hint-height", `${$("map-hint").offsetHeight}px`);
+}
+
+function showHint() {
   const hint = $("map-hint");
   if (exclusionEditor.hint()) {
     hint.hidden = true;
@@ -2005,7 +2013,7 @@ function setChoice(obj, key, value, { rebuild = false, onChange } = {}) {
  */
 function numberParam(params, obj, { key, label, unit = "", min, max, step = 1, decimals = 0, scale = 1, slider = false, optional = false, placeholder = "", help, handles = false }) {
   const el = document.createElement("div");
-  el.className = "param";
+  el.className = `param${placeholder.length > 14 ? " long-placeholder" : ""}`;
   el.innerHTML = `
     <div class="param-head">
       <label></label>
@@ -2349,6 +2357,7 @@ function buildPlanBody(body) {
       ["gcp", "Puntos de control", "Los blancos en el suelo con coordenadas medidas, para fotogrametría precisa", openControlPoints],
       ["upload", "Desde un archivo", "KML o KMZ de Google Earth, Dronelink o DJI, un plan .dronelink, un GPX o un CSV de Litchi", () => importKml("component")],
     ]);
+    $("add-menu")?.scrollIntoView({ block: "nearest" });
   });
   body.append(add);
 
@@ -3092,6 +3101,8 @@ $("comp-down").addEventListener("click", () => moveSelected(1));
 $("comp-duplicate").addEventListener("click", () => {
   const component = selected();
   if (!component) return;
+  // Una zona excluida a medio dibujar no pasa a la copia.
+  exclusionEditor.leave();
   const copy = copyComponent(component);
   if (copy.name) copy.name = `${copy.name} (copia)`;
   changePlan(() => current.components.splice(current.components.indexOf(component) + 1, 0, copy), copy.id);
@@ -3107,6 +3118,8 @@ $("comp-duplicate").addEventListener("click", () => {
 $("comp-delete").addEventListener("click", () => {
   const component = selected();
   if (!component || !confirm(`¿Quitar «${componentName(component)}» de la misión?`)) return;
+  // Al deshacer no vuelve con una zona excluida a medio dibujar.
+  exclusionEditor.leave();
   changePlan(() => current.components.splice(current.components.indexOf(component), 1), null);
 });
 
@@ -5295,7 +5308,7 @@ $("tool-clear").addEventListener("click", () => {
       component.center = null;
     } else if (component.type === "waypoints" || component.type === "gcp") {
       component.points = [];
-      component.poi = null;
+      if (component.type === "waypoints") component.poi = null;
       selectedPoint = null;
     } else if (isPointType(component)) {
       component.position = null;
@@ -5366,11 +5379,18 @@ const faaLayer = createFaaLayer({
       : { left: panelsRight(), top: 96, right: 60, bottom: 24 },
   canTap: () => !selected() && !document.body.classList.contains("previewing"),
 });
-$("layer-faa").classList.toggle("selected", faaLayer.enabled);
-$("layer-faa").addEventListener("click", () => {
-  faaLayer.setEnabled(!faaLayer.enabled);
+function setFaaLayer(on) {
+  faaLayer.setEnabled(on);
+  showFaaButton();
+}
+
+function showFaaButton() {
   $("layer-faa").classList.toggle("selected", faaLayer.enabled);
-});
+  $("layer-faa").setAttribute("aria-pressed", String(faaLayer.enabled));
+}
+
+showFaaButton();
+$("layer-faa").addEventListener("click", () => setFaaLayer(!faaLayer.enabled));
 // Al volver la conexión se pide enseguida lo que no se pudo bajar.
 window.addEventListener("online", () => {
   faaSource.retry();
@@ -5404,6 +5424,8 @@ darkQuery.addEventListener("change", applyTheme);
 applyTheme();
 
 document.addEventListener("keydown", (event) => {
+  // Con una ventana abierta, el teclado es de ella: Escape la cierra sin salir también de lo de atrás.
+  if (document.querySelector("dialog:modal")) return;
   const active = document.activeElement;
   // Una barra deslizante no es para escribir: ahí siguen andando los atajos.
   const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(active?.tagName) && active.type !== "range";
@@ -5419,6 +5441,8 @@ document.addEventListener("keydown", (event) => {
     $("layer-menu").hidden = true;
   } else if (event.key === "Escape" && $("add-menu")) {
     $("add-menu").remove();
+  } else if (event.key === "Escape" && !typing && faaLayer.closeInfo()) {
+    event.preventDefault();
   } else if (preview.timeline && event.key === "Escape") {
     closePreview();
   } else if (preview.timeline && event.key === " " && !typing) {
@@ -5841,6 +5865,13 @@ function searchActions() {
     const component = selected();
     if (component?.type === "map") add("split", "Dividir el mapa en partes", "partes baterias cortar", () => splitMapDialog(component));
     if (current && hasGeometry(current)) add("fit", "Mover, girar o escalar la misión", "trasladar rotar escalar mover todo otro lugar", () => transformDialog());
+    const area = component?.type === "map" ? component : current.components.find((c) => c.type === "map" && c.boundary.length >= 3);
+    if (area) {
+      add("zone", `Añadir zona excluida en «${componentName(area)}»`, "laguna casa antena rodear hueco sin fotos dibujar", () => {
+        showView(area.id);
+        exclusionEditor.start();
+      });
+    }
     if (component?.type === "orbit" && component.center) add("orbit", "Escaneo 3D de la órbita", "hemisferio anillos modelo 3d gaussian splatting fotogrametria", () => scanDialog(component));
     add("back", "Volver a la lista de misiones", "cerrar salir listo", () => closeEditor());
     const kinds = [
@@ -5881,6 +5912,7 @@ function searchActions() {
   add("labels", "Imágenes de Bing", "capa mapa satelite", () => setBase("bing"));
   add("labels", "Imágenes de Esri", "capa mapa satelite world imagery", () => setBase("esri"));
   add("labels", map.hasLayer(labels) ? "Esconder los nombres de lugares" : "Ver los nombres de lugares", "capa etiquetas", () => setLabels(!map.hasLayer(labels)));
+  add("labels", faaLayer.enabled ? "Esconder los límites de la FAA" : "Ver los límites de la FAA", "capa laanc aeropuerto altura maxima techo espacio aereo controlado", () => setFaaLayer(!faaLayer.enabled));
   add("gps", "PPK: posición corregida de las fotos", "ppk rinex emlid", () => (location.href = "ppk.html"));
   add("cct", "Blancos: leerlos o imprimirlos", "gcp puntos de control marcadores metashape webodm 12 bits", () => (location.href = "gcp.html"));
   return actions;
