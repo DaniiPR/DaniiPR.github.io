@@ -1,5 +1,6 @@
 // Cálculos de misiones: los mismos que la app del teléfono (mission/Planner.kt y Geo.kt).
 // Los puntos son [latitud, longitud]; las distancias en metros, velocidades en m/s y ángulos en grados.
+import { cleanFolder, folderMoveOf } from "./folders.js?v=20261225u";
 
 const EARTH_RADIUS = 6371000;
 const METERS_PER_DEG = 111320;
@@ -1861,7 +1862,7 @@ export const commandAltitudes = (c) => [c.altitude, ...c.commands.filter((comman
 /** Subida y bajada entre componentes, en m/s (los límites de Dronelink). */
 export const VERTICAL_SPEED = 3;
 
-const uuid = () =>
+export const uuid = () =>
   globalThis.crypto?.randomUUID?.() ??
   "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
     const r = (Math.random() * 16) | 0;
@@ -1882,6 +1883,9 @@ export function newPlan(name = "Misión", components = [], drone = DEFAULT_DRONE
     transitSpeed: 8,
     // Para qué dron es: su cámara y sus límites dan las fotos y los tiempos.
     drone: droneOf(drone).key,
+    // Su carpeta en la lista (null = sin carpeta) y cuándo se movió ahí (ver folders.js).
+    folder: null,
+    folderMove: null,
     components,
   });
 }
@@ -2319,6 +2323,8 @@ export function normalizePlan(json) {
   if (!Number.isFinite(plan.transitSpeed) || plan.transitSpeed <= 0) plan.transitSpeed = base.transitSpeed;
   // Uno desconocido (de una versión más nueva) se lee como el Mini 4 Pro, igual que en el teléfono.
   plan.drone = droneOf(typeof plan.drone === "string" ? plan.drone : DEFAULT_DRONE).key;
+  plan.folder = cleanFolder(plan.folder);
+  plan.folderMove = folderMoveOf(plan);
   const seen = new Set();
   plan.components = json.components
     .filter((c) => c && typeof c === "object")
@@ -2337,7 +2343,8 @@ export function serializePlan(plan) {
   // El dron va en la misión, no en cada componente; y sin el campo es un Mini 4 Pro.
   const component = ({ drone, ...c }) => (c.type === "waypoints" && Array.isArray(c.points) ? { ...compact(c), points: c.points.map(compact) } : compact(c));
   const { drone, components, ...rest } = plan;
-  const fields = compact(rest);
+  // Después de otra edición ya no importa cuándo se movió de carpeta.
+  const fields = compact({ ...rest, folderMove: folderMoveOf(plan) });
   if (drone && drone !== DEFAULT_DRONE) fields.drone = drone;
   return JSON.stringify({ ...fields, components: components.map(component) }, null, 2) + "\n";
 }
@@ -3990,6 +3997,7 @@ export const PhotoCoverage = {
     refly.takeoff = plan.takeoff ? [...plan.takeoff] : null;
     refly.finishAction = plan.finishAction;
     refly.transitSpeed = plan.transitSpeed;
+    refly.folder = plan.folder ?? null;
     return refly;
   },
 

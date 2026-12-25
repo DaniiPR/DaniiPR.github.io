@@ -933,6 +933,248 @@ a.button {
   }
 }
 
+/* Los dos botones de la tarjeta van uno sobre otro, para no quitarle sitio al nombre. */
+.card-actions {
+  flex: none;
+  margin: -6px -4px -6px 0;
+}
+
+.card-actions .card-action {
+  width: 32px;
+  height: 32px;
+}
+
+.card-actions svg {
+  width: 18px;
+  height: 18px;
+}
+
+.mission-card.dragging {
+  opacity: 0.45;
+}
+
+.list-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  margin-top: 12px;
+  padding: 0 12px;
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  background: var(--field);
+}
+
+.list-search:focus-within {
+  border-color: var(--accent-line);
+}
+
+.list-search svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--text-3);
+}
+
+.list-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+.list-search input::placeholder {
+  color: var(--text-3);
+}
+
+/* ---------- Carpetas ---------- */
+
+.folder {
+  border-radius: var(--radius);
+}
+
+.folder + .folder {
+  margin-top: 6px;
+}
+
+.folder-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  margin-bottom: 4px;
+  padding: 0 4px 0 8px;
+  border-radius: 10px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+  user-select: none;
+}
+
+.folder-header:hover {
+  background: var(--card);
+  color: var(--text);
+}
+
+.folder-header:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.folder-header svg {
+  flex: none;
+}
+
+.folder-header .chevron {
+  width: 18px;
+  height: 18px;
+  transform: rotate(90deg);
+  transition: transform 0.15s;
+}
+
+.folder.folded .chevron {
+  transform: none;
+}
+
+.folder-header .folder-icon {
+  width: 18px;
+  height: 18px;
+  color: var(--accent-text);
+}
+
+.folder.loose .folder-icon {
+  display: none;
+}
+
+.folder-header .name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-header .count {
+  flex: none;
+  color: var(--text-3);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.folder-header .card-action {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin-left: auto;
+  opacity: 0;
+}
+
+.folder-header:hover .card-action,
+.folder-header .card-action:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .folder-header .card-action {
+    opacity: 1;
+  }
+}
+
+.folder .add-menu {
+  margin: 0 0 10px;
+}
+
+/* Donde se puede soltar la misión que se arrastra. */
+.folder.drop {
+  background: var(--accent-soft);
+  outline: 2px dashed var(--accent-line);
+  outline-offset: -1px;
+}
+
+.tool-choices .folder-name {
+  flex: 1;
+  height: 36px;
+  width: auto;
+  padding: 0 10px;
+  border: 1px solid var(--stroke);
+  border-radius: 10px;
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+}
+
+/* ---------- Plantillas ---------- */
+
+.template-buttons {
+  grid-template-columns: auto 1fr;
+}
+
+.template-list {
+  max-height: min(420px, 55vh);
+  margin: 14px -6px 0;
+  padding: 0 6px;
+  overflow: auto;
+}
+
+.template-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 8px;
+  padding-right: 6px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.template-row:hover {
+  background: var(--card-hover);
+  border-color: var(--accent-line);
+}
+
+.template-main {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  text-align: left;
+}
+
+.template-main .name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.template-main .meta {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.template-default {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.template-list .add-menu {
+  margin: 0 0 10px;
+  box-shadow: none;
+}
+
 .empty {
   color: var(--text-2);
   margin-top: 24px;

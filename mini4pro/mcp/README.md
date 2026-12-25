@@ -11,10 +11,10 @@ No puede borrar misiones ni volar: eso se hace en la web o en el teléfono.
 
 | Herramienta | Qué hace |
 | --- | --- |
-| `listar_misiones` | Las misiones guardadas, con duración y fotos |
+| `listar_misiones` | Las misiones guardadas, con su carpeta, duración y fotos |
 | `ver_mision` | Una misión completa, su estimación y sus avisos |
 | `crear_mision` | Una misión nueva con sus componentes |
-| `cambiar_mision` | Nombre, al terminar, despegue, velocidad de traslado, orden |
+| `cambiar_mision` | Nombre, carpeta, al terminar, despegue, velocidad de traslado, orden |
 | `agregar_componente`, `cambiar_componente`, `quitar_componente` | Los componentes de una misión |
 | `duplicar_mision` | Una copia para probar cambios |
 | `estimar_mision` | Duración, fotos, GSD, baterías y avisos sin guardar |
@@ -67,5 +67,5 @@ Necesitan el conector en un servidor de internet (no en la PC). El protocolo ya 
 - `store.mjs`: dónde se guardan las misiones (GitHub o memoria).
 - `server.mjs`: el arranque por stdio.
 - `pack.mjs`: arma `mini4pro.mcpb` y `version.json`. Hay que correrlo (`node mini4pro/mcp/pack.mjs`) después de cambiar
-  `planner.js`, `sync.js` o algo de aquí; si el contenido cambió, sube la versión solo. `test/mcp.test.mjs` falla si el
+  `planner.js`, `folders.js`, `sync.js` o algo de aquí; si el contenido cambió, sube la versión solo. `test/mcp.test.mjs` falla si el
   `.mcpb` quedó viejo.

@@ -1,10 +1,17 @@
 // Sincronización con GitHub: un archivo JSON por misión en la rama "misiones" de DaniiPR/mini4pro-app,
 // la misma que lee la app del teléfono. El token se guarda solo en este navegador.
+import { reconcile } from "./folders.js?v=20261225u";
 import { normalizePlan, serializePlan } from "./planner.js?v=20261225u";
 
 export const REPO = "DaniiPR/mini4pro-app";
 export const BRANCH = "misiones";
 export const FOLDER = "missions";
+/**
+ * Las plantillas van aparte: las versiones viejas leerían un archivo en `missions` como una misión.
+ * La carpeta se llama igual en el teléfono (GitHubSync.kt).
+ */
+export const LIBRARY_FOLDER = "library";
+export const TEMPLATES_FILE = "plantillas.json";
 const API = "https://api.github.com";
 
 export const TOKEN_HELP_URL = "https://github.com/settings/personal-access-tokens/new";
@@ -116,6 +123,38 @@ export class GitHubSync {
       body: JSON.stringify({ message: `Borra misión: ${name}`, sha, branch: BRANCH }),
     });
   }
+
+  /**
+   * El archivo de las plantillas: { sha, text }. `sha` es null si todavía no existe; `text` queda
+   * undefined si es el mismo de `known` (no se vuelve a bajar) y null si no se puede leer.
+   */
+  async readTemplates(known = null) {
+    let entries;
+    try {
+      entries = await this.request(`/repos/${this.repo}/contents/${LIBRARY_FOLDER}?ref=${BRANCH}`);
+    } catch (error) {
+      if (error.status === 404) return { sha: null, text: null };
+      throw error;
+    }
+    const file = Array.isArray(entries) ? entries.find((entry) => entry.type === "file" && entry.name === TEMPLATES_FILE) : null;
+    if (!file) return { sha: null, text: null };
+    if (known === file.sha) return { sha: file.sha, text: undefined };
+    const blob = await this.request(`/repos/${this.repo}/git/blobs/${file.sha}`);
+    try {
+      return { sha: file.sha, text: decodeBase64(blob.content) };
+    } catch {
+      return { sha: file.sha, text: null };
+    }
+  }
+
+  /** Guarda el archivo de las plantillas y devuelve su sha nuevo. */
+  async saveTemplates(text, sha) {
+    const result = await this.request(`/repos/${this.repo}/contents/${LIBRARY_FOLDER}/${TEMPLATES_FILE}`, {
+      method: "PUT",
+      body: JSON.stringify({ message: "Plantillas de ajustes", content: encodeBase64(text), branch: BRANCH, ...(sha ? { sha } : {}) }),
+    });
+    return result.content.sha;
+  }
 }
 
 /**
@@ -124,7 +163,8 @@ export class GitHubSync {
  * - state.shas: { id: sha } de la última versión sincronizada de cada misión
  * - state.dirty: { id: true } misiones cambiadas aquí que faltan por subir
  * - state.deleted: { id: nombre } misiones borradas aquí que faltan por borrar en GitHub
- * Si la misma misión cambió en los dos lados, gana la que se editó más recientemente.
+ * Si la misma misión cambió en los dos lados, gana la que se editó más recientemente; moverla de
+ * carpeta no cuenta como edición (ver reconcile).
  */
 export async function syncAll(sync, state) {
   // Las que ya están aquí con el mismo sha no se vuelven a descargar.
@@ -147,12 +187,17 @@ export async function syncAll(sync, state) {
     } else if (!local) {
       state.missions[id] = mission;
       state.shas[id] = sha;
-    } else if (state.dirty[id] && local.updatedAt > mission.updatedAt) {
-      await upload(sync, state, local, sha);
     } else {
-      state.missions[id] = mission;
-      state.shas[id] = sha;
-      delete state.dirty[id];
+      const winner = state.dirty[id] ? reconcile(local, mission) : mission;
+      if (winner === mission) {
+        state.missions[id] = mission;
+        state.shas[id] = sha;
+        delete state.dirty[id];
+      } else if (winner === local) {
+        await upload(sync, state, local, sha);
+      } else {
+        await uploadMerged(sync, state, local, winner, sha);
+      }
     }
   }
 
@@ -174,4 +219,16 @@ async function upload(sync, state, mission, sha) {
   const newSha = await sync.save(mission, sha);
   state.shas[mission.id] = newSha;
   if (state.missions[mission.id]?.updatedAt === mission.updatedAt) delete state.dirty[mission.id];
+}
+
+/**
+ * Sube `merged`, que junta lo de aquí (`local`) con lo de GitHub, y la deja también aquí. Si se
+ * editó mientras subía no se toca nada: la próxima vuelta la junta otra vez con lo que se subió.
+ */
+async function uploadMerged(sync, state, local, merged, sha) {
+  const newSha = await sync.save(merged, sha);
+  if (state.missions[merged.id]?.updatedAt !== local.updatedAt) return;
+  state.missions[merged.id] = merged;
+  state.shas[merged.id] = newSha;
+  delete state.dirty[merged.id];
 }

@@ -68,6 +68,7 @@ import {
   takeoffOf,
   typeName,
 } from "../planner.js";
+import { editedAt, folderNamed, foldersOf, moveToFolder, plain } from "../folders.js";
 import { ToolError } from "./rpc.mjs";
 import { isMissionId } from "./store.mjs";
 
@@ -340,6 +341,7 @@ const PLAN_SPEC = {
   al_terminar: choice(FINISH_ACTIONS, "Al terminar: HOVER = se queda en el aire, GO_HOME = vuelve a casa, LAND = aterriza ahí"),
   despegue: point("Dónde despega (null = automático, 20 m al sur del primer componente)", { nullable: true }),
   velocidad_traslado: num(0.8, 15, "m/s", "Velocidad entre componentes y hacia el primero"),
+  carpeta: { kind: "text", nullable: true, desc: "La carpeta de la lista donde se ve (null = sin carpeta); si no existe, se crea" },
 };
 
 // ---------- Leer lo que manda el asistente ----------
@@ -669,14 +671,15 @@ export const missionLink = (id, componentId = null) => `${SITE}#m/${id}${compone
 
 /** La misión como se guarda (sin campos vacíos), con las coordenadas a 7 decimales (1 cm). */
 function storedForm(plan) {
-  return JSON.parse(serializePlan(plan), (key, value) => (typeof value === "number" && !Number.isInteger(value) ? round(value, 7) : value));
+  return JSON.parse(serializePlan({ ...plan, folderMove: null }), (key, value) => (typeof value === "number" && !Number.isInteger(value) ? round(value, 7) : value));
 }
 
 function describeMission(plan, full = true) {
   return {
     mision_id: plan.id,
     nombre: plan.name,
-    actualizada: new Date(plan.updatedAt).toISOString(),
+    ...(plan.folder ? { carpeta: plan.folder } : {}),
+    actualizada: new Date(editedAt(plan)).toISOString(),
     enlace: missionLink(plan.id),
     estimado: estimate(plan),
     ...(full ? { mision: storedForm(plan) } : {}),
@@ -757,6 +760,7 @@ const PLAN_PROPERTIES = {
   al_terminar: { type: "string", enum: FINISH_ACTIONS.map(([key]) => key), description: PLAN_SPEC.al_terminar.desc },
   despegue: { ...POINT_SCHEMA, type: ["array", "null"], description: PLAN_SPEC.despegue.desc },
   velocidad_traslado: { type: "number", minimum: 0.8, maximum: 15, description: "m/s entre componentes (por defecto 8)" },
+  carpeta: { type: ["string", "null"], maxLength: 60, description: PLAN_SPEC.carpeta.desc },
 };
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -766,10 +770,13 @@ const DEFINITIONS = [
   {
     name: "listar_misiones",
     title: "Listar misiones",
-    description: "Las misiones guardadas (las mismas de la web y del teléfono): id, nombre, componentes, duración y fotos estimadas.",
+    description: "Las misiones guardadas (las mismas de la web y del teléfono): id, nombre, carpeta, componentes, duración y fotos estimadas.",
     inputSchema: {
       type: "object",
-      properties: { buscar: { type: "string", description: "Solo las que tienen este texto en el nombre (opcional)" } },
+      properties: {
+        buscar: { type: "string", description: "Solo las que tienen este texto en el nombre (opcional)" },
+        carpeta: { type: ["string", "null"], description: "Solo las de esta carpeta; null = solo las que no tienen carpeta (opcional)" },
+      },
     },
     annotations: READ,
   },
@@ -796,7 +803,7 @@ const DEFINITIONS = [
   {
     name: "cambiar_mision",
     title: "Cambiar una misión",
-    description: "Cambia el nombre, qué hace al terminar, el despegue, la velocidad de traslado o el orden de los componentes de una misión.",
+    description: "Cambia el nombre, la carpeta, qué hace al terminar, el despegue, la velocidad de traslado o el orden de los componentes de una misión.",
     inputSchema: {
       type: "object",
       properties: {
@@ -928,6 +935,7 @@ export const INSTRUCTIONS = `Planificador de misiones para el DJI Mini 4 Pro: el
 - Una misión es una lista de componentes que se vuelan en orden: map, corridor, orbit, waypoints, photo, pano, facade, commands y zone. Usa describir_componentes para los campos.
 - Para un área sin coordenadas, pídelas al usuario o usa buscar_lugar (con contorno para el borde de un parque o una finca). rectangle {center, width, length, rotation} arma un área rectangular.
 - Antes de crear algo grande, estimar_mision compara opciones sin guardar. Después de crear o cambiar, lee "avisos" y cuéntaselos al usuario, con el enlace para abrir la misión en la web.
+- Las misiones se ordenan en carpetas: carpeta en listar_misiones, crear_mision y cambiar_mision. Las carpetas existen mientras tengan alguna misión.
 - No se pueden borrar misiones ni volar desde aquí: eso se hace en la web o en el teléfono.
 - El usuario habla español.`;
 
@@ -953,7 +961,8 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
     for (let attempt = 0; ; attempt++) {
       const { sha, mission } = await load(id);
       const extra = change(mission) ?? {};
-      mission.updatedAt = Date.now();
+      // Moverla de carpeta ya puso su hora y no cuenta como edición.
+      if (!extra.moved) mission.updatedAt = Date.now();
       const plan = normalizePlan(JSON.parse(serializePlan(mission)));
       try {
         await store.save(plan, sha);
@@ -963,6 +972,17 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
         throw error;
       }
     }
+  }
+
+  /**
+   * La carpeta que pide el asistente (`carpeta`, o `folder` como en el archivo): undefined si no la
+   * dice. Una que ya existe se usa aunque la escriba con otros acentos o mayúsculas.
+   */
+  async function readFolder({ folder, carpeta = folder }) {
+    if (carpeta === undefined) return undefined;
+    const name = readValue(PLAN_SPEC.carpeta, carpeta, "carpeta");
+    if (name === null) return null;
+    return folderNamed(name, foldersOf((await store.list()).filter((e) => e.mission).map((e) => e.mission)));
   }
 
   function findComponent(plan, ref) {
@@ -1004,19 +1024,22 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
   }
 
   const handlers = {
-    async listar_misiones({ buscar }) {
+    async listar_misiones({ buscar, carpeta }) {
       const text = typeof buscar === "string" ? buscar.trim().toLowerCase() : "";
       const entries = await store.list();
+      const folders = foldersOf(entries.filter(({ mission }) => mission !== null).map(({ mission }) => mission));
       const missions = entries
         .filter(({ mission }) => mission !== null)
         .filter(({ mission }) => !text || mission.name.toLowerCase().includes(text))
-        .sort((a, b) => b.mission.updatedAt - a.mission.updatedAt)
+        .filter(({ mission }) => carpeta === undefined || plain(mission.folder).trim() === plain(carpeta).trim())
+        .sort((a, b) => editedAt(b.mission) - editedAt(a.mission))
         .map(({ id, mission }) => {
           const e = estimate(mission);
           return {
             mision_id: id,
             nombre: mission.name,
-            actualizada: new Date(mission.updatedAt).toISOString(),
+            ...(mission.folder ? { carpeta: mission.folder } : {}),
+            actualizada: new Date(editedAt(mission)).toISOString(),
             componentes: mission.components.map(componentName),
             duracion: e.duracion,
             fotos: e.fotos,
@@ -1024,7 +1047,7 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
           };
         });
       const damaged = entries.filter(({ mission }) => mission === null).length;
-      return { total: missions.length, misiones: missions, ...(damaged ? { archivos_dañados: damaged } : {}) };
+      return { total: missions.length, ...(folders.length ? { carpetas: folders } : {}), misiones: missions, ...(damaged ? { archivos_dañados: damaged } : {}) };
     },
 
     async ver_mision({ mision_id }) {
@@ -1038,6 +1061,7 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
       if (args.nombre === undefined) throw new ToolError("Falta nombre");
       const { components, notes } = readComponents(args.componentes);
       plan.components = components;
+      plan.folder = (await readFolder(args)) ?? null;
       plan.updatedAt = Date.now();
       const final = normalizePlan(JSON.parse(serializePlan(plan)));
       await store.save(final);
@@ -1045,7 +1069,14 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
     },
 
     async cambiar_mision(args) {
+      const folder = await readFolder(args);
+      const edits = Object.keys(args).some((key) => !["mision_id", "carpeta", "folder"].includes(key) && args[key] !== undefined);
       const { plan } = await update(args.mision_id, (mission) => {
+        if (folder !== undefined && !edits) {
+          Object.assign(mission, moveToFolder(mission, folder));
+          return { moved: true };
+        }
+        if (folder !== undefined) mission.folder = folder;
         readPlanFields(args, mission);
         if (args.orden !== undefined) {
           if (!Array.isArray(args.orden)) throw new ToolError("orden: debe ser la lista de id de los componentes");
@@ -1153,7 +1184,7 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
         });
         return { ...saved(plan), importados: imported.length, ...skipped };
       }
-      const base = result.plan ? { ...result.plan, id: newPlan().id } : newPlan(result.name || "Importada", imported);
+      const base = result.plan ? { ...result.plan, id: newPlan().id, folder: null } : newPlan(result.name || "Importada", imported);
       if (nombre !== undefined) readPlanFields({ nombre }, base);
       base.updatedAt = Date.now();
       const plan = normalizePlan(JSON.parse(serializePlan(base)));
