@@ -120,6 +120,7 @@ import {
 } from "./planner.js?v=20261225u";
 import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225u";
 import { createTimeline } from "./timeline.js?v=20261225u";
+import { createExclusionEditor, exclusionLayers } from "./exclusions-ui.js?v=20261225u";
 import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225u";
 
 const $ = (id) => document.getElementById(id);
@@ -455,6 +456,7 @@ function drawComponent({ component, result }, { faded, dim, arrows, interactive,
         }),
       );
     }
+    layers.push(...exclusionLayers(component, { faded, dim, interactive }));
     // Un área enorme (marcada con el mapa muy alejado) no se dibuja: serían miles de líneas.
     if (result && result.legs.length <= MAX_LEGS) {
       layers.push(L.polyline(result.path, route));
@@ -708,7 +710,10 @@ function showView(componentId) {
   document.activeElement?.blur?.();
   closePreview();
   const next = current.components.some((c) => c.id === componentId) ? componentId : null;
-  if (next !== selectedId) selectedPoint = null;
+  if (next !== selectedId) {
+    exclusionEditor.leave();
+    selectedPoint = null;
+  }
   selectedId = next;
   // Un deshacer puede quitar el punto abierto.
   if (selectedPoint !== null && !selected()?.points?.[selectedPoint]) selectedPoint = null;
@@ -727,6 +732,7 @@ function showView(componentId) {
 function closeEditor() {
   if (!current) return;
   closePreview();
+  exclusionEditor.leave();
   document.activeElement?.blur?.();
   // Una misión nueva sin área ni centro no se guarda.
   if (!hasGeometry(current) && !state.shas[current.id] && state.missions[current.id]) {
@@ -813,7 +819,7 @@ function refresh() {
 /** Redibuja la ruta y actualiza los números del panel. Sirve también mientras se arrastra. */
 function redrawShapes() {
   shapeLayer.clearLayers();
-  planResult = drawPlan(current, shapeLayer, { selectedId, editing: true, focusPoint: selectedPoint, onSelect: (id) => showView(id) });
+  planResult = drawPlan(current, shapeLayer, { selectedId, editing: true, focusPoint: selectedPoint, onSelect: exclusionEditor.drawing ? null : (id) => showView(id) });
   zoneViolations = ZonePlanner.violations(current, planResult);
   // Un anillo rojo donde la ruta entra en una zona.
   for (const { at } of zoneViolations) shapeLayer.addLayer(L.circleMarker(at, { radius: 9, color: DANGER, weight: 3, fill: false, interactive: false }));
@@ -854,7 +860,8 @@ function renderZoneWarning() {
   const el = $("zone-warning");
   const first = zoneViolations[0];
   el.hidden = !first;
-  if (!first) return;
+  el.classList.remove("partial");
+  if (!first) return exclusionEditor.renderWarning(el);
   const more = zoneViolations.length - 1;
   el.querySelector("span").textContent = first.message + (more > 0 ? `  ·  +${more}` : "");
   el.title = `${zoneViolations.map((v) => `${v.message}.`).join("\n")}\nAsí no se deja volar: mueve la ruta o la zona, cambia sus alturas o apágala con el ojo.`;
@@ -966,6 +973,10 @@ function renderComponentStats(component) {
 
 function updateHint() {
   const hint = $("map-hint");
+  if (exclusionEditor.hint()) {
+    hint.hidden = true;
+    return;
+  }
   const component = selected();
   if (!component) {
     hint.textContent = current.components.length
@@ -1058,6 +1069,7 @@ map.on("click", (event) => {
   const component = selected();
   if (!component) return;
   const point = toPoint(event.latlng);
+  if (exclusionEditor.click(point)) return;
   if (component.type === "map") {
     editGeometry(() => (component.boundary = Geo.insertIntoPolygon(component.boundary, point)));
   } else if (component.type === "corridor") {
@@ -1162,8 +1174,10 @@ function draggable(marker, move, { follow = true, done } = {}) {
 function drawHandles() {
   handleLayer.clearLayers();
   handles = [];
-  drawTakeoffHandle();
   const component = selected();
+  // Dibujando una zona excluida solo se ven sus esquinas: un toque no cambia otra cosa sin querer.
+  if (exclusionEditor.drawing) return exclusionEditor.drawHandles(component);
+  drawTakeoffHandle();
   if (component?.type === "map") drawAreaHandles(component);
   else if (component?.type === "corridor") drawCorridorHandles(component);
   else if (component?.type === "orbit" && component.center) drawOrbitHandles(component);
@@ -1239,7 +1253,9 @@ function drawAreaHandles(component) {
     addHandle(marker, () => component.boundary[i]);
   });
 
-  // El círculo del centro mueve toda el área (y la esquina de inicio con ella).
+  exclusionEditor.drawHandles(component);
+
+  // El círculo del centro mueve toda el área (y con ella sus zonas excluidas y la esquina de inicio).
   if (count >= 3) {
     const at = () => Geo.centroid(component.boundary);
     const marker = L.marker(at(), {
@@ -1251,14 +1267,17 @@ function drawAreaHandles(component) {
     let from = null;
     let boundary = null;
     let start = null;
+    let exclusions = [];
     marker.on("dragstart", () => {
       from = at();
       boundary = component.boundary;
+      exclusions = component.exclusions;
       start = component.start;
     });
     const roundPoint = ([lat, lon]) => [round7(lat), round7(lon)];
     draggable(marker, (to) => {
       component.boundary = Geo.translate(boundary, from, to).map(roundPoint);
+      component.exclusions = exclusions.map((polygon) => Geo.translate(polygon, from, to).map(roundPoint));
       if (start) component.start = roundPoint(Geo.translate([start], from, to)[0]);
     });
     addHandle(marker, at);
@@ -1386,8 +1405,9 @@ function drawZoneHandles(component) {
  * puntos se arrastran y se quitan con clic, un + mete otro en medio y el círculo del centro la
  * mueve entera (ya `complete`). Redonda (`circle`, [centro, borde]): el centro la mueve y el
  * cuadrito cambia el radio, que se ve en el campo `radiusKey` del panel. `what` es "la zona".
+ * `css` es una clase más para sus puntos, y `keep` dice si la forma no puede perder una esquina.
  */
-function drawShapeHandles(component, { circle, closed, complete, icon, what, radiusKey }) {
+function drawShapeHandles(component, { circle, closed, complete, icon, what, radiusKey, css = "", keep = null }) {
   const roundPoint = ([lat, lon]) => [round7(lat), round7(lon)];
   const moveHandle = (at, markerIcon, title) => {
     const marker = L.marker(at(), { icon: markerIcon, draggable: true, zIndexOffset: 1100, title });
@@ -1422,7 +1442,7 @@ function drawShapeHandles(component, { circle, closed, complete, icon, what, rad
   };
   const edges = closed && count >= 3 ? count : count - 1;
   for (let i = 0; i < edges; i++) {
-    const marker = L.marker(midpointOf(i), { icon: divIcon("mid-handle", 16, "+"), draggable: true, zIndexOffset: 500, title: "Arrastra o toca para agregar un punto" });
+    const marker = L.marker(midpointOf(i), { icon: divIcon(`mid-handle${css}`, 16, "+"), draggable: true, zIndexOffset: 500, title: "Arrastra o toca para agregar un punto" });
     let inserted = -1;
     marker.on("dragstart", () => {
       remember();
@@ -1444,10 +1464,11 @@ function drawShapeHandles(component, { circle, closed, complete, icon, what, rad
     addHandle(marker, () => midpointOf(i));
   }
   component.boundary.forEach((point, i) => {
-    const marker = L.marker(point, { icon: divIcon("vertex-handle", 20), draggable: true, zIndexOffset: 1000, title: "Arrastra para mover · clic para quitar" });
+    const marker = L.marker(point, { icon: divIcon(`vertex-handle${css}`, 20), draggable: true, zIndexOffset: 1000, title: "Arrastra para mover · clic para quitar" });
     draggable(marker, (p) => (component.boundary[i] = p));
     const removeVertex = (event) => {
       L.DomEvent.stop(event);
+      if (keep?.()) return;
       editGeometry(() => component.boundary.splice(i, 1));
     };
     marker.on("click", removeVertex);
@@ -2990,7 +3011,7 @@ function buildMapParams(params, c) {
         rebuild: true,
         help: () =>
           c.capturePriority === "time"
-            ? "Una foto cada cierto tiempo a velocidad fija; arranca antes del área para tomar velocidad"
+            ? `Una foto cada cierto tiempo a velocidad fija; arranca antes del área para tomar velocidad${exclusionEditor.timeHelp(plan())}`
             : "La foto se toma al llegar a cada punto: traslape exacto aunque haya viento",
       });
     }
@@ -3132,6 +3153,8 @@ function buildMapParams(params, c) {
   } else {
     note(params, "Empieza en la esquina más cerca de donde viene el dron. Para escoger otra, arrastra el pin azul hasta ella.");
   }
+
+  exclusionEditor.buildParams(params, c);
 
   section(params, "RUMBO Y GIMBAL");
   choiceParam(params, c, {
@@ -3633,7 +3656,7 @@ function buildZoneParams(params, c) {
   section(params, "ZONA");
   note(
     params,
-    `El dron no debe entrar aquí: los caminos entre componentes y el regreso a casa la rodean a ${ZonePlanner.MARGIN} m, y si la ruta de un componente entra, el teléfono no deja volar la misión.`,
+    `El dron no debe entrar aquí: los caminos entre componentes y el regreso a casa la rodean a ${ZonePlanner.MARGIN} m y las líneas de los mapas la esquivan. Si la ruta de otro componente entra, el teléfono no deja volar la misión.`,
   );
   choiceParam(params, c, {
     key: "shape",
@@ -4977,6 +5000,7 @@ $("tool-redo").addEventListener("click", redo);
 $("tool-clear").addEventListener("click", () => {
   const component = selected();
   if (!component) return;
+  if (exclusionEditor.drawing) return exclusionEditor.cancel();
   editGeometry(() => {
     if (component.type === "map") {
       component.boundary = [];
@@ -5092,10 +5116,31 @@ document.addEventListener("keydown", (event) => {
   } else if (preview.timeline && event.key === " " && !typing) {
     event.preventDefault();
     togglePreview();
+  } else if (event.key === "Escape" && !typing && exclusionEditor.drawing && !document.querySelector("dialog[open]")) {
+    exclusionEditor.cancel();
   } else if (event.key === "Escape" && !typing && current && !$("sync-dialog").open) {
     if (selectedId) componentBack();
     else closeEditor();
   }
+});
+
+/** Las zonas excluidas de los mapas (exclusions-ui.js). */
+const exclusionEditor = createExclusionEditor({
+  selected,
+  planResult: () => planResult,
+  editGeometry,
+  save,
+  refresh,
+  buildPanel,
+  showView,
+  fitTo,
+  drawShapeHandles,
+  helpUpdaters,
+  section,
+  note,
+  buttonParam,
+  buttonRow,
+  toast,
 });
 
 // ---------- Vista previa del vuelo ----------
@@ -5145,6 +5190,11 @@ const clock = (seconds) => {
 function openPreview(parts = null) {
   if (!current) return;
   closePreview();
+  if (exclusionEditor.drawing) {
+    exclusionEditor.leave();
+    refresh();
+    buildPanel();
+  }
   const flown = MissionParts.restrict(current, parts);
   const timeline = FlightPreview.timeline(flown);
   if (!timeline.segments.length) return toast("La misión todavía no tiene nada que volar", true);

@@ -536,17 +536,21 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
     }
     // Lo que tiene que quedar a la vista: la ruta y, en el suelo, el despegue y las áreas.
     const framed = [...route];
-    for (const p of [data.takeoff, ...data.shapes.filter((s) => s.type !== "zone").flatMap((s) => s.points ?? [s.position])]) {
+    for (const p of [data.takeoff, ...data.shapes.filter((s) => s.type !== "zone" && s.type !== "exclusion").flatMap((s) => s.points ?? [s.position])]) {
       if (p) framed.push(toX(p[1]), ground(toX(p[1]), toZ(p[0])), toZ(p[0]));
     }
     Object.assign(world, { heights, before, route, framed });
 
     // ----- Formas de la misión -----
     const outline = [];
+    const excluded = [];
     const poles = [];
     for (const shape of data.shapes) {
       if (shape.type === "area") {
         shape.points.forEach((p, i) => drape(outline, p, shape.points[(i + 1) % shape.points.length], 6, 0.5));
+      } else if (shape.type === "exclusion") {
+        // Una zona que el mapa rodea: su borde en el suelo.
+        shape.points.forEach((p, i) => drape(excluded, p, shape.points[(i + 1) % shape.points.length], 6, 0.6));
       } else if (shape.type === "pole") {
         const [x, , z] = place(shape.position, 0);
         const y = ground(x, z);
@@ -563,6 +567,7 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
       }
     }
     if (outline.length) addScenery(fatLines(outline, { width: 2.5, order: 2 }));
+    if (excluded.length) addScenery(fatLines(excluded, { color: COLORS.danger, width: 2.5, order: 2 }));
 
     /** Paredes sobre un contorno, desde el suelo (`bottom` null) o desde una altura, y su tapa. */
     function prism(points, { closed, bottom, top, color, opacity, cap }) {
