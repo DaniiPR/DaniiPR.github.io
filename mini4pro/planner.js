@@ -2984,8 +2984,8 @@ export const ZonePlanner = {
       .flatMap((area) => area.corners(margin))
       .filter((p) => !blocking.some((area) => area.contains(p) || (room > 0 && area.distance(p, p) < room)));
     const nodes = [from, to, ...corners];
-    // Cada tramo pasa al menos a la mitad del margen de las zonas (o tan cerca como ya estén sus puntas).
-    const clearance = nodes.map((p) => Math.min(margin / 2, Math.min(...blocking.map((area) => area.distance(p, p)))));
+    // Cada tramo pasa al menos a la mitad del margen de las zonas, o a `room` (o tan cerca como ya estén sus puntas).
+    const clearance = nodes.map((p) => Math.min(Math.max(margin / 2, room), ...blocking.map((area) => area.distance(p, p))));
     const open = (i, j) => {
       const need = Math.min(clearance[i], clearance[j]) - 1e-6;
       // Si el tramo entra en la zona, la distancia es 0: solo hace falta mirarlo aparte sin margen.

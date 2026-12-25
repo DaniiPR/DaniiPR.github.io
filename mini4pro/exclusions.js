@@ -4,12 +4,15 @@
 // Todo va en metros sobre un plano, con puntos {x, y}. Las zonas llegan como ZoneArea de planner.js
 // (este módulo no la importa: planner.js lo importa a él).
 
-/** A cuántos metros de una zona excluida terminan las líneas. */
-export const CLEARANCE = 2;
+/**
+ * A cuántos metros de una zona excluida terminan las líneas: al frenar en la punta y girar, un viento de
+ * 6 m/s puede correr el dron más de 2 m.
+ */
+export const CLEARANCE = 3;
 /** De una línea a la siguiente se va derecho si se pasa al menos a estos metros de la zona; si no, se rodea. */
-export const DIRECT = 1.5;
+export const DIRECT = 2.5;
 /** Con cuánto margen se rodea una zona: el de los tránsitos y, si por ahí no se puede, cada vez menos. */
-export const MARGINS = [10, 5, 3, 2];
+export const MARGINS = [10, 5, 3];
 /** Un pedazo de línea más corto que esto (m), o que media separación entre fotos, no se vuela. */
 export const MIN_PIECE = 3;
 /** Diferencias más chicas que esto (m) no cambian el orden ni las celdas: son del redondeo. */

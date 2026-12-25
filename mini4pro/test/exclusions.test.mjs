@@ -82,15 +82,15 @@ function closest(path, polygons) {
 // segundos, hectáreas y pedazos encerrados.
 const CASES = [
   ["sin zonas", map(), 12, 0, 168, 1987.32, 974.43, 3.0, 0],
-  ["una en el centro", map(CENTER), 16, 0, 152, 1982.62, 956.4, 2.8, 0],
-  ["dos", map([rect(-70, 10, -40, 40), rect(20, -50, 60, -10)]), 17, 2, 155, 2218.31, 1000.84, 2.75, 0],
+  ["una en el centro", map(CENTER), 16, 1, 152, 1987.92, 963.96, 2.8, 0],
+  ["dos", map([rect(-70, 10, -40, 40), rect(20, -50, 60, -10)]), 17, 2, 153, 2206.9, 995.86, 2.75, 0],
   ["parte el área en dos", map([rect(-15, -90, 15, 90)]), 10, 2, 140, 1735.93, 832.33, 2.55, 0],
-  ["en L", map(L_SHAPE), 17, 1, 148, 2001.99, 940.02, 2.565, 0],
-  ["un pedazo encerrado", map(RING), 20, 1, 104, 1426.51, 716.43, 2.6, 6],
-  ["cruzado", map(CENTER, { pattern: "grid" }), 28, 1, 308, 3927.57, 1885.41, 2.8, 0],
-  ["fotos en los cruces", map(CENTER, { pattern: "grid", gridPhotos: true }), 28, 1, 274, 3927.57, 2255.49, 2.8, 0],
-  ["oblicuo", map(CENTER, { pattern: "oblique" }), 68, 4, 670, 9245.09, 4088.37, 2.8, 0],
-  ["prioridad por tiempo", map(CENTER, { capturePriority: "time" }), 16, 0, 152, 1982.62, 956.4, 2.8, 0],
+  ["en L", map(L_SHAPE), 17, 1, 143, 1990.73, 935.12, 2.565, 0],
+  ["un pedazo encerrado", map(RING), 20, 1, 104, 1409.87, 708.69, 2.6, 6],
+  ["cruzado", map(CENTER, { pattern: "grid" }), 28, 2, 308, 3924.72, 1889.48, 2.8, 0],
+  ["fotos en los cruces", map(CENTER, { pattern: "grid", gridPhotos: true }), 28, 2, 274, 3924.72, 2257.89, 2.8, 0],
+  ["oblicuo", map(CENTER, { pattern: "oblique" }), 68, 5, 670, 9223.48, 4083.79, 2.8, 0],
+  ["prioridad por tiempo", map(CENTER, { capturePriority: "time" }), 16, 1, 152, 1987.92, 963.96, 2.8, 0],
 ];
 
 for (const [name, component, lines, corners, photos, meters, seconds, hectares, unreached] of CASES) {
@@ -110,10 +110,10 @@ for (const [name, component, lines, corners, photos, meters, seconds, hectares, 
     assert.equal(plan.photoSeconds.length, plan.positions);
     if (!plan.cut) return;
     const zones = component.exclusions.map(local);
-    assert.ok(closest(plan.path, zones) >= 1.49, `pasa a ${closest(plan.path, zones)} m`);
-    for (const leg of plan.legs) near(Math.min(closest([leg.start, leg.end], zones), 2), 2, 0.01, "la línea termina a 2 m");
+    assert.ok(closest(plan.path, zones) >= 2.49, `pasa a ${closest(plan.path, zones)} m`);
+    for (const leg of plan.legs) near(Math.min(closest([leg.start, leg.end], zones), 3), 3, 0.01, "la línea termina a 3 m");
     assert.equal(plan.byTime, false);
-    assert.ok(PhotoPoints.of(component, plan).every((photo) => closest([photo.position, photo.position], zones) >= 1.99));
+    assert.ok(PhotoPoints.of(component, plan).every((photo) => closest([photo.position, photo.position], zones) >= 2.99));
   });
 }
 
@@ -121,7 +121,7 @@ test("zonas excluidas por tiempo: lo que solo vale por distancia (AEB, frenar en
   const plan = MapPlanner.plan(map(CENTER, { capturePriority: "time", photoType: "aeb3", captureSpeed: 1 }), FROM);
   assert.equal(plan.photoCount, 152);
   assert.equal(plan.captureSpeed, null);
-  near(plan.durationSeconds, 956.4, 0.01, "tiempo");
+  near(plan.durationSeconds, 963.96, 0.01, "tiempo");
 });
 
 test("zonas excluidas: si no tocan la ruta, el mapa sale igual que sin ellas", () => {
@@ -168,9 +168,9 @@ test("zona restringida dentro de un mapa: cuenta como excluida y ya no bloquea l
   const result = PlanPlanner.plan(plan);
   const route = result.items[0].result;
   assert.equal(route.legs.length, 15);
-  assert.equal(route.photoCount, 155);
-  near(route.lengthMeters, 2021.47, 0.01);
-  near(route.durationSeconds, 975.13, 0.01);
+  assert.equal(route.photoCount, 153);
+  near(route.lengthMeters, 2014.49, 0.01);
+  near(route.durationSeconds, 971.68, 0.01);
   near(route.areaHectares, 2.7176, 1e-4);
   assert.deepEqual(ZonePlanner.violations(plan, result), []);
   // Suelto da lo mismo que dentro de la misión.
@@ -212,10 +212,10 @@ test("zonas excluidas: la vista previa va por el mismo camino y tarda lo mismo",
   const result = PlanPlanner.plan(plan);
   const timeline = FlightPreview.timeline(plan);
   near(timeline.duration, result.durationSeconds, 1e-6);
-  assert.equal(timeline.shots.length, 148);
+  assert.equal(timeline.shots.length, 143);
   const flown = timeline.segments.filter((segment) => segment.kind !== "transit");
   for (let i = 1; i < flown.length; i++) near(Geo.distance(flown[i - 1].to.position, flown[i].from.position), 0, 1e-6, "sin saltos");
-  assert.ok(closest(flown.flatMap((s) => [s.from.position, s.to.position]), L_SHAPE.map(local)) >= 1.49);
+  assert.ok(closest(flown.flatMap((s) => [s.from.position, s.to.position]), L_SHAPE.map(local)) >= 2.49);
   assert.equal(Scene3d.of(plan, timeline).shapes.filter((shape) => shape.type === "exclusion").length, 1);
 });
 
@@ -233,7 +233,7 @@ test("zonas excluidas: se mueven con el mapa al girarlo y al copiarlo", () => {
 test("zonas excluidas: al dividir el mapa cada parte las rodea", () => {
   const parts = MissionSplit.splitMap(map(CENTER), 3);
   assert.equal(parts.length, 3);
-  for (const part of parts) assert.ok(closest(MapPlanner.plan(part).path, CENTER.map(local)) >= 1.49);
+  for (const part of parts) assert.ok(closest(MapPlanner.plan(part).path, CENTER.map(local)) >= 2.49);
   near(parts.reduce((sum, part) => sum + MapPlanner.plan(part).areaHectares, 0), 2.8, 0.01);
   // Una parte que queda entera dentro de una zona no va.
   assert.equal(MissionSplit.splitMap(map([rect(-20, -90, 120, 90)]), 3).length, 2);
@@ -278,6 +278,17 @@ test("zonas excluidas: siguiendo el terreno, los rodeos también van sobre el su
   const corner = route.legs.find((leg) => leg.via?.length).via[0];
   const there = heights.find((point) => Geo.distance(point.position, corner) < 0.01);
   near(there.altitude, 40 + (pr.toLocal(corner).x + 150) / 10, 0.01);
+});
+
+test("zonas excluidas: rodeando con poco margen, los trozos de en medio también dejan sitio", () => {
+  // Con 3 m en las esquinas, los trozos de en medio tampoco pasan a menos de 2.5 m: antes les bastaba 1.5.
+  const zone = (...points) => newZoneComponent("polygon", points.map(([x, y]) => at(x, y)));
+  const zones = [zone([-28, -26], [-8, -20], [-6, -2], [-26, -2]), zone([-12, 2], [0, -5], [4, 18], [-20, 16])];
+  const from = { x: -50, y: -10 };
+  const to = { x: 50, y: 9 };
+  const via = ZonePlanner.route(ZonePlanner.areas(zones, pr), from, to, 0, 0, 3, 2.5);
+  assert.deepEqual(via.map((p) => [Math.round(p.x * 100) / 100, Math.round(p.y * 100) / 100]), [[-23.24, 18.74], [6.74, 21.24]]);
+  assert.ok(closest([from, ...via, to].map(pr.toGeo), zones.map((z) => local(z.boundary))) >= 2.49);
 });
 
 test("zonas excluidas: las cuentas", () => {

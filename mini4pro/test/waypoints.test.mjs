@@ -97,6 +97,12 @@ test("curvas: los mismos números que en la app", () => {
   }
 });
 
+test("curvas: subiendo casi derecho, el tiempo es el de la subida", () => {
+  // 37 m más arriba y a 5 m de lado: a 2.5 m/s son 15 s. Contando como si frenara en los últimos 5 m salían 22.
+  const seconds = flownOf(route([point(0, 20, 20), point(5, 20, 57)], { speed: 8, smooth: true, curve: 5 })).durationSeconds;
+  assert.ok(Math.abs(seconds - 17.267) < 0.01, `${seconds}`);
+});
+
 test("curvas: en qué puntos pasa sin detenerse", () => {
   const square = [point(0, 0), point(0, 60), point(60, 60), point(60, 0), point(120, 0)];
   const passes = (c) => c.points.map((_, i) => (WaypointRuns.passes(c, i) ? 1 : 0)).join("");

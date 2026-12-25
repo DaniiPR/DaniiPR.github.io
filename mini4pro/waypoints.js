@@ -231,7 +231,11 @@ export function waypointTools({ Geo, projection, MotionTimes, angleDifference, t
       const length = d.x * ahead.x + d.y * ahead.y;
       if (length > 0.01) {
         // Cerca del punto al que mira, el rumbo cambia rápido: ahí van más seguidas.
-        const step = target ? clamp(distanceTo(target, from, to) / 4, CURVE_STEP, STRAIGHT_STEP) : STRAIGHT_STEP;
+        // Y subiendo muy empinado avanza tan despacio que frenar en los últimos 5 m contaría el doble de tiempo.
+        const leg = minus(local[j + 1], local[j]);
+        const steep = Math.abs(c.points[j + 1].altitude - c.points[j].altitude) > Math.hypot(leg.x, leg.y);
+        const near = target ? clamp(distanceTo(target, from, to) / 4, CURVE_STEP, STRAIGHT_STEP) : STRAIGHT_STEP;
+        const step = steep ? CURVE_STEP : near;
         const n = Math.max(1, Math.ceil(length / step - 1e-9));
         for (let k = 1; k <= n; k++) add(plus(from, d, k / n), course, j + 1, Infinity);
       }
