@@ -110,10 +110,17 @@ import {
   TerrainMissingError,
   FlightCompare,
   parseFlightLog,
-} from "./planner.js?v=20261225t";
-import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225t";
-import { createTimeline } from "./timeline.js?v=20261225t";
-import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225t";
+  HemisphereScan,
+  PlanTransform,
+  exportGpx,
+  exportGeoJson,
+  importGpx,
+  importLitchiCsv,
+  PhotoCoverage,
+} from "./planner.js?v=20261225u";
+import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225u";
+import { createTimeline } from "./timeline.js?v=20261225u";
+import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225u";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
@@ -681,6 +688,7 @@ function openPlan(id, plan = null, componentId = null) {
   if (!source) return;
   current = clone(source);
   if (comparison && comparison.planId !== current.id) clearComparison();
+  if (coverage && coverage.planId !== current.id) clearCoverage();
   undoStack = [];
   redoStack = [];
   $("list-view").hidden = true;
@@ -731,6 +739,7 @@ function closeEditor() {
   selectedPoint = null;
   planResult = null;
   clearComparison();
+  clearCoverage();
   shapeLayer.clearLayers();
   handleLayer.clearLayers();
   map.removeLayer(shapeLayer);
@@ -2109,6 +2118,13 @@ function buildPlanBody(body) {
     body.append(compare);
     helpUpdaters.push(() => scheduleComparison(compare));
   }
+  if (coverage?.planId === current.id) {
+    section(body, "FOTOS DEL VUELO");
+    const box = document.createElement("div");
+    box.className = "review compare";
+    body.append(box);
+    helpUpdaters.push(() => scheduleCoverage(box));
+  }
   section(body, "DRON");
   const droneBefore = current.drone;
   selectParam(body, current, {
@@ -2169,7 +2185,7 @@ function buildPlanBody(body) {
       ["inspection", "Inspección", "Alrededor de una torre, un tanque o un edificio", () => addComponent(newFacadeComponent("polygon"))],
       ["commands", "Comandos", "Esperar, fotos, video, gimbal, girar o cambiar de altura, en orden", () => addComponent(newCommandsComponent())],
       ["zone", "Zona restringida", "Por donde el dron no debe pasar: los caminos la rodean", () => addComponent(newZoneComponent())],
-      ["upload", "Desde un archivo", "KML o KMZ de Google Earth, Dronelink o DJI, o un plan .dronelink", () => importKml("component")],
+      ["upload", "Desde un archivo", "KML o KMZ de Google Earth, Dronelink o DJI, un plan .dronelink, un GPX o un CSV de Litchi", () => importKml("component")],
     ]);
   });
   body.append(add);
@@ -2602,6 +2618,178 @@ function compareButtons() {
   return row.firstChild;
 }
 
+
+// ---------- Fotos del vuelo: cobertura y huecos ----------
+
+/** Las fotos cargadas para el plan abierto: {planId, names, photos, result}; null si no hay. */
+let coverage = null;
+let coverageTimer = 0;
+const coverageLayer = L.layerGroup();
+const coverageRenderer = L.canvas({ padding: 0.3 });
+const GAP_COLOR = "#ff453a";
+/** Lo que se lee de cada JPEG: el XMP de DJI va al principio. */
+const XMP_BYTES = 256 * 1024;
+
+function pickPhotos() {
+  $("photo-file").click();
+}
+
+$("photo-file").addEventListener("change", async (event) => {
+  const files = [...event.target.files];
+  event.target.value = "";
+  if (!files.length || !current) return;
+  const photos = [];
+  let jpegs = 0;
+  let unread = 0;
+  for (const file of files) {
+    try {
+      if (/\.jpe?g$/i.test(file.name)) {
+        jpegs++;
+        const head = new TextDecoder("latin1").decode(await file.slice(0, XMP_BYTES).arrayBuffer());
+        const photo = PhotoCoverage.fromXmp(head);
+        if (photo) photos.push(photo);
+        else unread++;
+      } else {
+        const list = PhotoCoverage.parseLog(await file.text());
+        if (list) photos.push(...list);
+        else unread++;
+      }
+    } catch {
+      unread++;
+    }
+  }
+  if (!photos.some((p) => p.position)) {
+    toast(
+      jpegs
+        ? "Esas fotos no traen la posición del dron (hacen falta las fotos originales del dron DJI)"
+        : "Ese archivo no parece un registro de fotos de la app (en el teléfono: Vuelos > Compartir > Fotos para PPK)",
+      true,
+    );
+    return;
+  }
+  const result = PhotoCoverage.check(current, photos);
+  if (!result) {
+    toast("Esta misión no tiene mapas con fotos para revisar", true);
+    return;
+  }
+  coverage = { planId: current.id, names: files.map((f) => f.name), photos, result, unread };
+  drawCoverage();
+  buildPanel();
+  fitTo([...planPoints(current), ...photos.filter((p) => p.position).map((p) => p.position)]);
+});
+
+function clearCoverage() {
+  clearTimeout(coverageTimer);
+  coverage = null;
+  coverageLayer.clearLayers();
+  map.removeLayer(coverageLayer);
+}
+
+function computeCoverage() {
+  if (!coverage || !current) return;
+  coverage.result = planResult?.flown ? PhotoCoverage.check(current, coverage.photos) : null;
+  drawCoverage();
+}
+
+/** Las celdas con pocas fotos en rojo y, alrededor de cada hueco, el área de la misión para repetirlo. */
+function drawCoverage() {
+  coverageLayer.clearLayers();
+  const result = coverage?.result;
+  if (!result) {
+    map.removeLayer(coverageLayer);
+    return;
+  }
+  for (const m of result.maps) {
+    const half = m.cell / 2;
+    for (const [lat, lon] of m.gapCells) {
+      const dLat = half / 111320;
+      const dLon = half / (111320 * Math.cos((lat * Math.PI) / 180));
+      L.rectangle(
+        [
+          [lat - dLat, lon - dLon],
+          [lat + dLat, lon + dLon],
+        ],
+        { renderer: coverageRenderer, stroke: false, fillColor: GAP_COLOR, fillOpacity: 0.45, interactive: false },
+      ).addTo(coverageLayer);
+    }
+    for (const region of m.regions) {
+      L.polygon(region.corners, { color: GAP_COLOR, weight: 2, dashArray: "6 6", fill: false, interactive: false }).addTo(coverageLayer);
+    }
+  }
+  coverageLayer.addTo(map);
+}
+
+function scheduleCoverage(el) {
+  clearTimeout(coverageTimer);
+  coverageTimer = setTimeout(() => {
+    computeCoverage();
+    renderCoverage(el);
+  }, 250);
+}
+
+function renderCoverage(el) {
+  if (!el.isConnected || !coverage) return;
+  const { result, names, unread } = coverage;
+  const rows = document.createElement("div");
+  rows.className = "checks";
+  rows.append(checkLine("info", names.length === 1 ? names[0] : `${num(names.length)} archivos`));
+  if (unread) rows.append(checkLine("warn", `${num(unread)} ${unread === 1 ? "archivo no se pudo leer" : "archivos no se pudieron leer"}`));
+  if (!result) {
+    rows.append(checkLine("warn", "Marca la misión en el mapa para revisar las fotos."));
+    el.replaceChildren(rows, coverageButtons(false));
+    return;
+  }
+  PhotoCoverage.lines(result).forEach((line) => {
+    // Tocar un hueco lo muestra en el mapa (el más grande del mapa).
+    const map = result.maps.find((m) => line.text.startsWith(`«${m.name}»`));
+    const region = line.level === "warn" ? map?.regions[0] : null;
+    const position = region ? [(region.corners[0][0] + region.corners[2][0]) / 2, (region.corners[0][1] + region.corners[2][1]) / 2] : null;
+    rows.append(checkLine(line.level, line.text, position));
+  });
+  const legend = document.createElement("div");
+  legend.className = "compare-legend";
+  for (const [text, dashed] of [
+    [`menos de ${PhotoCoverage.MIN_PHOTOS} fotos`, false],
+    ["misión para repetirlo", true],
+  ]) {
+    const item = document.createElement("span");
+    item.innerHTML = `<i class="${dashed ? "dashed" : ""}" style="--c: ${GAP_COLOR}"></i>`;
+    item.append(text);
+    legend.append(item);
+  }
+  el.replaceChildren(rows, legend, coverageButtons(result.maps.some((m) => m.regions.length)));
+}
+
+function coverageButtons(gaps) {
+  const holder = document.createElement("div");
+  if (gaps) {
+    const make = buttonParam(holder, "Crear misión para los huecos", () => reflyGaps());
+    make.className = "button primary small wide";
+  }
+  buttonRow(holder, [
+    ["Otras fotos", () => pickPhotos()],
+    [
+      "Quitar",
+      () => {
+        clearCoverage();
+        buildPanel();
+      },
+    ],
+  ]);
+  return holder;
+}
+
+/** Una misión nueva con un mapa por hueco y los ajustes de los mapas originales. */
+function reflyGaps() {
+  const result = coverage?.result;
+  if (!current || !result) return;
+  const refly = PhotoCoverage.reflyPlan(current, result);
+  if (!refly) return;
+  saveNewPlans([refly]);
+  clearCoverage();
+  openPlan(refly.id);
+  toast(`Lista «${refly.name}»: ${refly.components.length === 1 ? "un mapa" : `${refly.components.length} mapas`} con los ajustes del original`);
+}
 
 /** Menú de opciones debajo de `after` (o de `anchor`); se cierra al tocar fuera. */
 function toggleAddMenu(anchor, items, after = anchor) {
@@ -3596,6 +3784,10 @@ function buildOrbitParams(params, c) {
     });
   }
   if (c.captureMode !== "none") cameraSettingsParams(params, c, { photo: c.captureMode === "photo" });
+
+  section(params, "ESCANEO 3D");
+  note(params, "Cambia esta órbita por anillos a varias alturas que miran al centro, más una foto desde arriba: para un modelo 3D o Gaussian Splatting.");
+  buttonParam(params, "Hacer escaneo 3D", () => (c.center ? scanDialog(c) : toast("Primero marca el centro en el mapa", true)));
 }
 
 function buildWaypointsParams(params, c) {
@@ -4187,8 +4379,8 @@ $("kml-file").addEventListener("change", async (event) => {
   if (!file) return;
   try {
     const text = await readKml(file);
-    // Un .dronelink trae el plan entero de Dronelink; si no, es un KML.
-    const result = text ? importDronelink(text) ?? readKmlText(text) : null;
+    // Un .dronelink trae el plan entero de Dronelink; un GPX o un CSV de Litchi, waypoints; si no, es un KML.
+    const result = text ? importDronelink(text) ?? importGpx(text) ?? importLitchiCsv(text) ?? readKmlText(text) : null;
     const imported = result?.plan?.components ?? result?.components ?? [];
     if (!imported.length) {
       toast("Ese archivo no tiene áreas, líneas ni puntos que se puedan usar", true);
@@ -4200,7 +4392,7 @@ $("kml-file").addEventListener("change", async (event) => {
       const added = imported.map((c) => (ids.has(c.id) ? { ...c, id: newMapComponent().id } : c));
       changePlan(() => current.components.push(...added), added.length === 1 ? added[0].id : null);
     } else {
-      const plan = result.plan ? { ...result.plan, id: newPlan().id, updatedAt: Date.now() } : newPlan(result.name || file.name.replace(/\.(km[lz]|dronelink)$/i, ""), imported, lastDrone());
+      const plan = result.plan ? { ...result.plan, id: newPlan().id, updatedAt: Date.now() } : newPlan(result.name || file.name.replace(/\.(km[lz]|dronelink|gpx|csv)$/i, ""), imported, lastDrone());
       state.missions[plan.id] = plan;
       state.dirty[plan.id] = true;
       persist();
@@ -4294,6 +4486,20 @@ async function exportPlan(kmz) {
   toast(ground ? `Exportado ${link.download}` : `Exportado ${link.download} (sin datos del terreno: alturas sobre el suelo)`);
 }
 
+/** La ruta en GPX o la misión en GeoJSON. */
+function exportText(format) {
+  const plan = current;
+  if (!plan || !planResult?.flown) return toast("La misión todavía no tiene nada que exportar", true);
+  const text = format === "gpx" ? exportGpx(plan) : exportGeoJson(plan);
+  const name = plan.name.replace(/[\\/:*?"<>|]+/g, " ").trim() || "Misión";
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([text], { type: format === "gpx" ? "application/gpx+xml" : "application/geo+json" }));
+  link.download = `${name}.${format}`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+  toast(`Exportado ${link.download}`);
+}
+
 /** Guarda la misión como archivo .dronelink, para importarla en Dronelink. Avisa lo que no pasa igual. */
 function exportDronelinkFile() {
   const plan = current;
@@ -4339,9 +4545,9 @@ async function readKml(file) {
  * Un diálogo con `title`, lo que arme `build(body, ready)` y Cancelar / `confirm`. `ready(true)`
  * habilita el botón; al tocarlo se cierra y corre `onConfirm`.
  */
-function toolDialog({ title, confirm, build, onConfirm }) {
+function toolDialog({ title, confirm, build, onConfirm, onCancel = null, modal = true }) {
   const dialog = document.createElement("dialog");
-  dialog.className = "dialog tool-dialog";
+  dialog.className = `dialog tool-dialog${modal ? "" : " floating"}`;
   dialog.innerHTML = `
     <form method="dialog">
       <header><h2></h2></header>
@@ -4356,16 +4562,96 @@ function toolDialog({ title, confirm, build, onConfirm }) {
   const button = dialog.querySelector(".confirm");
   button.textContent = confirm;
   build(dialog.querySelector(".tool-body"), (on) => (button.disabled = !on));
+  let confirmed = false;
   button.addEventListener("click", () => {
     if (button.disabled) return;
+    confirmed = true;
     dialog.close();
     onConfirm();
   });
-  dialog.addEventListener("close", () => dialog.remove());
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+    if (!confirmed) onCancel?.();
+  });
   document.body.append(dialog);
-  dialog.showModal();
+  // Sin modal se puede mover el mapa con la ventana abierta.
+  if (modal) dialog.showModal();
+  else dialog.show();
   dialog.querySelector(".tool-body input")?.select();
   return dialog;
+}
+
+/** Mover, girar o escalar la misión entera; se ve en el mapa mientras escribes y se puede deshacer. */
+function transformDialog() {
+  if (!current || !PlanTransform.pivot(current)) return toast("Primero marca la misión en el mapa", true);
+  const original = { components: clone(current.components), takeoff: clone(current.takeoff ?? null) };
+  const base = { ...current, ...clone(original) };
+  const pivot = PlanTransform.pivot(base);
+  let change = { east: 0, north: 0, rotate: 0, scale: 1 };
+  const show = (plan) => {
+    current.components = plan.components;
+    current.takeoff = plan.takeoff;
+    refresh();
+  };
+  toolDialog({
+    title: "Mover, girar o escalar la misión",
+    confirm: "Aplicar",
+    modal: false,
+    build(body, ready) {
+      body.innerHTML = `
+        <div class="tool-grid">
+          <label class="field"><span>Al este (m)</span><input data-key="east" inputmode="decimal" autocomplete="off" value="0" /></label>
+          <label class="field"><span>Al norte (m)</span><input data-key="north" inputmode="decimal" autocomplete="off" value="0" /></label>
+          <label class="field"><span>Girar a la derecha (°)</span><input data-key="rotate" inputmode="decimal" autocomplete="off" value="0" /></label>
+          <label class="field"><span>Tamaño (%)</span><input data-key="scale" inputmode="decimal" autocomplete="off" value="100" /></label>
+        </div>
+        <button class="button outline small wide" type="button" data-center>Llevar al centro del mapa</button>
+        <p class="fine">Negativo es al oeste o al sur. Gira y escala alrededor del centro, con el despegue; las alturas quedan igual. El mapa se puede mover con esto abierto.</p>
+        <p class="tool-result"></p>`;
+      const out = body.querySelector(".tool-result");
+      const inputs = [...body.querySelectorAll("input[data-key]")];
+      const update = () => {
+        const v = Object.fromEntries(inputs.map((input) => [input.dataset.key, Number(input.value.replace(",", ".") || 0)]));
+        if (!Object.values(v).every(Number.isFinite) || !(v.scale >= PlanTransform.MIN_SCALE * 100 && v.scale <= PlanTransform.MAX_SCALE * 100) || Math.hypot(v.east, v.north) > 50000) {
+          out.textContent = "Escribe números: el tamaño va de 10 a 1000 % y se mueve hasta 50 km";
+          return ready(false);
+        }
+        change = { east: v.east, north: v.north, rotate: v.rotate, scale: v.scale / 100 };
+        show(PlanTransform.apply(base, change, pivot));
+        const moved = Math.hypot(change.east, change.north);
+        out.textContent = keepTogether(
+          [moved >= 0.5 ? `Se mueve ${distanceText(moved)} hacia el ${compass(Geo.normalize((Math.atan2(change.east, change.north) * 180) / Math.PI))}` : null,
+            change.rotate % 360 ? `gira ${num(change.rotate, 0)}°` : null,
+            change.scale !== 1 ? `queda al ${num(change.scale * 100, 0)} %` : null]
+            .filter(Boolean)
+            .join(", ") || "Sin cambios",
+        );
+        ready(moved >= 0.01 || change.rotate % 360 !== 0 || change.scale !== 1);
+      };
+      body.addEventListener("input", debounced(update, 120));
+      body.querySelector("[data-center]").addEventListener("click", () => {
+        const c = map.getCenter();
+        const offset = PlanTransform.offsetTo(base, [c.lat, c.lng]);
+        inputs[0].value = String(Math.round(offset.east * 10) / 10);
+        inputs[1].value = String(Math.round(offset.north * 10) / 10);
+        update();
+      });
+      update();
+    },
+    onCancel() {
+      show({ components: clone(original.components), takeoff: clone(original.takeoff) });
+    },
+    onConfirm() {
+      const result = PlanTransform.apply(base, change, pivot);
+      current.components = clone(original.components);
+      current.takeoff = clone(original.takeoff);
+      changePlan(() => {
+        current.components = result.components;
+        current.takeoff = result.takeoff;
+      });
+      toast("Misión movida: puedes deshacerlo (Ctrl+Z)");
+    },
+  });
 }
 
 /** Corre `work` un momento después del último cambio (para no recalcular con cada tecla). */
@@ -4435,6 +4721,76 @@ function splitPlanDialog() {
       if (!split || split.plans.length < 2) return;
       saveNewPlans(split.plans);
       toast(`Quedaron ${split.plans.length} misiones nuevas en la lista («${split.plans[0].name}»…); esta quedó igual`, false, 5000);
+    },
+  });
+}
+
+/** Escaneo 3D: la órbita se cambia por anillos a varias alturas mirando al centro (se puede deshacer). */
+function scanDialog(orbit) {
+  const options = HemisphereScan.defaults(orbit, current.drone);
+  const drone = droneOf(current.drone);
+  const sizeText = (size) => `${photoSizeLabel(drone, size)}: una foto cada ${num(minPhotoInterval(size, drone), minPhotoInterval(size, drone) % 1 ? 1 : 0)} s`;
+  let components = null;
+  toolDialog({
+    title: "Escaneo 3D en hemisferio",
+    confirm: "Crear anillos",
+    build(body, ready) {
+      body.innerHTML = `
+        <label class="field"><span>Distancia al centro del objeto (m)</span><input data-key="distance" inputmode="decimal" autocomplete="off" /></label>
+        <label class="field"><span>Altura del centro del objeto sobre el despegue (m)</span><input data-key="height" inputmode="decimal" autocomplete="off" /></label>
+        <label class="field"><span>Anillos (1 a ${HemisphereScan.MAX_RINGS})</span><input data-key="rings" inputmode="numeric" autocomplete="off" /></label>
+        <label class="field"><span>Fotos por anillo</span><input data-key="photos" inputmode="numeric" autocomplete="off" /></label>
+        <div class="tool-choices">
+          <label${drone.large ? "" : " hidden"}><input type="radio" name="scan-size" value="12mp" /> ${sizeText("12mp")}, más fotos por vuelta</label>
+          <label${drone.large ? "" : " hidden"}><input type="radio" name="scan-size" value="48mp" /> ${sizeText("48mp")}, más detalle</label>
+          <label><input type="checkbox" name="scan-top" /> Una foto desde arriba, mirando hacia abajo</label>
+        </div>
+        <p class="fine">Los anillos van de ${HemisphereScan.MIN_ELEVATION}° a ${HemisphereScan.MAX_ELEVATION}° sobre el horizonte del objeto, todos a la misma distancia, y el gimbal apunta solo al centro. Revisa que no haya árboles ni cables en el camino.</p>
+        <p class="tool-result"></p>`;
+      const out = body.querySelector(".tool-result");
+      const inputs = [...body.querySelectorAll("input[data-key]")];
+      inputs.forEach((input) => (input.value = String(options[input.dataset.key])));
+      body.querySelector(`input[name="scan-size"][value="${options.photoSize}"]`).checked = true;
+      body.querySelector('input[name="scan-top"]').checked = options.top;
+      const update = () => {
+        for (const input of inputs) options[input.dataset.key] = Number(input.value.replace(",", "."));
+        options.photoSize = body.querySelector('input[name="scan-size"]:checked').value;
+        options.top = body.querySelector('input[name="scan-top"]').checked;
+        const problem =
+          !(options.distance >= 5 && options.distance <= 300) ? "La distancia va de 5 a 300 m" :
+          !(options.height >= -50 && options.height <= 115) ? "La altura del centro va de −50 a 115 m" :
+          !(Number.isInteger(options.rings) && options.rings >= 1 && options.rings <= HemisphereScan.MAX_RINGS) ? `Escribe de 1 a ${HemisphereScan.MAX_RINGS} anillos` :
+          !(Number.isInteger(options.photos) && options.photos >= 4 && options.photos <= 120) ? "Escribe de 4 a 120 fotos por anillo" : null;
+        if (problem) {
+          components = null;
+          out.textContent = problem;
+          return ready(false);
+        }
+        components = HemisphereScan.components(options);
+        const result = PlanPlanner.plan({ ...current, components: current.components.flatMap((c) => (c.id === orbit.id ? components : [c])) });
+        ready(true);
+        const rings = components.filter((c) => c.type === "orbit");
+        const line = (text, className = "") => {
+          const el = document.createElement("span");
+          el.className = className;
+          el.textContent = keepTogether(text);
+          return el;
+        };
+        out.replaceChildren(
+          ...rings.map((c) => line(`${c.name}: radio ${num(c.radius, 1)} m a ${num(c.altitude, 1)} m de altura · ${num(c.speed * KMH, 1)} km/h · foto cada ${num(c.photoInterval, 1)} s`, "tool-row")),
+          line(`La misión queda en ${formatDuration(result.durationSeconds)} con unas ${num(result.photoCount)} fotos.`),
+          line("Puedes deshacerlo (Ctrl+Z).", "tool-note"),
+        );
+      };
+      body.addEventListener("input", debounced(update));
+      update();
+    },
+    onConfirm() {
+      if (!components) return;
+      changePlan(() => {
+        current.components = current.components.flatMap((c) => (c.id === orbit.id ? components : [c]));
+      }, null);
+      toast(`Escaneo 3D: ${components.filter((c) => c.type === "orbit").length} anillos${components.some((c) => c.type === "photo") ? " y la foto de arriba" : ""}`);
     },
   });
 }
@@ -4585,10 +4941,14 @@ function planMenuItems() {
     ["split", "Dividir por tiempo de vuelo", "Varias misiones que caben cada una en una batería, con este despegue", () => (planResult?.flown ? splitPlanDialog() : toast("Primero marca la misión en el mapa", true))],
     ["join", "Unir con otras misiones", "Una sola con los componentes de varias, por cercanía", () => joinDialog()],
     ["copy", "Duplicar misión", "Una copia aparte para probar otros parámetros; esta queda igual", () => duplicateCurrent()],
+    ["fit", "Mover, girar o escalar", "Toda la misión y el despegue juntos, por ejemplo a otro lugar del mapa", needsShape(() => transformDialog())],
     ["upload", "Comparar con un vuelo", "El registro de la app, AirData, Litchi, FlightReader o un GPX: dónde se desvió y qué faltó", needsShape(() => pickFlightLog())],
+    ["camera", "Revisar fotos tomadas", "Las fotos del dron (JPEG) o su registro de la app (Fotos para PPK): dónde quedaron pocas y una misión para repetirlas", needsShape(() => pickPhotos())],
     ["download", "Exportar KMZ", "Para verla en 3D en Google Earth; trae la misión entera", needsShape(() => exportPlan(true))],
     ["download", "Exportar KML", "Lo mismo sin comprimir: al importarlo aquí o en el teléfono queda igual", needsShape(() => exportPlan(false))],
     ["download", "Exportar a Dronelink", "Un archivo .dronelink: en la web de Dronelink usa Importar", needsShape(() => exportDronelinkFile())],
+    ["download", "Exportar GPX", "La ruta con la altura sobre el despegue, para otras apps de mapas", needsShape(() => exportText("gpx"))],
+    ["download", "Exportar GeoJSON", "Las áreas, la ruta en 3D y las fotos, para QGIS o geojson.io", needsShape(() => exportText("geojson"))],
     ["delete", "Borrar misión", "También se borra del teléfono", () => deleteCurrent(), { danger: true }],
   ];
 }
@@ -4845,7 +5205,7 @@ async function setPreviewView(view) {
   }
   if (preview.view3d) return preview.view3d.setMode(view);
   try {
-    const { createView3d } = await import("./view3d.js?v=20261225t");
+    const { createView3d } = await import("./view3d.js?v=20261225u");
     // Mientras cargaba se pudo cerrar la vista previa o volver al mapa.
     if (!preview.timeline || preview.view === "map" || preview.view3d) return;
     const layer = map.hasLayer(baseLayers.esri) ? baseLayers.esri : baseLayers.bing;
@@ -5122,6 +5482,8 @@ function searchActions() {
     add("redo", "Rehacer", "ctrl y", () => redo());
     const component = selected();
     if (component?.type === "map") add("split", "Dividir el mapa en partes", "partes baterias cortar", () => splitMapDialog(component));
+    if (current && hasGeometry(current)) add("fit", "Mover, girar o escalar la misión", "trasladar rotar escalar mover todo otro lugar", () => transformDialog());
+    if (component?.type === "orbit" && component.center) add("orbit", "Escaneo 3D de la órbita", "hemisferio anillos modelo 3d gaussian splatting fotogrametria", () => scanDialog(component));
     add("back", "Volver a la lista de misiones", "cerrar salir listo", () => closeEditor());
     const kinds = [
       ["grid", "Mapa", newMapComponent],
@@ -5145,7 +5507,7 @@ function searchActions() {
   add("pano", "Nueva panorámica", "mision crear", fresh(newPanoComponent));
   add("facade", "Nueva fachada", "mision edificio crear", fresh(newFacadeComponent));
   add("inspection", "Nueva inspección", "mision torre tanque crear", fresh(() => newFacadeComponent("polygon")));
-  add("upload", "Importar KML, KMZ o Dronelink", "archivo abrir google earth", () => {
+  add("upload", "Importar KML, KMZ, Dronelink, GPX o Litchi", "archivo abrir google earth csv ymapper", () => {
     if (current) closeEditor();
     importKml("plan");
   });
