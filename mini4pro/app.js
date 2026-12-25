@@ -97,7 +97,7 @@ import {
   TerrainFollow,
   MotionTimes,
 } from "./planner.js?v=20261225f";
-import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225f";
+import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225g";
 import { createTimeline } from "./timeline.js?v=20261225f";
 import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225f";
 
@@ -4744,6 +4744,7 @@ function searchActions() {
     importKml("plan");
   });
   add("cloud", "Sincronización con el teléfono", "github token qr conectar", () => $("sync-chip").click());
+  add("ai", "Asistentes de IA (Claude)", "mcp claude chatgpt inteligencia artificial conector extension", () => openAiDialog());
   add("fit", current ? "Ver toda la misión" : "Ver todas las misiones", "encuadrar zoom", () => $("tool-fit").click());
   add("gps", "Ir a mi ubicación", "gps donde estoy", () => $("tool-locate").click());
   add("camera", photoMarkers ? "Esconder los puntos de las fotos" : "Ver los puntos de las fotos", "fotos marcas", () => setPhotoMarkers(!photoMarkers));
@@ -4946,6 +4947,8 @@ let syncing = false;
 let syncAgain = false;
 let lastSync = 0;
 let lastError = "";
+/** { id, componentId } de un enlace #m/… a una misión que llega con la próxima sincronización. */
+let pendingLink = null;
 
 function setChip(kind, label) {
   const chip = $("sync-chip");
@@ -4974,6 +4977,17 @@ async function runSync() {
     lastSync = Date.now();
     lastError = "";
     setChip("ok", "Sincronizado");
+    if (pendingLink) {
+      // La misión de un enlace (del asistente de IA o del teléfono) que todavía no estaba aquí.
+      const { id, componentId } = pendingLink;
+      pendingLink = null;
+      if (state.missions[id]) {
+        if (current) closeEditor();
+        openPlan(id, null, componentId);
+      } else {
+        toast("No se encontró la misión del enlace", true);
+      }
+    }
     if (!current) {
       renderList();
     } else {
@@ -5116,12 +5130,73 @@ setInterval(() => {
   if (document.visibilityState === "visible") scheduleSync(0);
 }, 60000);
 
+// ---------- Asistentes de IA (el conector MCP de mcp/) ----------
+
+const aiDialog = $("ai-dialog");
+
+function openAiDialog() {
+  for (const open of document.querySelectorAll("dialog[open]")) open.close();
+  $("layer-menu").hidden = true;
+  $("ai-copy-token").hidden = !token;
+  $("ai-no-token").hidden = Boolean(token);
+  aiDialog.showModal();
+  fetch("mcp/version.json", { cache: "no-store" })
+    .then((response) => (response.ok ? response.json() : null))
+    .then((info) => ($("ai-version").textContent = info?.version ? `versión ${info.version}` : ""))
+    .catch(() => {});
+}
+
+$("layer-ai").addEventListener("click", () => openAiDialog());
+$("ai-copy-token").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(token);
+    toast("Token copiado: pégalo en Claude cuando lo pida");
+  } catch {
+    toast("No se pudo copiar el token", true);
+  }
+});
+$("ai-connect").addEventListener("click", (event) => {
+  event.preventDefault();
+  aiDialog.close();
+  $("sync-chip").click();
+});
+
+/**
+ * Lo que pide la dirección: #m/<misión>[/<componente>] (los enlaces que da el asistente de IA) o
+ * #asistentes. Una misión que todavía no está aquí se abre al terminar de sincronizar.
+ */
+function openFromHash() {
+  if (location.hash === "#asistentes") {
+    history.replaceState(null, "", current ? `#m/${current.id}` : location.pathname);
+    openAiDialog();
+    return true;
+  }
+  const [, id, componentId] = location.hash.match(/^#m\/([^/]+)(?:\/(.+))?$/) ?? [];
+  if (!id) return false;
+  if (state.missions[id]) {
+    if (current?.id === id) showView(componentId ?? null);
+    else {
+      if (current) closeEditor();
+      openPlan(id, null, componentId);
+    }
+    return true;
+  }
+  if (!token) {
+    toast("Esa misión no está en este navegador: conecta el teléfono para traerla de GitHub", true);
+    return false;
+  }
+  pendingLink = { id, componentId };
+  return false;
+}
+
+window.addEventListener("hashchange", () => {
+  if (!openFromHash() && pendingLink) scheduleSync(0);
+});
+
 // ---------- Inicio ----------
 
 renderList();
-const [, fromHash, componentFromHash] = location.hash.match(/^#m\/([^/]+)(?:\/(.+))?$/) ?? [];
 map.setView(DEFAULT_VIEW.center, DEFAULT_VIEW.zoom);
-if (fromHash && state.missions[fromHash]) openPlan(fromHash, null, componentFromHash);
-else if (Object.keys(state.missions).length) fitAll();
+if (!openFromHash() && Object.keys(state.missions).length) fitAll();
 if (token) runSync();
 else setChip("off", "Conectar teléfono");
