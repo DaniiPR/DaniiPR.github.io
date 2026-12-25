@@ -2653,6 +2653,15 @@ async function loadForecast(position, key) {
   helpUpdaters.forEach((update) => update());
 }
 
+/** Las horas del pronóstico en el despegue, para el informe: las que ya están o, si no, las baja. */
+async function loadHours(takeoff) {
+  const key = takeoff.map((v) => v.toFixed(2)).join(",");
+  if (forecast?.key !== key || forecast.error || Date.now() - forecast.at > FORECAST_FRESH_MS) await loadForecast(takeoff, key);
+  // Si la revisión ya las estaba bajando, se espera por esas.
+  while (forecastLoading === key) await new Promise((resolve) => setTimeout(resolve, 200));
+  return forecast?.key === key ? forecast.hours : [];
+}
+
 // ---------- Plan contra vuelo real ----------
 
 /** El vuelo cargado para comparar con el plan abierto: {planId, name, log, result}; null si no hay. */
@@ -5318,6 +5327,7 @@ function planMenuItems() {
     ["fit", "Mover, girar o escalar", "Toda la misión y el despegue juntos, por ejemplo a otro lugar del mapa", needsShape(() => transformDialog())],
     ["upload", "Comparar con un vuelo", "El registro de la app, AirData, Litchi, FlightReader o un GPX: dónde se desvió y qué faltó", needsShape(() => pickFlightLog())],
     ["camera", "Revisar fotos tomadas", "Las fotos del dron (JPEG) o su registro de la app (Fotos para PPK): dónde quedaron pocas y una misión para repetirlas", needsShape(() => pickPhotos())],
+    ["plan", "Informe en PDF", "Para imprimir o mandar al cliente: el mapa, el resumen, los ajustes y la revisión", () => openReport()],
     ["download", "Exportar KMZ", "Para verla en 3D en Google Earth; trae la misión entera", needsShape(() => exportPlan(true))],
     ["download", "Exportar KML", "Lo mismo sin comprimir: al importarlo aquí o en el teléfono queda igual", needsShape(() => exportPlan(false))],
     ["download", "Exportar a Dronelink", "Un archivo .dronelink: en la web de Dronelink usa Importar", needsShape(() => exportDronelinkFile())],
@@ -5325,6 +5335,32 @@ function planMenuItems() {
     ["download", "Exportar GeoJSON", "Las áreas, la ruta en 3D y las fotos, para QGIS o geojson.io", needsShape(() => exportText("geojson"))],
     ["delete", "Borrar misión", "También se borra del teléfono", () => deleteCurrent(), { danger: true }],
   ];
+}
+
+/** El informe para imprimir (report-app.js, que se carga la primera vez que se usa), con lo que ya se sabe de la misión. */
+async function openReport() {
+  const plan = current;
+  const layer = map.hasLayer(baseLayers.esri) ? baseLayers.esri : baseLayers.bing;
+  const flight = comparison?.planId === plan.id && comparison.result ? comparison.log : null;
+  try {
+    const { openReportView } = await import("./report-app.js?v=20261225u");
+    if (current !== plan) return;
+    await openReportView(plan, {
+      terrain,
+      ensureTerrain,
+      faaSource,
+      loadHours,
+      when: forecastHour,
+      flown: flight && { at: flight.start, photos: flight.photos, samples: flight.samples },
+      storage,
+      imagery: (z, x, y) => (layer === baseLayers.bing ? bingUrl(z, x, y) : L.Util.template(layer._url, { z, x, y })),
+      maxImageryZoom: layer === baseLayers.bing ? 20 : 19,
+      credit: layer.getAttribution(),
+    });
+  } catch (error) {
+    console.warn("Informe:", error);
+    toast("No se pudo abrir el informe: revisa la conexión a internet", true);
+  }
 }
 
 $("plan-more").addEventListener("click", (event) => {
