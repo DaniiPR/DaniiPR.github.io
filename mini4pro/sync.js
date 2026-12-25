@@ -13,6 +13,10 @@ export const FOLDER = "missions";
 export const LIBRARY_FOLDER = "library";
 export const TEMPLATES_FILE = "plantillas.json";
 const API = "https://api.github.com";
+/** Los archivos de una carpeta que da GitHub como mucho. */
+const MAX_LISTED = 1000;
+/** Dónde va una misión. El nombre va escapado: un archivo puesto a mano puede tener espacios o un #. */
+const missionPath = (id) => `${FOLDER}/${encodeURIComponent(id)}.json`;
 
 export const TOKEN_HELP_URL = "https://github.com/settings/personal-access-tokens/new";
 
@@ -84,9 +88,14 @@ export class GitHubSync {
     try {
       entries = await this.request(`/repos/${this.repo}/contents/${FOLDER}?ref=${BRANCH}`);
     } catch (error) {
-      if (error.status === 404) return [];
-      throw error;
+      if (error.status !== 404) throw error;
+      // Sin la carpeta no hay misiones, pero lo mismo contesta si el token ya no ve el repositorio o la
+      // rama no está: eso es un error, no que se borraron todas.
+      await this.check();
+      return [];
     }
+    // Con mil archivos GitHub corta la lista, y las que faltan parecerían borradas.
+    if (entries.length >= MAX_LISTED) throw new Error(`Hay ${MAX_LISTED} misiones o más en GitHub y no da la lista completa: borra las que ya no uses.`);
     const files = entries.filter((entry) => entry.type === "file" && entry.name.endsWith(".json"));
     return Promise.all(
       files.map(async (file) => {
@@ -110,7 +119,7 @@ export class GitHubSync {
       branch: BRANCH,
       ...(sha ? { sha } : {}),
     };
-    const result = await this.request(`/repos/${this.repo}/contents/${FOLDER}/${mission.id}.json`, {
+    const result = await this.request(`/repos/${this.repo}/contents/${missionPath(mission.id)}`, {
       method: "PUT",
       body: JSON.stringify(body),
     });
@@ -118,7 +127,7 @@ export class GitHubSync {
   }
 
   async remove(id, sha, name) {
-    await this.request(`/repos/${this.repo}/contents/${FOLDER}/${id}.json`, {
+    await this.request(`/repos/${this.repo}/contents/${missionPath(id)}`, {
       method: "DELETE",
       body: JSON.stringify({ message: `Borra misión: ${name}`, sha, branch: BRANCH }),
     });
@@ -158,24 +167,83 @@ export class GitHubSync {
 }
 
 /**
+ * Lee lo que este navegador tiene guardado: { state, damaged }. Una misión que no se puede leer no se
+ * lleva a las demás: se olvida su sha para que baje otra vez de GitHub, y `damaged` trae el texto entero
+ * como estaba, para apartarlo antes de guardar encima. Es null si todo se leyó.
+ */
+export function readState(text) {
+  const state = { missions: {}, shas: {}, dirty: {}, deleted: {} };
+  if (!text) return { state, damaged: null };
+  let saved = null;
+  try {
+    saved = JSON.parse(text);
+  } catch {
+    // Cortado o dañado: se empieza de cero.
+  }
+  if (!saved?.missions) return { state, damaged: text };
+  Object.assign(state, { ...saved, missions: {} });
+  let damaged = null;
+  for (const [id, mission] of Object.entries(saved.missions)) {
+    try {
+      // Las misiones de antes (un solo mapa u órbita, o sin algún parámetro nuevo) se vuelven planes completos.
+      state.missions[id] = normalizePlan(mission);
+    } catch {
+      damaged = text;
+      delete state.shas[id];
+      delete state.dirty[id];
+    }
+  }
+  return { state, damaged };
+}
+
+/**
+ * Trae a `state` lo que guardó otra pestaña (`other`): cada una guarda la lista entera, y sin esto la
+ * última en guardar borraría las misiones nuevas de la otra. De cada misión queda la más nueva.
+ */
+export function adoptState(state, other) {
+  for (const [id, name] of Object.entries(other.deleted)) {
+    if (!state.missions[id] || state.dirty[id]) continue;
+    state.deleted[id] = name;
+    delete state.missions[id];
+  }
+  for (const [id, mission] of Object.entries(other.missions)) {
+    const mine = state.missions[id];
+    if (mine ? mission.updatedAt <= mine.updatedAt : id in state.deleted) continue;
+    state.missions[id] = mission;
+    for (const key of ["shas", "dirty"]) {
+      if (other[key][id]) state[key][id] = other[key][id];
+      else delete state[key][id];
+    }
+  }
+}
+
+/**
  * Junta las misiones de este navegador con las de GitHub.
  * - state.missions: { id: misión } en este navegador
  * - state.shas: { id: sha } de la última versión sincronizada de cada misión
  * - state.dirty: { id: true } misiones cambiadas aquí que faltan por subir
  * - state.deleted: { id: nombre } misiones borradas aquí que faltan por borrar en GitHub
  * Si la misma misión cambió en los dos lados, gana la que se editó más recientemente; moverla de
- * carpeta no cuenta como edición (ver reconcile).
+ * carpeta no cuenta como edición (ver reconcile). Si aquí se borró y en otro aparato se editó, vuelve.
+ * Devuelve { blocked }: los nombres de las que cambiaron aquí y no se subieron, porque su archivo en
+ * GitHub no se entiende (está dañado o es de una versión más nueva) y no se pisa.
  */
 export async function syncAll(sync, state) {
   // Las que ya están aquí con el mismo sha no se vuelven a descargar.
   const known = Object.fromEntries(Object.entries(state.shas).filter(([id]) => state.missions[id]));
   const remote = await sync.list(known);
   const remoteIds = new Set();
+  const blocked = [];
 
   for (const { id, sha, mission } of remote) {
     // Un archivo dañado cuenta como que existe (así no se borra la copia de aquí), pero no se usa.
     remoteIds.add(id);
     const local = state.missions[id];
+    // Cambió después de lo último que se vio aquí: se borró una versión vieja y no se pierde la nueva.
+    if (id in state.deleted && state.shas[id] && state.shas[id] !== sha) {
+      delete state.deleted[id];
+      delete state.shas[id];
+    }
     if (id in state.deleted) {
       await sync.remove(id, sha, state.deleted[id]);
       delete state.deleted[id];
@@ -183,12 +251,13 @@ export async function syncAll(sync, state) {
     } else if (local && state.shas[id] === sha) {
       if (state.dirty[id]) await upload(sync, state, local, sha);
     } else if (!mission) {
-      continue;
+      if (local && state.dirty[id]) blocked.push(local.name);
     } else if (!local) {
       state.missions[id] = mission;
       state.shas[id] = sha;
     } else {
-      const winner = state.dirty[id] ? reconcile(local, mission) : mission;
+      // Sin saber qué versión se bajó, lo de aquí puede ser un cambio sin subir.
+      const winner = state.dirty[id] || !state.shas[id] ? reconcile(local, mission) : mission;
       if (winner === mission) {
         state.missions[id] = mission;
         state.shas[id] = sha;
@@ -212,6 +281,7 @@ export async function syncAll(sync, state) {
     }
   }
   for (const id of Object.keys(state.deleted)) if (!remoteIds.has(id)) delete state.deleted[id];
+  return { blocked };
 }
 
 /** Sube una misión. Si se editó otra vez mientras subía, queda pendiente para la próxima vuelta. */

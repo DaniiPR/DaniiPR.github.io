@@ -431,6 +431,30 @@ test("un cambio que choca con otro hecho al mismo tiempo se vuelve a intentar", 
   assert.equal(mission.name, "Cambiada en el teléfono");
 });
 
+test("cambiar una misión no borra lo que esta versión no conoce, ni queda más vieja con el reloj atrasado", async () => {
+  // Guardada por una versión más nueva y con el reloj una hora adelantado.
+  const later = Date.now() + 3_600_000;
+  const saved = {
+    version: 2, id: "nueva", name: "Nueva", updatedAt: later, clima: { viento: 3 },
+    components: [
+      { id: "w", type: "waypoints", enfoque: "lejos", points: [{ position: [18.2, -66.05], altitude: 30, filtro: "ND16" }, { position: [18.201, -66.05], altitude: 30, curve: 5 }] },
+      { id: "x", type: "teletransporte", enabled: true, destino: [1, 2] },
+      { id: "m", type: "map", boundary: rectangleBoundary({ center: CENTER, width: 100, length: 80 }, "area"), solapado: true },
+    ],
+  };
+  const { store, tools } = setup([saved]);
+  await call(tools, "cambiar_componente", { mision_id: "nueva", componente_id: "m", cambios: { altitude: 55 } });
+  await call(tools, "cambiar_componente", { mision_id: "nueva", componente_id: "w", cambios: { speed: 4 } });
+  await call(tools, "cambiar_mision", { mision_id: "nueva", nombre: "Otra" });
+  // Como queda en el archivo.
+  const mission = JSON.parse(serializePlan((await store.get("nueva")).mission));
+  assert.deepEqual([mission.name, mission.clima, mission.updatedAt], ["Otra", { viento: 3 }, later + 3]);
+  const [w, x, m] = mission.components;
+  assert.deepEqual([w.speed, w.enfoque, w.points[0].filtro, w.points[1].curve], [4, "lejos", "ND16", 5]);
+  assert.deepEqual(x, saved.components[1]);
+  assert.deepEqual([m.altitude, m.solapado], [55, true]);
+});
+
 test("GitHubStore usa la rama misiones, un archivo por misión y el sha para cambiar", async () => {
   const plan = normalizePlan(newPlan("En GitHub", [newMapComponent(rectangleBoundary({ center: CENTER, width: 50, length: 50 }, "r"))]));
   const content = Buffer.from(serializePlan(plan)).toString("base64");

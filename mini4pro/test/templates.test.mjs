@@ -168,6 +168,8 @@ test("leer el archivo: uno dañado es null y un elemento raro se salta", () => {
     { id: "b", type: "map", updatedAt: 2, deleted: true, name: "Plantilla", settings: {} },
   ]);
   assert.deepEqual(readLibrary(libraryText(items)), items);
+  // Una hora imposible no le gana para siempre a cualquier cambio.
+  assert.deepEqual(readLibrary('{"items":[{"id":"a","type":"map","settings":{},"updatedAt":1e300},{"id":"b","type":"map","settings":{},"updatedAt":-5}]}').map((item) => item.updatedAt), [0, 0]);
 });
 
 // ---- Sincronizar ----

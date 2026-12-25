@@ -69,14 +69,23 @@ export function folderMoveOf(plan) {
   return move.at === plan.updatedAt && move.editedAt <= move.at ? { at: move.at, editedAt: move.editedAt } : null;
 }
 
+/** La hora más lejana que entiende una fecha (ms): una así o más allá viene de un archivo dañado. */
+export const LAST_TIME = 8.64e15;
+
 /** Cuándo se editó por última vez, sin contar que se haya movido de carpeta. */
 export const editedAt = (plan) => folderMoveOf(plan)?.editedAt ?? plan.updatedAt;
+
+/**
+ * La hora de un cambio: nunca antes que la de lo que había, para que con el reloj de un aparato
+ * atrasado el cambio no parezca más viejo que lo que cambia.
+ */
+export const stampAfter = (previous, now = Date.now()) => Math.max(now, (Number.isFinite(previous) ? previous : 0) + 1);
 
 /** La misión en otra carpeta (null = sin carpeta); la misma si ya estaba ahí. */
 export function moveToFolder(plan, folder, now = Date.now()) {
   const next = cleanFolder(folder);
   if (next === (plan.folder ?? null)) return plan;
-  const at = Math.max(now, plan.updatedAt + 1);
+  const at = stampAfter(plan.updatedAt, now);
   return { ...plan, folder: next, updatedAt: at, folderMove: { at, editedAt: editedAt(plan) } };
 }
 

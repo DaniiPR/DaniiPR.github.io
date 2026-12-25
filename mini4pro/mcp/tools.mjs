@@ -73,7 +73,7 @@ import {
   takeoffOf,
   typeName,
 } from "../planner.js";
-import { editedAt, folderNamed, foldersOf, moveToFolder, plain } from "../folders.js";
+import { editedAt, folderNamed, foldersOf, moveToFolder, plain, stampAfter } from "../folders.js";
 import { GroundControl } from "../ground-control.js";
 import { ToolError } from "./rpc.mjs";
 import { isMissionId } from "./store.mjs";
@@ -1052,8 +1052,9 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
     for (let attempt = 0; ; attempt++) {
       const { sha, mission } = await load(id);
       const extra = change(mission) ?? {};
-      // Moverla de carpeta ya puso su hora y no cuenta como edición.
-      if (!extra.moved) mission.updatedAt = Date.now();
+      // Moverla de carpeta ya puso su hora y no cuenta como edición. Con el reloj atrasado, igual queda
+      // más nueva que la que había: así llega a los demás aparatos.
+      if (!extra.moved) mission.updatedAt = stampAfter(mission.updatedAt);
       const plan = normalizePlan(JSON.parse(serializePlan(mission)));
       try {
         await store.save(plan, sha);

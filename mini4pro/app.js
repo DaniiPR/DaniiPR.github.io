@@ -123,9 +123,9 @@ import {
   importLitchiCsv,
   PhotoCoverage,
 } from "./planner.js?v=20261225u";
-import { editedAt, foldersOf, moveToFolder } from "./folders.js?v=20261225u";
+import { editedAt, foldersOf, moveToFolder, stampAfter } from "./folders.js?v=20261225u";
 import { createFolders, createTemplates } from "./library.js?v=20261225u";
-import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225u";
+import { GitHubSync, TOKEN_HELP_URL, adoptState, readState, syncAll } from "./sync.js?v=20261225u";
 import { syncTemplates } from "./templates.js?v=20261225u";
 import { createTimeline } from "./timeline.js?v=20261225u";
 import { createExclusionEditor, exclusionLayers } from "./exclusions-ui.js?v=20261225u";
@@ -137,6 +137,8 @@ import { createControlPoints } from "./control-points.js?v=20261225u";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
+/** Lo guardado que no se pudo leer, tal cual, por si hace falta rescatar una misión. */
+const DAMAGED_KEY = "mini4pro.state.danado";
 const TOKEN_KEY = "mini4pro.githubToken";
 const LABELS_KEY = "mini4pro.labels";
 const BASE_KEY = "mini4pro.baseLayer";
@@ -166,8 +168,10 @@ const storage = {
     try {
       if (value === null) localStorage.removeItem(key);
       else localStorage.setItem(key, value);
+      return true;
     } catch {
-      // Sin almacenamiento (ventana privada): la página sigue funcionando, solo no recuerda nada.
+      // Sin almacenamiento (ventana privada) o sin espacio: la página sigue funcionando, solo no recuerda nada.
+      return false;
     }
   },
 };
@@ -179,20 +183,19 @@ const faaSource = createFaaSource({ storage });
 
 /** missions: planes por id · shas: versión sincronizada · dirty: por subir · deleted: por borrar en GitHub */
 const state = (() => {
-  try {
-    const saved = JSON.parse(storage.get(STATE_KEY));
-    if (saved?.missions) {
-      // Las misiones de antes (un solo mapa u órbita, o sin algún parámetro nuevo) se vuelven planes completos.
-      for (const id of Object.keys(saved.missions)) saved.missions[id] = normalizePlan(saved.missions[id]);
-      return { shas: {}, dirty: {}, deleted: {}, ...saved };
-    }
-  } catch {
-    // Estado dañado: se empieza de cero.
-  }
-  return { missions: {}, shas: {}, dirty: {}, deleted: {} };
+  const { state: saved, damaged } = readState(storage.get(STATE_KEY));
+  // Lo que no se pudo leer se aparta entero, para no guardar encima.
+  if (damaged) storage.set(DAMAGED_KEY, damaged);
+  return saved;
 })();
 
-const persist = () => storage.set(STATE_KEY, JSON.stringify(state));
+let storageFull = false;
+function persist() {
+  const saved = storage.set(STATE_KEY, JSON.stringify(state));
+  // Se avisa una vez: al cerrar la página se perdería lo que no esté en GitHub.
+  if (!saved && !storageFull) toast(`Este navegador no pudo guardar tus misiones (sin espacio o sin permiso). ${token ? "Se guardan solo en GitHub" : "Conecta el teléfono o exporta la misión para no perderla"}`, true);
+  storageFull = !saved;
+}
 let token = storage.get(TOKEN_KEY) || "";
 
 /** Plan abierto en el editor (una copia); null en la lista. */
@@ -725,7 +728,10 @@ function renderList() {
     const group = L.featureGroup().addTo(listLayer);
     folderList.add(plan, card, group);
     drawPlan(plan, group, { faded: true, interactive: true });
-    group.bindTooltip(plan.name, { sticky: true, className: "mission-tooltip", direction: "top" });
+    // Como texto: Leaflet toma lo que se le da por HTML, y el nombre puede venir de un archivo ajeno.
+    const title = document.createElement("span");
+    title.textContent = plan.name;
+    group.bindTooltip(title, { sticky: true, className: "mission-tooltip", direction: "top" });
     group.on("click", () => openPlan(plan.id));
     group.on("mouseover", () => card.classList.add("hover"));
     group.on("mouseout", () => card.classList.remove("hover"));
@@ -826,7 +832,7 @@ function closeEditor() {
 
 /** Guarda el plan abierto (en este navegador y, en un momento, en GitHub). */
 function save() {
-  current.updatedAt = Date.now();
+  current.updatedAt = stampAfter(Math.max(current.updatedAt, state.missions[current.id]?.updatedAt ?? 0));
   state.missions[current.id] = clone(current);
   state.dirty[current.id] = true;
   persist();
@@ -934,8 +940,21 @@ function distanceText(meters) {
   return meters >= 1000 ? `${num(meters / 1000, 2)} km` : `${num(meters)} m`;
 }
 
-function statsHtml(stats) {
-  return stats.map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
+/** Los cuadros con las cifras. Van como texto: el tipo de un componente desconocido viene del archivo. */
+function showStats(box, stats) {
+  box.replaceChildren(
+    ...stats.map((pair) => {
+      const stat = document.createElement("div");
+      stat.className = "stat";
+      pair.forEach((text, i) => {
+        const el = document.createElement("div");
+        el.className = "kv"[i];
+        el.textContent = text;
+        stat.append(el);
+      });
+      return stat;
+    }),
+  );
 }
 
 function renderStats() {
@@ -951,7 +970,7 @@ function renderPlanStats() {
   if (r.flown === 0) parts.push("sin área todavía");
   else parts.push(`${formatDuration(r.durationSeconds)} en total`);
   $("plan-summary").textContent = n === 0 ? "Sin componentes: añade uno" : parts.join(" · ");
-  $("plan-stats").innerHTML = statsHtml([
+  showStats($("plan-stats"), [
     ["Duración", r.flown ? formatDuration(r.durationSeconds) : "—"],
     ["Distancia", r.flown ? distanceText(r.lengthMeters) : "—"],
     ["Fotos", r.photoCount ? String(r.photoCount) : "—"],
@@ -1030,7 +1049,7 @@ function renderComponentStats(component) {
       ["Fotos", result?.photoCount ? String(result.photoCount) : "—"],
     ];
   }
-  $("component-stats").innerHTML = statsHtml(stats);
+  showStats($("component-stats"), stats);
 }
 
 function updateHint() {
@@ -6105,6 +6124,36 @@ function scheduleSync(delay = 1500) {
   syncTimer = setTimeout(runSync, delay);
 }
 
+/** Pinta lo que llegó de GitHub o de otra pestaña: la lista, o la misión abierta si es la que cambió. */
+function showLatest(message) {
+  if (!current) return renderList();
+  const latest = state.missions[current.id];
+  // Con otra hora vino de afuera: lo de aquí se guarda con cada cambio.
+  if (!latest || latest.updatedAt === current.updatedAt) return;
+  current = clone(latest);
+  undoStack = [];
+  redoStack = [];
+  showView(selectedId);
+  toast(message);
+}
+
+window.addEventListener("storage", (event) => {
+  if (event.key !== STATE_KEY || !event.newValue) return;
+  adoptState(state, readState(event.newValue).state);
+  showLatest("La misión se actualizó con cambios de otra pestaña");
+});
+
+let blockedWarning = "";
+
+/** Las que cambiaron aquí y no se pudieron subir porque su archivo en GitHub no se entiende. */
+function warnBlocked(names) {
+  const message = names.length ? `No se subió ${names.map((name) => `«${name}»`).join(", ")}: su archivo en GitHub está dañado o es de una versión más nueva. Aquí sigue guardada.` : "";
+  if (message) $("sync-chip").title = message;
+  // Se avisa una vez, no cada minuto.
+  if (message && message !== blockedWarning) toast(message, true);
+  blockedWarning = message;
+}
+
 async function runSync() {
   if (!token) return setChip("off", "Conectar teléfono");
   if (syncing) {
@@ -6114,7 +6163,7 @@ async function runSync() {
   syncing = true;
   setChip("busy", "Sincronizando…");
   try {
-    await syncAll(new GitHubSync(token), state);
+    const { blocked } = await syncAll(new GitHubSync(token), state);
     persist();
     lastSync = Date.now();
     lastError = "";
@@ -6130,19 +6179,8 @@ async function runSync() {
         toast("No se encontró la misión del enlace", true);
       }
     }
-    if (!current) {
-      renderList();
-    } else {
-      const latest = state.missions[current.id];
-      if (latest && latest.updatedAt > current.updatedAt) {
-        // La misión abierta cambió en el teléfono.
-        current = clone(latest);
-        undoStack = [];
-        redoStack = [];
-        showView(selectedId);
-        toast("La misión se actualizó con cambios del teléfono");
-      }
-    }
+    showLatest("La misión se actualizó con cambios del teléfono");
+    warnBlocked(blocked);
     await syncTemplatesToo();
   } catch (error) {
     lastError = error.message;

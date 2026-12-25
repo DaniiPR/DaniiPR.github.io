@@ -315,7 +315,7 @@ export const FaaCeiling = {
         const hit = hits.get(id);
         if (!hit) hits.set(id, { cell, agl, position, label, measured });
         else {
-          if (agl > hit.agl) Object.assign(hit, { agl, position, label });
+          if (agl > hit.agl + 1e-6) Object.assign(hit, { agl, position, label });
           hit.measured &&= measured;
         }
         if (homing && homeAltitude === null && cell.ceiling !== null && FaaCeiling.verdict({ cell, agl: 0 }) !== "none") {
