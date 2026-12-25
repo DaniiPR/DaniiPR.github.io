@@ -563,7 +563,7 @@ export function waypointTools({ Geo, projection, MotionTimes, angleDifference, t
         case "hover":
           return "Se queda quieto en el punto";
         case "videoStart":
-          return timed ?? (video ? "Se detiene un momento y vuelve a grabar, si antes paró" : "Se detiene un momento y empieza a grabar. Una foto en otro punto para la grabación");
+          return timed ?? (video ? "Se detiene un momento y vuelve a grabar, si antes paró" : "Se detiene un momento y empieza a grabar. Una foto en otro punto detiene la grabación");
         case "videoStop":
           return timed ?? "Se detiene un momento y para de grabar. Si no la paras, para sola al final del recorrido";
         default:

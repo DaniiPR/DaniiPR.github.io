@@ -445,7 +445,8 @@ export function createFolders({ list, search, layer, storage, toolDialog, toggle
     add(plan, card, group) {
       const place = boxes.find((b) => b.folder === (plan.folder ?? null));
       (place?.body ?? list).append(card);
-      const types = plan.components.flatMap((c) => [typeName(c), componentName(c)]);
+      // «Panorámica» es como se llama en el menú de añadir.
+      const types = plan.components.flatMap((c) => [typeName(c), componentName(c), c.type === "pano" ? "Panorámica" : ""]);
       entries.push({ plan, card, group, text: [plan.name, plan.folder ?? "", ...types].join(" ") });
       if (!place) return;
       card.draggable = true;
