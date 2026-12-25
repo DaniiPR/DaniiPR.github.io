@@ -20,7 +20,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <link rel="stylesheet" href="styles.css?v=20261225r" />
+    <link rel="stylesheet" href="styles.css?v=20261225s" />
   </head>
   <body>
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -99,6 +99,7 @@
         </div>
         <button id="import-kml" class="button outline wide" type="button"><svg><use href="#i-upload" /></svg>Importar KML, KMZ o Dronelink</button>
         <input id="kml-file" type="file" accept=".kml,.kmz,.dronelink" hidden />
+        <input id="flight-file" type="file" accept=".csv,.txt,.gpx" hidden />
         <a class="button text wide ppk-link" href="ppk.html"><svg><use href="#i-gps" /></svg>PPK: posición corregida de las fotos</a>
 
         <div id="mission-list" class="mission-list"></div>
@@ -318,6 +319,6 @@
     </dialog>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script type="module" src="app.js?v=20261225r"></script>
+    <script type="module" src="app.js?v=20261225s"></script>
   </body>
 </html>

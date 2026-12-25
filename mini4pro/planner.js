@@ -3213,6 +3213,327 @@ export const Weather = {
   },
 };
 
+// ---- Plan contra vuelo real ----
+
+/**
+ * Compara la misión con un vuelo de verdad, como "Plan vs. real flight" de Waypoint Studio: qué
+ * parte de la ruta voló, qué tan lejos pasó de ella y a qué altura, y dónde se desvió. Solo cuenta
+ * la ruta de los componentes: los tránsitos dependen de dónde despegó. Igual que FlightCompare en Kotlin.
+ */
+export const FlightCompare = {
+  /** Cada cuántos metros se mira la ruta planeada. */
+  STEP: 2,
+  /** Más lejos que esto (m) el dron no estaba volando ese pedazo de la ruta. */
+  CAP: 30,
+  /** Hasta esta distancia (m) ese pedazo de ruta cuenta como volado. */
+  COVER: 10,
+
+  /**
+   * `samples`: [{seconds, position, altitude}] del vuelo (altura sobre el despegue o null). Da
+   * {plannedLength, covered (0 a 1, del tiempo de los componentes), meanOffset, maxOffset (m de
+   * lado), meanHeight, maxHeight (m de más o de menos), flownSeconds, plannedSeconds, missed:
+   * [[posiciones]], track: [{position, offset}]} o null si falta la ruta o el vuelo. Cada punto de
+   * la ruta se junta con el pedazo del vuelo más cercano en 3D (si se saben las alturas), para no
+   * confundir una subida en el lugar con el componente.
+   */
+  compare(timeline, samples) {
+    const flown = samples.filter((s) => s.position && !(s.position[0] === 0 && s.position[1] === 0));
+    const planned = FlightCompare.plannedSamples(timeline);
+    if (!flown.length || !planned.length) return null;
+    const proj = projection(timeline.takeoff ?? flown[0].position);
+    const cell = FlightCompare.CAP;
+    const pts = flown.map((s) => proj.toLocal(s.position));
+    const key = (cx, cy) => `${cx},${cy}`;
+
+    // Los tramos del vuelo en una cuadrícula, para buscar solo los cercanos.
+    const segments = pts.length > 1 ? pts.slice(1).map((b, i) => [pts[i], b]) : [[pts[0], pts[0]]];
+    const grid = new Map();
+    segments.forEach(([a, b], i) => {
+      const x0 = Math.floor(Math.min(a.x, b.x) / cell);
+      const x1 = Math.floor(Math.max(a.x, b.x) / cell);
+      const y0 = Math.floor(Math.min(a.y, b.y) / cell);
+      const y1 = Math.floor(Math.max(a.y, b.y) / cell);
+      // Un salto enorme es un hueco del registro, no un tramo volado.
+      if ((x1 - x0 + 1) * (y1 - y0 + 1) > FlightCompare.MAX_CELLS) return;
+      for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) {
+        const k = key(cx, cy);
+        if (!grid.has(k)) grid.set(k, []);
+        grid.get(k).push(i);
+      }
+    });
+
+    let total = 0;
+    let coveredWeight = 0;
+    let offsetSum = 0;
+    let offsetCount = 0;
+    let maxOffset = 0;
+    let heightSum = 0;
+    let heightCount = 0;
+    let maxHeight = 0;
+    const missed = [];
+    let run = null;
+    for (const q of planned) {
+      // Lo que falta de dos componentes son dos pedazos, sin una raya por el tránsito.
+      if (q.gap) run = null;
+      const p = proj.toLocal(q.position);
+      const cx = Math.floor(p.x / cell);
+      const cy = Math.floor(p.y / cell);
+      const candidates = new Set();
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (const i of grid.get(key(cx + dx, cy + dy)) ?? []) candidates.add(i);
+      let best = Infinity;
+      let side = Infinity;
+      let diff = null;
+      for (const i of [...candidates].sort((a, b) => a - b)) {
+        const [a, b] = segments[i];
+        const ex = b.x - a.x;
+        const ey = b.y - a.y;
+        const len2 = ex * ex + ey * ey;
+        const t = len2 > 0 ? Math.min(1, Math.max(0, ((p.x - a.x) * ex + (p.y - a.y) * ey) / len2)) : 0;
+        const d = Math.hypot(p.x - (a.x + ex * t), p.y - (a.y + ey * t));
+        const ha = flown[i].altitude;
+        const hb = flown[Math.min(i + 1, flown.length - 1)].altitude;
+        const dz = q.altitude !== null && ha !== null && hb !== null ? ha + (hb - ha) * t - q.altitude : null;
+        const d3 = dz === null ? d : Math.hypot(d, dz);
+        if (d3 < best) {
+          best = d3;
+          side = d;
+          diff = dz;
+        }
+      }
+      total += q.seconds;
+      if (side <= FlightCompare.COVER) {
+        coveredWeight += q.seconds;
+        offsetSum += side;
+        offsetCount++;
+        maxOffset = Math.max(maxOffset, side);
+        if (diff !== null) {
+          heightSum += Math.abs(diff);
+          heightCount++;
+          if (Math.abs(diff) > Math.abs(maxHeight)) maxHeight = diff;
+        }
+        run = null;
+      } else {
+        if (!run) missed.push((run = []));
+        run.push(q.position);
+      }
+    }
+    if (total === 0) {
+      total = planned.length;
+      coveredWeight = offsetCount;
+    }
+
+    // Qué tan lejos de la ruta pasó el dron en cada punto del vuelo (null = lejos, en un tránsito).
+    const plannedGrid = new Map();
+    const plannedPts = planned.map((q) => proj.toLocal(q.position));
+    plannedPts.forEach((p, i) => {
+      const k = key(Math.floor(p.x / cell), Math.floor(p.y / cell));
+      if (!plannedGrid.has(k)) plannedGrid.set(k, []);
+      plannedGrid.get(k).push(i);
+    });
+    const track = flown.map((s, i) => {
+      const p = pts[i];
+      const cx = Math.floor(p.x / cell);
+      const cy = Math.floor(p.y / cell);
+      let best = Infinity;
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+        for (const j of plannedGrid.get(key(cx + dx, cy + dy)) ?? []) best = Math.min(best, Math.hypot(p.x - plannedPts[j].x, p.y - plannedPts[j].y));
+      }
+      return { position: s.position, offset: best <= FlightCompare.CAP ? best : null };
+    });
+
+    return {
+      plannedLength: planned.reduce((sum, q) => sum + q.meters, 0),
+      covered: coveredWeight / total,
+      meanOffset: offsetCount ? offsetSum / offsetCount : null,
+      maxOffset: offsetCount ? maxOffset : null,
+      meanHeight: heightCount ? heightSum / heightCount : null,
+      maxHeight: heightCount ? maxHeight : null,
+      flownSeconds: flown.at(-1).seconds - flown[0].seconds,
+      plannedSeconds: timeline.duration,
+      missed,
+      track,
+    };
+  },
+
+  /** Un tramo de la cuadrícula no puede tocar más celdas que esto (un salto de ~600 m). */
+  MAX_CELLS: 400,
+
+  /**
+   * La ruta de los componentes cada STEP m: [{position, altitude (sobre el despegue, null si sigue
+   * el terreno), meters y seconds (la ruta y el tiempo que representa; quieto, solo tiempo), gap
+   * (true en el primero después de un tránsito)}].
+   */
+  plannedSamples(timeline) {
+    const samples = [];
+    let gap = true;
+    for (const segment of timeline.segments) {
+      if (segment.kind === "transit") {
+        gap = true;
+        continue;
+      }
+      const first = samples.length;
+      const { from, to } = segment;
+      const follows = !!segment.component && TerrainFollow.follows(segment.component);
+      const meters = Geo.distance(from.position, to.position);
+      const seconds = segment.t1 - segment.t0;
+      if (meters < 0.5) {
+        samples.push({ position: to.position, altitude: follows ? null : to.altitude, meters: 0, seconds, ...(gap ? { gap: true } : {}) });
+        gap = false;
+        continue;
+      }
+      const n = Math.max(1, Math.ceil(meters / FlightCompare.STEP - 1e-9));
+      const proj = projection(from.position);
+      const end = proj.toLocal(to.position);
+      for (let k = 0; k <= n; k++) {
+        const f = k / n;
+        const altitude = from.altitude + (to.altitude - from.altitude) * f;
+        samples.push({ position: proj.toGeo({ x: end.x * f, y: end.y * f }), altitude: follows ? null : altitude, meters: k ? meters / n : 0, seconds: k ? seconds / n : 0 });
+      }
+      if (gap) samples[first].gap = true;
+      gap = false;
+    }
+    return samples;
+  },
+
+  /** Lo que dice la comparación: [{level ok|warn|info, text}]. `photos`: {taken, planned} si se saben. */
+  lines(result, photos = null) {
+    const list = [];
+    const pct = Math.round(result.covered * 100);
+    list.push(pct >= 98 ? { level: "ok", text: "Voló toda la ruta planeada" } : { level: "warn", text: `Voló el ${pct} % de la ruta: lo que faltó va en rojo en el mapa` });
+    if (result.meanOffset !== null) {
+      const good = result.meanOffset <= 2 && result.maxOffset <= 5;
+      list.push({ level: good ? "ok" : "warn", text: `Pasó a ${num(result.meanOffset, 1)} m de la ruta en promedio (lo más lejos, ${num(result.maxOffset, 1)} m)` });
+    }
+    if (result.meanHeight !== null) {
+      const good = Math.abs(result.maxHeight) <= 3;
+      const side = result.maxHeight >= 0 ? "más alto" : "más bajo";
+      list.push({ level: good ? "ok" : "warn", text: `Altura: ${num(result.meanHeight, 1)} m de diferencia en promedio (lo más, ${num(Math.abs(result.maxHeight), 1)} m ${side})` });
+    }
+    if (photos && photos.planned > 0) {
+      list.push({ level: photos.taken >= photos.planned ? "ok" : "warn", text: `Fotos: ${num(photos.taken)} de ${num(photos.planned)}` });
+    }
+    list.push({ level: "info", text: `En el aire ${clockText(result.flownSeconds)}; el estimado era ${clockText(result.plannedSeconds)}` });
+    return list;
+  },
+
+  /** El color de cada pedazo del vuelo: cerca (≤3 m), regular (≤8 m), lejos (hasta CAP) o fuera de la ruta. */
+  band(offset) {
+    if (offset === null) return "away";
+    if (offset <= 3) return "near";
+    if (offset <= 8) return "fair";
+    return "far";
+  },
+};
+
+/** "12:05" o "1:02:03". */
+const clockText = (seconds) => {
+  const s = Math.max(0, Math.round(seconds));
+  const mm = String(Math.floor((s % 3600) / 60));
+  const ss = String(s % 60).padStart(2, "0");
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${mm.padStart(2, "0")}:${ss}` : `${mm}:${ss}`;
+};
+
+/**
+ * Lee un registro de vuelo: el CSV de la app (Vuelos), el de AirData, Litchi o FlightReader/
+ * PhantomHelp, o un GPX. Da {source, start (ms o null), samples: [{seconds, position, altitude}],
+ * photos (o null), timed} o null si no se entiende. Las alturas quedan sobre el despegue.
+ */
+export function parseFlightLog(text) {
+  const trimmed = text.replace(/^\uFEFF/, "").trimStart();
+  if (trimmed.startsWith("<")) return parseGpxLog(trimmed);
+  const lines = trimmed.split(/\r?\n/).filter((l) => l.trim());
+  if (!lines.length) return null;
+  let start = null;
+  let source = "CSV";
+  if (lines[0].startsWith("# mini4pro-vuelo")) {
+    source = "Mini4Pro";
+    const m = lines[0].match(/inicio=(\d+)/);
+    start = m ? Number(m[1]) : null;
+    lines.shift();
+  }
+  const headerIndex = lines.findIndex((l) => /lat/i.test(l) && /lon|lng/i.test(l));
+  if (headerIndex < 0) return null;
+  const sep = (lines[headerIndex].match(/;/g)?.length ?? 0) > (lines[headerIndex].match(/,/g)?.length ?? 0) ? ";" : ",";
+  // Con punto y coma, la coma suele ser la de los decimales.
+  const split = (line) => line.split(sep).map((v) => v.trim().replace(/^"(.*)"$/, "$1")).map((v) => (sep === ";" ? v.replace(",", ".") : v));
+  const header = split(lines[headerIndex]).map((h) => h.toLowerCase());
+  const skip = /home|rc\b|rc[._ ]|app|controller|pilot|takeoff|gimbal|max|min|sea|msl|asl|ground|vps|ultra|gps/;
+  const find = (exact, word) => {
+    for (const name of exact) {
+      const i = header.indexOf(name);
+      if (i >= 0) return i;
+    }
+    return header.findIndex((h) => word.test(h) && !skip.test(h));
+  };
+  const lat = find(["latitude", "osd.latitude", "lat", "latitud", "latitude(deg)"], /latitud/);
+  const lon = find(["longitude", "osd.longitude", "lon", "lng", "longitud", "longitude(deg)"], /longitud/);
+  const alt = find(["altura_m", "height_above_takeoff(feet)", "height_above_takeoff(meters)", "osd.height [ft]", "osd.height [m]", "osd.height", "altitude(m)", "altitude(feet)", "relative_altitude"], /height|altitud/);
+  if (lat < 0 || lon < 0) return null;
+  const feet = alt >= 0 && /feet|\[ft\]|\(ft\)|_ft\b| ft\b/.test(header[alt]);
+  const ms = header.findIndex((h) => /millisecond/.test(h));
+  const secs = ms >= 0 ? -1 : find(["segundos", "osd.flytime [s]", "osd.flytime", "time(s)", "flytime", "seconds"], /flytime/);
+  const photo = header.findIndex((h) => /^(camera\.)?is_?(taking_?)?photo$/.test(h.replace(/\s/g, "")));
+  const when = header.findIndex((h) => /^datetime\(utc\)$/.test(h));
+  if (source === "CSV") {
+    if (header.includes("height_above_takeoff(feet)") || header.includes("height_above_takeoff(meters)")) source = "AirData";
+    else if (header.some((h) => h.startsWith("osd."))) source = "FlightReader";
+    else if (header.includes("altitude(m)") || header.includes("altitude(feet)")) source = "Litchi";
+  }
+  const samples = [];
+  let photos = photo >= 0 ? 0 : null;
+  let previousPhoto = false;
+  let first = null;
+  lines.slice(headerIndex + 1).forEach((line, row) => {
+    const v = split(line);
+    const la = Number.parseFloat(v[lat]);
+    const lo = Number.parseFloat(v[lon]);
+    if (!Number.isFinite(la) || !Number.isFinite(lo) || Math.abs(la) > 90 || Math.abs(lo) > 180) return;
+    let height = alt >= 0 ? Number.parseFloat(v[alt]) : NaN;
+    if (feet) height *= 0.3048;
+    let seconds = row;
+    if (ms >= 0) seconds = Number.parseFloat(v[ms]) / 1000;
+    else if (secs >= 0) seconds = Number.parseFloat(v[secs]);
+    if (!Number.isFinite(seconds)) return;
+    if (start === null && when >= 0 && v[when]) {
+      const t = Date.parse(`${v[when].replace(" ", "T")}Z`);
+      if (Number.isFinite(t)) start = t;
+    }
+    if (photo >= 0) {
+      const on = /^(1|true|yes)$/i.test(v[photo] ?? "");
+      if (on && !previousPhoto) photos++;
+      previousPhoto = on;
+    }
+    first ??= seconds;
+    samples.push({ seconds: seconds - first, position: [la, lo], altitude: Number.isFinite(height) ? height : null });
+  });
+  if (!samples.length) return null;
+  return { source, start, samples, photos, timed: ms >= 0 || secs >= 0 };
+}
+
+/** Un GPX: el de la app trae la altura sobre el despegue; en otros, la altura se cuenta desde el primer punto. */
+function parseGpxLog(text) {
+  const relative = /<desc>[^<]*sobre el despegue/i.test(text);
+  const attr = (tag, name) => tag.match(new RegExp(`\\b${name}\\s*=\\s*["']([^"']+)["']`))?.[1];
+  let base = null;
+  let t0 = null;
+  const samples = [];
+  for (const [, tag, body] of text.matchAll(/<trkpt\b([^>]*)>([\s\S]*?)<\/trkpt>/g)) {
+    const la = Number.parseFloat(attr(tag, "lat"));
+    const lo = Number.parseFloat(attr(tag, "lon"));
+    if (!Number.isFinite(la) || !Number.isFinite(lo)) continue;
+    const ele = Number.parseFloat(body.match(/<ele>([^<]+)<\/ele>/)?.[1] ?? "");
+    const time = Date.parse(body.match(/<time>([^<]+)<\/time>/)?.[1] ?? "");
+    if (Number.isFinite(ele) && base === null) base = relative ? 0 : ele;
+    if (t0 === null && Number.isFinite(time)) t0 = time;
+    samples.push({
+      seconds: Number.isFinite(time) && t0 !== null ? (time - t0) / 1000 : samples.length,
+      position: [la, lo],
+      altitude: Number.isFinite(ele) ? ele - base : null,
+    });
+  }
+  return samples.length ? { source: "GPX", start: t0, samples, photos: null, timed: t0 !== null } : null;
+}
+
 // ---- Textos ----
 
 export function formatDuration(seconds) {

@@ -100,10 +100,12 @@ import {
   Sun,
   Weather,
   TerrainMissingError,
-} from "./planner.js?v=20261225r";
-import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225r";
-import { createTimeline } from "./timeline.js?v=20261225r";
-import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225r";
+  FlightCompare,
+  parseFlightLog,
+} from "./planner.js?v=20261225s";
+import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225s";
+import { createTimeline } from "./timeline.js?v=20261225s";
+import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225s";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
@@ -667,6 +669,7 @@ function openPlan(id, plan = null, componentId = null) {
   const source = plan ?? state.missions[id];
   if (!source) return;
   current = clone(source);
+  if (comparison && comparison.planId !== current.id) clearComparison();
   undoStack = [];
   redoStack = [];
   $("list-view").hidden = true;
@@ -716,6 +719,7 @@ function closeEditor() {
   selectedId = null;
   selectedPoint = null;
   planResult = null;
+  clearComparison();
   shapeLayer.clearLayers();
   handleLayer.clearLayers();
   map.removeLayer(shapeLayer);
@@ -2061,6 +2065,13 @@ function buildPlanBody(body) {
     play.className = "button primary small wide preview-button";
     play.insertAdjacentHTML("afterbegin", '<svg><use href="#i-play" /></svg>');
   }
+  if (comparison?.planId === current.id) {
+    section(body, "PLAN CONTRA VUELO");
+    const compare = document.createElement("div");
+    compare.className = "review compare";
+    body.append(compare);
+    helpUpdaters.push(() => scheduleComparison(compare));
+  }
   section(body, "COMPONENTES");
   if (current.components.length === 0) {
     note(
@@ -2376,6 +2387,168 @@ async function loadForecast(position, key) {
   }
   helpUpdaters.forEach((update) => update());
 }
+
+// ---------- Plan contra vuelo real ----------
+
+/** El vuelo cargado para comparar con el plan abierto: {planId, name, log, result}; null si no hay. */
+let comparison = null;
+let compareTimer = 0;
+const compareLayer = L.layerGroup();
+const BAND_COLORS = { near: "#3ddc84", fair: "#ffc107", far: "#ff9500", away: "#9aa0a6" };
+const MISSED_COLOR = "#ff453a";
+const LOG_SOURCES = {
+  Mini4Pro: "registro de la app Mini4Pro",
+  AirData: "AirData",
+  Litchi: "Litchi",
+  FlightReader: "FlightReader o PhantomHelp",
+  CSV: "CSV",
+  GPX: "GPX",
+};
+
+function pickFlightLog() {
+  $("flight-file").click();
+}
+
+$("flight-file").addEventListener("change", async (event) => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (!file || !current) return;
+  let log = null;
+  try {
+    log = parseFlightLog(await file.text());
+  } catch {
+    log = null;
+  }
+  const located = log?.samples.filter((s) => s.position && !(s.position[0] === 0 && s.position[1] === 0)) ?? [];
+  if (located.length < 2) {
+    toast("Ese archivo no parece un registro de vuelo con posiciones (CSV de la app, AirData, Litchi, FlightReader o GPX)", true);
+    return;
+  }
+  comparison = { planId: current.id, name: file.name, log, result: null };
+  computeComparison();
+  buildPanel();
+  fitTo([...planPoints(current), ...located.map((s) => s.position)]);
+  if (!comparison.result) toast("El vuelo no pasa cerca de esta misión", true);
+});
+
+function clearComparison() {
+  clearTimeout(compareTimer);
+  comparison = null;
+  compareLayer.clearLayers();
+  map.removeLayer(compareLayer);
+}
+
+function computeComparison() {
+  if (!comparison || !current) return;
+  const timeline = planResult?.flown ? FlightPreview.timeline(current) : null;
+  comparison.result = timeline ? FlightCompare.compare(timeline, comparison.log.samples) : null;
+  drawComparison();
+}
+
+/** El recorrido volado, de color según lo lejos que pasó de la ruta, y lo que faltó en rojo. */
+function drawComparison() {
+  compareLayer.clearLayers();
+  const result = comparison?.result;
+  if (!result) {
+    map.removeLayer(compareLayer);
+    return;
+  }
+  for (const run of result.missed) {
+    if (run.length > 1) L.polyline(run, { color: MISSED_COLOR, weight: 6, opacity: 0.9, dashArray: "2 8", lineCap: "round", interactive: false }).addTo(compareLayer);
+    else L.circleMarker(run[0], { radius: 4, color: MISSED_COLOR, weight: 2, fillOpacity: 0.9, interactive: false }).addTo(compareLayer);
+  }
+  // Un trazo por tramo del mismo color, cada uno empieza donde termina el anterior.
+  let points = [];
+  let band = null;
+  const flush = () => {
+    if (points.length > 1) {
+      L.polyline(points, {
+        color: BAND_COLORS[band],
+        weight: band === "away" ? 2 : 3,
+        opacity: 0.95,
+        dashArray: band === "away" ? "4 6" : null,
+        interactive: false,
+      }).addTo(compareLayer);
+    }
+  };
+  for (const point of result.track) {
+    const next = FlightCompare.band(point.offset);
+    if (next !== band && points.length) {
+      points.push(point.position);
+      flush();
+      points = [point.position];
+    } else {
+      points.push(point.position);
+    }
+    band = next;
+  }
+  flush();
+  compareLayer.addTo(map);
+}
+
+function scheduleComparison(el) {
+  clearTimeout(compareTimer);
+  compareTimer = setTimeout(() => {
+    computeComparison();
+    renderComparison(el);
+  }, 250);
+}
+
+function renderComparison(el) {
+  if (!el.isConnected || !comparison) return;
+  const { log, result, name } = comparison;
+  const rows = document.createElement("div");
+  rows.className = "checks";
+  const when = log.start ? `${new Date(log.start).toLocaleDateString(LOCALE, { day: "numeric", month: "short", year: "numeric" })}, ${hourText(log.start)} · ` : "";
+  rows.append(checkLine("info", `${when}${LOG_SOURCES[log.source] ?? log.source}: ${name}`));
+  if (!result) {
+    rows.append(checkLine("warn", planResult?.flown ? "El vuelo no pasa cerca de esta misión: ¿es el registro de otra?" : "Marca la misión en el mapa para compararla con el vuelo."));
+    el.replaceChildren(rows, compareButtons());
+    return;
+  }
+  const photos = log.photos !== null && planResult?.photoCount ? { taken: log.photos, planned: planResult.photoCount } : null;
+  const lines = FlightCompare.lines(result, photos);
+  // Lo que falta y lo más lejos se ven en el mapa al tocarlos.
+  const longest = result.missed.reduce((best, run) => (run.length > (best?.length ?? 0) ? run : best), null);
+  const farthest = result.track.reduce((best, p) => (p.offset !== null && p.offset > (best?.offset ?? -1) ? p : best), null);
+  lines.forEach((line, i) => {
+    let position = null;
+    if (i === 0 && line.level === "warn" && longest) position = longest[Math.floor(longest.length / 2)];
+    if (i === 1 && line.level === "warn" && farthest) position = farthest.position;
+    rows.append(checkLine(line.level, line.text, position));
+  });
+  const legend = document.createElement("div");
+  legend.className = "compare-legend";
+  for (const [color, text, dashed] of [
+    [BAND_COLORS.near, "a menos de 3 m"],
+    [BAND_COLORS.fair, "de 3 a 8 m"],
+    [BAND_COLORS.far, "más lejos"],
+    [BAND_COLORS.away, "fuera de la ruta", true],
+    [MISSED_COLOR, "faltó", true],
+  ]) {
+    const item = document.createElement("span");
+    item.innerHTML = `<i class="${dashed ? "dashed" : ""}" style="--c: ${color}"></i>`;
+    item.append(text);
+    legend.append(item);
+  }
+  el.replaceChildren(rows, legend, compareButtons());
+}
+
+function compareButtons() {
+  const row = document.createElement("div");
+  buttonRow(row, [
+    ["Otro vuelo", () => pickFlightLog()],
+    [
+      "Quitar",
+      () => {
+        clearComparison();
+        buildPanel();
+      },
+    ],
+  ]);
+  return row.firstChild;
+}
+
 
 /** Menú de opciones debajo de `after` (o de `anchor`); se cierra al tocar fuera. */
 function toggleAddMenu(anchor, items, after = anchor) {
@@ -4359,6 +4532,7 @@ function planMenuItems() {
     ["split", "Dividir por tiempo de vuelo", "Varias misiones que caben cada una en una batería, con este despegue", () => (planResult?.flown ? splitPlanDialog() : toast("Primero marca la misión en el mapa", true))],
     ["join", "Unir con otras misiones", "Una sola con los componentes de varias, por cercanía", () => joinDialog()],
     ["copy", "Duplicar misión", "Una copia aparte para probar otros parámetros; esta queda igual", () => duplicateCurrent()],
+    ["upload", "Comparar con un vuelo", "El registro de la app, AirData, Litchi, FlightReader o un GPX: dónde se desvió y qué faltó", needsShape(() => pickFlightLog())],
     ["download", "Exportar KMZ", "Para verla en 3D en Google Earth; trae la misión entera", needsShape(() => exportPlan(true))],
     ["download", "Exportar KML", "Lo mismo sin comprimir: al importarlo aquí o en el teléfono queda igual", needsShape(() => exportPlan(false))],
     ["download", "Exportar a Dronelink", "Un archivo .dronelink: en la web de Dronelink usa Importar", needsShape(() => exportDronelinkFile())],
@@ -4618,7 +4792,7 @@ async function setPreviewView(view) {
   }
   if (preview.view3d) return preview.view3d.setMode(view);
   try {
-    const { createView3d } = await import("./view3d.js?v=20261225r");
+    const { createView3d } = await import("./view3d.js?v=20261225s");
     // Mientras cargaba se pudo cerrar la vista previa o volver al mapa.
     if (!preview.timeline || preview.view === "map" || preview.view3d) return;
     const layer = map.hasLayer(baseLayers.esri) ? baseLayers.esri : baseLayers.bing;
