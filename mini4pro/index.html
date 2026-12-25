@@ -20,7 +20,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <link rel="stylesheet" href="styles.css?v=20261225f" />
+    <link rel="stylesheet" href="styles.css?v=20261225g" />
   </head>
   <body>
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -69,6 +69,7 @@
       <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5" /><path d="M12,1.5v3M12,19.5v3M1.5,12h3M19.5,12h3M4.6,4.6l2.1,2.1M17.3,17.3l2.1,2.1M4.6,19.4l2.1,-2.1M17.3,6.7l2.1,-2.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></symbol>
       <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12,3c-4.97,0 -9,4.03 -9,9s4.03,9 9,9 9,-4.03 9,-9c0,-0.46 -0.04,-0.92 -0.1,-1.36 -0.98,1.37 -2.58,2.26 -4.4,2.26 -2.98,0 -5.4,-2.42 -5.4,-5.4 0,-1.81 0.89,-3.42 2.26,-4.4C12.92,3.04 12.46,3 12,3z" /></symbol>
       <symbol id="i-theme" viewBox="0 0 24 24"><path d="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM12,20V4c4.42,0 8,3.58 8,8s-3.58,8 -8,8z" /></symbol>
+      <symbol id="i-ai" viewBox="0 0 24 24"><path d="M19,9l1.25,-2.75L23,5l-2.75,-1.25L19,1l-1.25,2.75L15,5l2.75,1.25L19,9zM11.5,9.5L9,4L6.5,9.5L1,12l5.5,2.5L9,20l2.5,-5.5L17,12L11.5,9.5zM19,15l-1.25,2.75L15,19l2.75,1.25L19,23l1.25,-2.75L23,19l-2.75,-1.25L19,15z" /></symbol>
       <symbol id="i-move" viewBox="0 0 24 24"><path d="M10,9h4V6h3l-5,-5 -5,5h3v3zM9,10H6V7l-5,5 5,5v-3h3v-4zM23,12l-5,-5v3h-3v4h3v3l5,-5zM14,15h-4v3H7l5,5 5,-5h-3v-3z" /></symbol>
     </svg>
 
@@ -163,7 +164,7 @@
         <button id="tool-fit" class="tool" type="button" title="Ver toda la misión"><svg><use href="#i-fit" /></svg></button>
         <button id="tool-locate" class="tool" type="button" title="Ir a mi ubicación"><svg><use href="#i-gps" /></svg></button>
         <button id="tool-photos" class="tool" type="button" title="Ver dónde se toma cada foto" aria-label="Puntos de las fotos"><svg><use href="#i-camera" /></svg></button>
-        <button id="tool-layers" class="tool" type="button" title="Capas del mapa y tema"><svg><use href="#i-labels" /></svg></button>
+        <button id="tool-layers" class="tool" type="button" title="Capas del mapa, tema y asistentes de IA"><svg><use href="#i-labels" /></svg></button>
       </div>
       <div id="layer-menu" class="layer-menu" hidden>
         <div class="menu-title">Imágenes satelitales</div>
@@ -176,6 +177,8 @@
         <button type="button" data-theme-choice="system"><span class="check"></span>Sistema<svg><use href="#i-theme" /></svg></button>
         <button type="button" data-theme-choice="light"><span class="check"></span>Claro<svg><use href="#i-sun" /></svg></button>
         <button type="button" data-theme-choice="dark"><span class="check"></span>Oscuro<svg><use href="#i-moon" /></svg></button>
+        <div class="menu-sep"></div>
+        <button type="button" id="layer-ai"><svg class="lead"><use href="#i-ai" /></svg>Asistentes de IA</button>
       </div>
     </div>
 
@@ -246,6 +249,7 @@
           <input id="token-input" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…" />
         </label>
         <p class="fine">El token se guarda solo en este navegador. No se sube a ningún sitio más que a GitHub.</p>
+        <p class="fine">Con el mismo token, Claude puede crear y cambiar tus misiones: <a href="#asistentes">Asistentes de IA</a>.</p>
         <button id="token-qr-button" class="button outline small qr-button" type="button" hidden>
           <svg><use href="#i-qr" /></svg><span>Mostrar QR para el teléfono</span>
         </button>
@@ -269,7 +273,51 @@
       </form>
     </dialog>
 
+    <!-- Asistentes de IA: el conector MCP (mcp/) para Claude y otros -->
+    <dialog id="ai-dialog" class="dialog ai-dialog">
+      <form method="dialog">
+        <header>
+          <svg class="dialog-icon"><use href="#i-ai" /></svg>
+          <h2>Asistentes de IA</h2>
+        </header>
+        <p>
+          Conecta Claude con tus misiones, como el conector de Dronelink. Pídele, por ejemplo, <i>«haz un mapa de la finca
+          en 18.22, -66.06 de 200 × 120 m a 60 m, con 80 % de traslape»</i> o <i>«¿cuánto dura Efrain y cuántas fotos
+          toma?»</i>. Lo que crea o cambia aparece aquí y en el teléfono al sincronizar. No puede borrar misiones ni volar.
+        </p>
+        <div class="ai-section">Claude Desktop (Windows o Mac)</div>
+        <ol class="steps">
+          <li>
+            <a class="button outline small" href="mcp/mini4pro.mcpb" download><svg><use href="#i-download" /></svg><span>Descargar la extensión</span></a>
+            <span id="ai-version" class="ai-version"></span>
+          </li>
+          <li>Ábrela con doble clic (o arrástrala a la ventana de Claude) y pulsa <b>Instalar</b>.</li>
+          <li>
+            Cuando pida el <b>Token de GitHub</b>, pega el mismo de la sincronización.
+            <button id="ai-copy-token" class="button outline small ai-inline" type="button"><svg><use href="#i-copy" /></svg><span>Copiar mi token</span></button>
+            <span id="ai-no-token">Primero <a href="#" id="ai-connect">conecta el teléfono</a> para tener uno.</span>
+          </li>
+          <li>En un chat nuevo de Claude, pide lo que quieras de tus misiones.</li>
+        </ol>
+        <p class="fine">
+          Claude guarda el token en el llavero de tu computadora. Si solo quieres que vea y estime, apaga <b>Permitir
+          cambios</b> en Ajustes → Extensiones → Mini4Pro.
+        </p>
+        <details class="ai-more">
+          <summary>Claude Code, VS Code y otros clientes MCP</summary>
+          <p>Con Node.js y la extensión descomprimida (es un zip):</p>
+          <pre><code>claude mcp add mini4pro --env GITHUB_TOKEN=&lt;token&gt; -- node &lt;carpeta&gt;/mini4pro/mcp/server.mjs</code></pre>
+          <p class="fine">Más detalles en <a href="https://github.com/DaniiPR/DaniiPR.github.io/tree/main/mini4pro/mcp" target="_blank" rel="noopener">mini4pro/mcp/README.md</a>.</p>
+        </details>
+        <p class="fine">En el teléfono y en claude.ai todavía no: necesitan el conector en un servidor de internet.</p>
+        <div class="dialog-actions">
+          <span class="spacer"></span>
+          <button class="button primary" value="cancel" type="submit" autofocus>Listo</button>
+        </div>
+      </form>
+    </dialog>
+
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script type="module" src="app.js?v=20261225f"></script>
+    <script type="module" src="app.js?v=20261225g"></script>
   </body>
 </html>
