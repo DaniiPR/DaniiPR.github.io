@@ -32,6 +32,8 @@ const COMPASS = ["N", "NE", "E", "SE", "S", "SO", "O", "NO"];
 const MODES = ["free", "follow", "camera"];
 /** Lugar para la línea de datos de arriba, en píxeles. */
 const INFO_SPACE = 44;
+/** Lo que tarda en traer al dron de vuelta a la vista (ms). */
+const PAN_TIME = 450;
 
 const COLORS = { route: 0x2f9bff, transit: 0xe8eef4, flown: 0xffffff, danger: 0xff453a };
 
@@ -39,7 +41,7 @@ const STYLE = `
 .v3 { position: absolute; inset: 0; overflow: hidden; background: #c9d6df; touch-action: none; user-select: none; -webkit-user-select: none; font-family: Inter, system-ui, sans-serif; }
 .v3 canvas { position: absolute; inset: 0; display: block; outline: none; }
 .v3-top { position: absolute; display: flex; justify-content: center; pointer-events: none; }
-.v3-info { padding: 6px 12px; border-radius: 10px; background: rgba(18, 22, 28, 0.7); color: #fff; font-size: 12px; line-height: 1.35; text-align: center; font-variant-numeric: tabular-nums; }
+.v3-info { box-sizing: border-box; padding: 6px 12px; border-radius: 10px; background: rgba(18, 22, 28, 0.7); color: #fff; font-size: 12px; line-height: 1.35; text-align: center; font-variant-numeric: tabular-nums; }
 .v3-info:empty { display: none; }
 .v3-credit { position: absolute; padding: 1px 6px; border-radius: 4px; background: rgba(18, 22, 28, 0.5); color: rgba(255, 255, 255, 0.85); font-size: 10px; pointer-events: none; }
 .v3-frame { position: absolute; border: 2px solid rgba(255, 255, 255, 0.9); border-radius: 4px; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45); pointer-events: none; }
@@ -157,7 +159,7 @@ function photoTexture() {
  * Pone la vista 3D dentro de `container`.
  *
  * `imagery(z, x, y)` y `elevation(z, x, y)` dan la dirección de cada mosaico (satélite y altura del
- * suelo en formato Terrarium), `maxImageryZoom` el más cercano que hay y `credit` de quién son.
+ * suelo en formato Terrarium), `maxImageryZoom` el más cercano que puede haber (donde falta se usa uno más lejano) y `credit` de quién son.
  * Los botones para cambiar de cámara (`setMode`) los pone quien la usa. Lanza un error si el navegador no tiene WebGL.
  */
 export function createView3d(container, { imagery, elevation, maxImageryZoom = 19, credit = "", mode: firstMode = "free" }) {
@@ -222,11 +224,15 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
     height: Math.max(40, size.height - insets.top - insets.bottom),
   });
 
+  /** En un teléfono acostado falta alto y sobra ancho: los datos van en la esquina y no arriba de todo. */
+  const low = () => free().height < 320 && free().width > 640;
+  const infoSpace = () => (low() ? 8 : INFO_SPACE);
+
   /** El recuadro de la foto (4:3), lo más grande que cabe en la parte libre. */
   function photoFrame() {
     const area = free();
     const ratio = world ? world.lens[0] / world.lens[1] : 4 / 3;
-    const top = INFO_SPACE;
+    const top = infoSpace();
     const width = Math.min(area.width - 24, (area.height - top - 12) * ratio);
     const height = width / ratio;
     return { left: area.left + (area.width - width) / 2, top: area.top + top + (area.height - top - 12 - height) / 2, width, height };
@@ -242,6 +248,7 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
       renderer.domElement.style.height = `${height}px`;
     }
     const area = free();
+    el("info").style.maxWidth = "";
     camera.aspect = width / height;
     let center = [area.left + area.width / 2, area.top + area.height / 2];
     const box = el("frame");
@@ -250,6 +257,8 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
       const f = photoFrame();
       center = [f.left + f.width / 2, f.top + f.height / 2];
       Object.assign(box.style, { left: `${f.left}px`, top: `${f.top}px`, width: `${f.width}px`, height: `${f.height}px` });
+      // En la esquina, sin meterse en la foto.
+      if (low()) el("info").style.maxWidth = `${Math.max(120, f.left - area.left - 20)}px`;
       camera.fov = (2 * Math.atan(((height / f.height) * world.lens[1]) / 2) * 180) / Math.PI;
     } else {
       camera.fov = VIEW_FOV;
@@ -257,8 +266,10 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
     // El centro de la imagen va al centro de la parte libre.
     camera.setViewOffset(width, height, width / 2 - center[0], height / 2 - center[1], width, height);
     camera.updateProjectionMatrix();
-    Object.assign(el("top").style, { left: `${area.left}px`, width: `${area.width}px`, top: `${area.top + 6}px` });
+    Object.assign(el("top").style, { alignItems: "flex-start", left: `${area.left}px`, width: `${area.width}px`, top: `${area.top + 6}px`, justifyContent: low() ? "flex-start" : "center", paddingLeft: low() ? "8px" : "0", boxSizing: "border-box" });
     Object.assign(el("credit").style, { right: `${insets.right + 6}px`, bottom: `${insets.bottom + 4}px` });
+    // Al girar el teléfono o abrir un panel, todo otra vez a la vista si no se movió a mano.
+    if (mode === "free" && !moved) fit();
     redraw();
   }
 
@@ -315,7 +326,7 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
     // Dos suelos: uno detallado alrededor de la misión y otro grande y sencillo para el horizonte.
     const farHalf = clamp(reach * 6, 1500, 14000);
     const cell = (2 * farHalf) / FAR_CELLS;
-    const nearCellsFar = Math.min(FAR_CELLS / 2 - 1, Math.ceil((reach * 1.3 + 60) / cell));
+    const nearCellsFar = Math.min(FAR_CELLS / 2 - 1, Math.ceil((reach * 1.1 + 45) / cell));
     const nearHalf = nearCellsFar * cell;
 
     el("info").textContent = "Cargando el relieve…";
@@ -386,8 +397,24 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
       return mesh;
     };
 
+    /** El mosaico, o si no lo hay (muy cerca, o sin internet) el pedazo de uno más lejano, `up` niveles arriba. */
+    const tiles = new Map();
+    async function closest(zoom, x, y) {
+      for (let up = 0; ; up++) {
+        const url = imagery(zoom - up, x >> up, y >> up);
+        if (!tiles.has(url)) tiles.set(url, loadImage(url));
+        try {
+          return { image: await tiles.get(url), up };
+        } catch (error) {
+          if (up === 4 || zoom - up <= 1) throw error;
+        }
+      }
+    }
+
     /** La imagen de satélite de un cuadrado de `half` metros a cada lado, que se va completando. */
     function groundTexture(half, maxPixels) {
+      // Los mosaicos de los bordes se pasan un poco de esa medida.
+      maxPixels = Math.min(maxPixels, renderer.capabilities.maxTextureSize - 2 * TILE);
       let zoom = maxImageryZoom;
       const corners = (z) => [worldPixel(toLat(-half), toLon(-half), z), worldPixel(toLat(half), toLon(half), z)];
       while (zoom > 3) {
@@ -419,15 +446,13 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
       };
       for (let x = x0; x <= x1; x++) {
         for (let y = y0; y <= y1; y++) {
-          loadImage(imagery(zoom, x, y)).then(
-            (image) => {
-              if (disposed || mine !== version) return;
-              g.drawImage(image, (x - x0) * TILE, (y - y0) * TILE, TILE, TILE);
-              // Subir la imagen entera cuesta: de a varios mosaicos.
-              timer ||= setTimeout(refresh, 250);
-            },
-            () => {},
-          );
+          closest(zoom, x, y).then(({ image, up }) => {
+            if (disposed || mine !== version) return;
+            const [parts, side] = [2 ** up, image.width / 2 ** up];
+            g.drawImage(image, (x % parts) * side, (y % parts) * side, side, side, (x - x0) * TILE, (y - y0) * TILE, TILE, TILE);
+            // Subir la imagen entera cuesta: de a varios mosaicos.
+            timer ||= setTimeout(refresh, 250);
+          }, () => {});
         }
       }
       return {
@@ -448,7 +473,7 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
     addScenery(terrain(farHalf, FAR_CELLS, coarseAt, { hole: nearHalf, maxPixels: small ? 1536 : 2048, fade: true }));
     const nearCells = 2 * nearCellsFar * Math.max(1, Math.floor(NEAR_CELLS / (2 * nearCellsFar)));
     // En el borde, la misma altura que el suelo de lejos: que no quede una rendija.
-    addScenery(terrain(nearHalf, nearCells, (x, z, border) => (border ? coarseAt(x, z) : ground(x, z)), { maxPixels: small ? 2560 : 3072 }));
+    addScenery(terrain(nearHalf, nearCells, (x, z, border) => (border ? coarseAt(x, z) : ground(x, z)), { maxPixels: small ? 3072 : 4096 }));
 
     // ----- Ruta -----
     const heights = routeHeights(data.segments, (p) => ground(toX(p[1]), toZ(p[0])));
@@ -497,6 +522,7 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
       group.add(fatLines(route, { colors, width: 2.5, opacity: 0.95, order: 3 }));
       world.flown = fatLines(route, { color: COLORS.flown, width: 4, order: 4 });
       world.flown.geometry.instanceCount = 0;
+      world.flown.userData.empty = true;
       group.add(world.flown);
       world.step = fatLines([0, 0, 0, 0, 0, 0], { color: COLORS.flown, width: 4, order: 4 });
       group.add(world.step);
@@ -590,6 +616,7 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
       world.photos = new Points(geometry, new PointsMaterial({ map: photoTexture(), size: 11, sizeAttenuation: false, transparent: true, alphaTest: 0.3, depthWrite: false }));
       world.photos.renderOrder = 5;
       world.photos.frustumCulled = false;
+      world.photos.userData.empty = true;
       group.add(world.photos);
     }
 
@@ -608,9 +635,10 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
     scene.add(group);
     controls.maxDistance = farHalf * 1.2;
     setMode(mode, true);
+    fit();
+    // La primera vez, setState pone la cámara detrás del dron si se eligió «Seguir».
     if (state) setState(state);
     layout();
-    if (mode !== "camera") fit();
   }
 
   /** Los extremos de una lista larga sin pasarle miles de argumentos a Math.min. */
@@ -791,25 +819,59 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
       const walked = flat > 0 ? Math.hypot(x - world.toX(segment[2][1]), z - world.toZ(segment[2][0])) / flat : 0;
       const done = world.before[index] + (pieces > 1 ? Math.min(pieces - 1, Math.floor(walked * pieces)) : 0);
       world.flown.geometry.instanceCount = done;
+      world.flown.userData.empty = done === 0;
       const start = done < world.route.length / 6 && pieces ? world.route.slice(done * 6, done * 6 + 3) : [x, y, z];
       world.step.geometry.setPositions([...start, x, y, z]);
     }
     world.drop.geometry.setPositions([x, floor, z, x, Math.max(floor + 0.01, y), z]);
     world.spot.position.set(x, floor + 0.3, z);
     aimCone(world.at, heading, pitch);
-    if (world.photos) world.photos.geometry.setDrawRange(0, photos);
+    if (world.photos) {
+      world.photos.geometry.setDrawRange(0, photos);
+      world.photos.userData.empty = photos === 0;
+    }
     if (photos > shown && next.playing) flash();
     shown = photos;
 
-    if (mode === "follow" && previous) {
-      const move = world.at.clone().sub(previous);
-      camera.position.add(move);
-      controls.target.add(move);
+    if (mode === "follow") {
+      if (previous) shift(world.at.clone().sub(previous));
+      else chase();
+    } else if (mode === "free" && previous) {
+      keepInView();
     }
     const side = COMPASS[Math.round(heading / 45) % 8];
     el("info").textContent = `Mira al ${side} · cámara ${Math.round(pitch)}° · ${Math.max(0, Math.round(y - floor))} m sobre el suelo`.replace("-", "−");
     redraw();
   }
+
+  /** Mueve la vista sin girarla. */
+  function shift(move) {
+    camera.position.add(move);
+    controls.target.add(move);
+  }
+
+  /** Si el dron se sale de la parte libre, trae la vista hasta él, como en el mapa. */
+  function keepInView() {
+    if (pan || touching) return;
+    camera.updateMatrixWorld();
+    const p = world.at.clone().project(camera);
+    const [px, py] = [((p.x + 1) / 2) * size.width, ((1 - p.y) / 2) * size.height];
+    const area = free();
+    const margin = 16;
+    const inside = p.z < 1 && px > area.left + margin && px < area.left + area.width - margin && py > area.top + margin && py < area.top + area.height - margin;
+    if (!inside) pan = { move: world.at.clone().sub(controls.target), start: performance.now(), done: 0 };
+  }
+  let pan = null;
+  let touching = false;
+  /** La vista ya no es la que puso fit(): no se vuelve a encuadrar sola. */
+  let moved = false;
+  controls.addEventListener("start", () => {
+    touching = moved = true;
+    pan = null;
+  });
+  controls.addEventListener("end", () => {
+    touching = false;
+  });
 
   /** El destello de una foto. */
   function flash() {
@@ -834,6 +896,7 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
   /** Toda la ruta a la vista, desde el sur y un poco de lado. */
   function fit() {
     if (!world) return;
+    moved = false;
     const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
     for (let i = 0; i < world.route.length; i += 3) {
       for (let k = 0; k < 3; k++) {
@@ -846,7 +909,7 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
     const area = free();
     // Lo que se ve a cada lado del centro a 1 m, sin contar un margen ni, arriba, los datos y los números.
     const unit = Math.tan(rad(VIEW_FOV) / 2) / (size.height / 2);
-    const [above, below] = [INFO_SPACE + 40, 30];
+    const [above, below] = [infoSpace() + 40, 24];
     const across = Math.max(30, area.width / 2 - 36) * unit;
     const half = Math.max(30, (area.height - above - below) / 2) * unit;
     const [azimuth, tilt] = [rad(-22), rad(42)];
@@ -876,24 +939,42 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
     redraw();
   }
 
+  /** Desde dónde se miraba en «free» si se movió a mano, para volver ahí. Si no, se encuadra todo. */
+  let kept = null;
+
   function setMode(next, quiet = false) {
-    const again = next === mode;
+    const last = mode;
+    if (last === "free" && next !== last) kept = moved ? { position: camera.position.clone(), target: controls.target.clone() } : null;
     mode = next;
     controls.enabled = mode !== "camera";
     controls.enablePan = mode === "free";
     layout();
     if (quiet) return;
+    pan = null;
     if (mode === "follow") chase();
-    // Elegirla otra vez (o al salir de la cámara del dron) vuelve a encuadrar todo.
-    if (mode === "free" && (again || !cameraReady)) fit();
-    cameraReady = mode !== "camera";
+    if (mode === "free") {
+      // Elegirla otra vez vuelve a encuadrar todo.
+      if (kept && last !== mode) {
+        camera.position.copy(kept.position);
+        controls.target.copy(kept.target);
+        moved = true;
+      } else {
+        fit();
+      }
+    }
     redraw();
   }
-  let cameraReady = true;
 
   function render(now) {
     if (disposed) return;
     frame = requestAnimationFrame(render);
+    if (pan) {
+      const t = Math.min(1, (now - pan.start) / PAN_TIME);
+      const eased = t > 0 ? 1 - (1 - t) ** 3 : 0;
+      shift(pan.move.clone().multiplyScalar(eased - pan.done));
+      pan = t < 1 ? { ...pan, done: eased } : null;
+      redraw();
+    }
     if (controls.enabled) controls.update();
     const flashing = world?.flash && now - world.flash < 500;
     if (!dirty && !flashing) return;
@@ -912,7 +993,8 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
         }
       }
       // Desde la cámara del dron no se ven ni las líneas ni el dron: solo lo que saldría en la foto.
-      for (const part of world.marks) part.visible = !inside;
+      // Lo que todavía está vacío no se dibuja: WebGL avisa en cada cuadro.
+      for (const part of world.marks) part.visible = !inside && !part.userData.empty;
       const distance = camera.position.distanceTo(world.at);
       const scale = Math.max(1, (metersPerPixel(distance) * 46) / 0.5);
       world.drone.scale.setScalar(scale * (flashing ? 1.25 : 1));

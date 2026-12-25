@@ -207,7 +207,8 @@ const bingUrl = (z, x, y) => {
     const mask = 1 << (i - 1);
     quadkey += ((x & mask) ? 1 : 0) + ((y & mask) ? 2 : 0);
   }
-  return `https://ecn.t${(x + y) % 4}.tiles.virtualearth.net/tiles/a${quadkey}.jpeg?g=14000`;
+  // Más cerca que 19 no hay en todos lados: con n=z, donde falta no llega nada en vez de un cartel.
+  return `https://ecn.t${(x + y) % 4}.tiles.virtualearth.net/tiles/a${quadkey}.jpeg?g=14000${z > 19 ? "&n=z" : ""}`;
 };
 const BingLayer = L.TileLayer.extend({
   getTileUrl: ({ z, x, y }) => bingUrl(z, x, y),
@@ -4435,6 +4436,7 @@ async function setPreviewView(view) {
     preview.view3d = createView3d($("view3d"), {
       mode: preview.view,
       imagery: (z, x, y) => (layer === baseLayers.bing ? bingUrl(z, x, y) : L.Util.template(layer._url, { z, x, y })),
+      maxImageryZoom: layer === baseLayers.bing ? 20 : 19,
       elevation: (z, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`,
       credit: layer.getAttribution(),
     });
