@@ -3,7 +3,7 @@
 // para imprimirlos. Sin pantalla: los cálculos se prueban en Node.
 // Los puntos son [latitud, longitud]; las distancias en metros; los píxeles cuentan desde la esquina
 // de arriba a la izquierda (el centro del primer píxel es 0.5, 0.5), sin el giro del EXIF.
-import { CODES, SECTORS, codeOf, lookalike, mirrorTarget } from "./cct.js";
+import { CODES, METASHAPE, SECTORS, codeOf, lookalike, mirrorTarget } from "./cct.js";
 
 const rad = (d) => (d * Math.PI) / 180;
 const EARTH_RADIUS = 6371000;
@@ -497,8 +497,11 @@ export function toReadingsCsv(points, readings, problems) {
 
 // ---------- Imprimir ----------
 
-/** El dibujo que se imprime, en radios del círculo central: diámetro total 3.5 veces el del círculo. */
-export const PRINT_RING = [2.5, 3.5];
+/**
+ * El dibujo que se imprime, en radios del círculo central: diámetro total 3.5 veces el del círculo. Es el mismo de
+ * Metashape, que es el que mejor se lee cuando el sol quema el papel.
+ */
+export const PRINT_RING = METASHAPE;
 /** Papel blanco por fuera del anillo, en radios. */
 export const PRINT_MARGIN = 0.5;
 /** Píxeles de diámetro que debe tener el círculo central en la foto. */

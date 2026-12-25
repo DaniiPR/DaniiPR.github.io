@@ -264,7 +264,7 @@ test("el dibujo tiene un arco por cada grupo de sectores negros, y las hojas par
   assert.equal(targetPath(161, 10).match(/M/g).length, 3);
   assert.equal(targetPath(0, 10), "");
   // El primer sector empieza a las 3 en punto y sube: en el SVG, la y negativa.
-  assert.match(targetPath(1, 10), /ZM35 0A35 35 0 0 0 0 -35L0 -25/);
+  assert.match(targetPath(1, 10), /ZM35 0A35 35 0 0 0 0 -35L0 -22.5/);
   assert.match(sheetSvg(1, 45, 0, 0), /Círculo de 45 mm/);
   const shifts = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([c, r]) => /<g transform="translate\((\S+) (\S+)\)">/.exec(sheetSvg(1, 90, c, r)).slice(1).map(Number));
   assert.deepEqual(shifts.map((s) => s.map((v) => Math.round(v * 10) / 10)), [[10, 10], [-185.9, 10], [10, -249.4], [-185.9, -249.4]]);
