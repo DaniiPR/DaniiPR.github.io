@@ -117,6 +117,13 @@ for (const [name, component, lines, corners, photos, meters, seconds, hectares, 
   });
 }
 
+test("zonas excluidas por tiempo: lo que solo vale por distancia (AEB, frenar en cada foto) sigue sin contar", () => {
+  const plan = MapPlanner.plan(map(CENTER, { capturePriority: "time", photoType: "aeb3", captureSpeed: 1 }), FROM);
+  assert.equal(plan.photoCount, 152);
+  assert.equal(plan.captureSpeed, null);
+  near(plan.durationSeconds, 956.4, 0.01, "tiempo");
+});
+
 test("zonas excluidas: si no tocan la ruta, el mapa sale igual que sin ellas", () => {
   for (const changes of [{}, { capturePriority: "time" }, { pattern: "grid", gridPhotos: true }, { pattern: "oblique" }]) {
     const plain = MapPlanner.plan(map([], changes), FROM);

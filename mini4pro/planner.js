@@ -865,8 +865,9 @@ export const MapPlanner = {
     const path = mapPath(legs);
     const length = Geo.pathLength(path);
     // AEB solo por distancia (la cámara se pone en AEB así).
-    const byDistance = photos && (mission.capturePriority !== "time" || crossings || cut);
-    const captureSpeed = cameraStops ? 0 : byTime || !photos ? null : mission.captureSpeed;
+    const byDistance = photos && (mission.capturePriority !== "time" || crossings);
+    // Cortado con prioridad por tiempo, las fotos van por distancia pero sin AEB ni frenar.
+    const captureSpeed = cameraStops ? 0 : byDistance ? mission.captureSpeed : null;
     const draft = {
       legs,
       path,

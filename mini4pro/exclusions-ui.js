@@ -59,7 +59,17 @@ export function createExclusionEditor(app) {
   bar.querySelectorAll("button")[1].addEventListener("click", finish);
   document.body.append(bar);
 
-  const component = () => (drawing && app.selected()?.id === drawing.id ? app.selected() : null);
+  /** El mapa donde se dibuja, o null si no se está dibujando. */
+  function component() {
+    const c = drawing && app.selected();
+    if (!c || c.id !== drawing.id) return null;
+    // Deshacer puede quitar la zona que se dibujaba, o las de antes: ahí se deja de dibujar.
+    if (c.exclusions.length < drawing.index || (drawing.before && !c.exclusions[drawing.index])) {
+      drawing = null;
+      return null;
+    }
+    return c;
+  }
 
   /** Empieza a dibujar una zona nueva, o sigue la `index` que quedó a medias. */
   function start(index = null) {
@@ -80,8 +90,10 @@ export function createExclusionEditor(app) {
     if (unfinished) {
       app.editGeometry(() => c.exclusions.splice(index, 1));
       app.toast("Una zona excluida necesita al menos 3 esquinas", true);
+      rebuildPanel();
+    } else {
+      show();
     }
-    show();
   }
 
   /** Cancela: la zona vuelve a como estaba antes de dibujar (una nueva se quita). */
@@ -89,8 +101,12 @@ export function createExclusionEditor(app) {
     const c = component();
     const { index, before } = drawing ?? {};
     drawing = null;
-    if (c?.exclusions[index]) app.editGeometry(() => c.exclusions.splice(index, 1, ...(before ? [before] : [])));
-    show();
+    if (c?.exclusions[index]) {
+      app.editGeometry(() => c.exclusions.splice(index, 1, ...(before ? [before] : [])));
+      rebuildPanel();
+    } else {
+      show();
+    }
   }
 
   /** Al salir del mapa sin tocar Listo: lo dibujado queda, menos una zona a medias. */
@@ -133,9 +149,7 @@ export function createExclusionEditor(app) {
   /** El mensaje de arriba mientras se dibuja. Devuelve si se ve (y entonces la pista del mapa sobra). */
   function hint() {
     const c = component();
-    // Deshacer puede quitar la zona que se dibujaba, o las de antes: ahí se deja de dibujar.
-    if (c && (c.exclusions.length < drawing.index || (drawing.before && !c.exclusions[drawing.index]))) drawing = null;
-    if (!c || !drawing) {
+    if (!c) {
       bar.hidden = true;
       return false;
     }
