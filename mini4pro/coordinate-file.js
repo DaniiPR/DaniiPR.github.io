@@ -7,7 +7,7 @@
  * hay una manera de que caigan en Puerto Rico o cerca de la misión. En parte de la isla el norte y el
  * este del State Plane se parecen y las dos sirven: ahí queda ambiguous, y la pantalla lo pregunta.
  */
-import { Geodesy, US_FOOT, coordinateSystem } from "./geodesy.js?v=20261225u";
+import { Geodesy, US_FOOT, coordinateSystem } from "./geodesy.js?v=20261225v";
 
 /** Hasta cuántos puntos se leen de un archivo. */
 export const MAX_POINTS = 500;
@@ -40,11 +40,13 @@ const ROLES = [
   ["east", ["east", "easting", "este", "e"]],
   ["north", ["y"]],
   ["east", ["x"]],
-  ["elevation", ["elevation", "elev", "elevacion", "z", "cota", "altura", "height", "h", "altitude", "altitud", "alt", "ellipsoidal height", "ellipsoid height", "altura elipsoidal", "orthometric height", "ortho height", "altura ortometrica"]],
+  ["elevation", ["elevation", "elev", "elevacion", "z", "cota", "altura", "height", "h", "altitude", "altitud", "alt"]],
+  ["ellipsoid", ["ellipsoidal height", "ellipsoid height", "ellipsoidal elevation", "altura elipsoidal", "elevacion elipsoidal"]],
+  ["sea", ["orthometric height", "ortho height", "orthometric elevation", "altura ortometrica", "elevacion ortometrica", "msl", "elevation msl"]],
   ["check", ["check", "checkpoint", "check point", "comprobacion", "punto de comprobacion", "chequeo", "verificacion", "tipo", "type", "rol", "role", "uso"]],
   ["target", ["target", "blanco", "diana", "marker id", "target id", "numero de blanco"]],
-  ["description", ["description", "descripcion", "desc", "d", "code", "codigo", "nota", "notas", "note", "notes", "comment", "comentario"]],
-  ["name", ["name", "nombre", "punto", "pto", "point", "pt", "p", "pnt", "id", "label", "etiqueta", "marker", "marcador", "gcp", "station", "estacion", "point name", "point id", "nombre del punto", "no", "num", "numero", "number"]],
+  ["description", ["description", "descripcion", "desc", "d", "code", "codigo", "nota", "notas", "note", "notes", "comment", "comments", "comentario", "comentarios", "remark", "remarks", "observacion", "observaciones"]],
+  ["name", ["name", "nombre", "punto", "pto", "point", "pt", "p", "pnt", "id", "label", "etiqueta", "marker", "marcador", "gcp", "station", "estacion", "point name", "point id", "feature name", "nombre del punto", "no", "num", "numero", "number"]],
 ];
 
 const FEET = /(^|[^a-z])(us ?ft|ft ?us|us survey feet|us survey foot|sft|feet|foot|pies|pie|ft)(?![a-z])/;
@@ -118,11 +120,22 @@ function headerOf(fields) {
   const north = columns.latitude ?? columns.north;
   const east = columns.longitude ?? columns.east;
   if (north === undefined || east === undefined) return null;
-  return {
-    columns: { ...columns, north, east },
-    unit: units.north ?? units.east ?? null,
-    elevationUnit: units.elevation ?? null,
+  return { columns: { ...columns, north, east }, unit: units.north ?? units.east ?? null, units };
+}
+
+/**
+ * De qué columna sale la elevación, si el archivo trae las dos alturas: la que solo dice «elevación» es la
+ * que falta. wanted: «ellipsoid» o «sea», o null para dejar la de esa columna. Da {role, height}; height es
+ * null cuando no hay dos entre las que escoger.
+ */
+function heightOf({ elevation, ellipsoid, sea }, wanted) {
+  const roles = {
+    ellipsoid: ellipsoid !== undefined ? "ellipsoid" : elevation !== undefined ? "elevation" : null,
+    sea: sea !== undefined ? "sea" : elevation !== undefined ? "elevation" : null,
   };
+  if (!roles.ellipsoid || !roles.sea || roles.ellipsoid === roles.sea) return { role: roles.ellipsoid ?? roles.sea ?? "elevation", height: null };
+  const height = wanted ?? (roles.sea === "elevation" ? "sea" : "ellipsoid");
+  return { role: roles[height], height };
 }
 
 const CHECK_TEXT = /(^|[^a-z])(check|chk|comprob|chequeo|verific)/;
@@ -160,13 +173,14 @@ export const CoordinateFile = {
 
   /**
    * Los puntos de un archivo. near: por dónde queda la misión ([lat, lon]), para escoger entre dos
-   * maneras de leerlo. system, order («ne» = primero el norte o la latitud, «en» = al revés) y
-   * elevationUnit («m» o «ft»): lo que la persona cambió a mano, o null para que se averigüe.
+   * maneras de leerlo. system, order («ne» = primero el norte o la latitud, «en» = al revés),
+   * elevationUnit («m» o «ft») y height («ellipsoid» o «sea», si el archivo trae las dos alturas): lo que la
+   * persona cambió a mano, o null para que se averigüe.
    *
-   * Devuelve {points, system, order, elevationUnit, header, ambiguous, skipped, notes, has}. system es
-   * null si no se pudo reconocer. has: si el archivo trae elevación, comprobación y número de blanco.
+   * Devuelve {points, system, order, elevationUnit, height, header, ambiguous, skipped, notes, has}. system es
+   * null si no se pudo reconocer; height, si el archivo no trae las dos alturas. has: si el archivo trae elevación, comprobación y número de blanco.
    */
-  read(text, { near = null, system = null, order = null, elevationUnit = null } = {}) {
+  read(text, { near = null, system = null, order = null, elevationUnit = null, height: wantedHeight = null } = {}) {
     const lines = text.replace(/^\uFEFF/, "").replaceAll("\u00a0", " ").split(/\r\n|\r|\n/).map((line) => line.trim()).filter(Boolean);
     const notes = [];
     const codes = [...text.matchAll(/EPSG\W{1,6}(\d{4,5})/gi)].map((match) => Number(match[1]));
@@ -181,7 +195,7 @@ export const CoordinateFile = {
       const count = data.filter((line) => split(line, candidate).filter((field) => numberOf(field, candidate) !== null).length >= 2).length;
       if (count > best) [separator, best] = [candidate, count];
     }
-    const empty = { points: [], system: null, order: "ne", elevationUnit: "m", header: false, ambiguous: false, skipped: 0, notes, has: { elevation: false, check: false, target: false } };
+    const empty = { points: [], system: null, order: "ne", elevationUnit: "m", height: null, header: false, ambiguous: false, skipped: 0, notes, has: { elevation: false, check: false, target: false } };
     // Un .xlsx es un ZIP: empieza con PK.
     if (text.startsWith("PK\u0003\u0004")) return { ...empty, notes: ["Es un libro de Excel: ábrelo y guárdalo como CSV."] };
     if (!best) return empty;
@@ -195,6 +209,8 @@ export const CoordinateFile = {
     const first = parsed.findIndex(isData);
     const header = parsed.slice(0, first).map((row) => headerOf(row.fields)).filter(Boolean).at(-1) ?? null;
     const rows = parsed.slice(first).filter((row) => !row.comment);
+    const { role: heightRole, height: heightKind } = heightOf(header?.columns ?? {}, wantedHeight);
+    const saidUnit = header?.units[heightRole] ?? null;
 
     // Dónde pueden estar las dos coordenadas: donde dice el encabezado, o dos columnas seguidas de números.
     const places = header
@@ -223,7 +239,7 @@ export const CoordinateFile = {
         }
       }
     }
-    if (!candidates.length) return { ...empty, header: !!header, order: order ?? said ?? "ne", elevationUnit: elevationUnit ?? header?.elevationUnit ?? "m" };
+    if (!candidates.length) return { ...empty, header: !!header, order: order ?? said ?? "ne", elevationUnit: elevationUnit ?? saidUnit ?? "m", height: heightKind };
 
     const wanted = order ?? said ?? "ne";
     const rank = (c) => [order && c.order !== order ? 1 : 0, c.level, places.findIndex(([a]) => a === c.a), systems.indexOf(c.key), c.order === wanted ? 0 : 1];
@@ -245,13 +261,14 @@ export const CoordinateFile = {
     }
     if (chosen.west) notes.push("La longitud venía sin el signo menos: se tomó como oeste.");
 
-    const unit = elevationUnit ?? header?.elevationUnit ?? (chosen.key === "pr_ft" ? "ft" : "m");
+    const unit = elevationUnit ?? saidUnit ?? (chosen.key === "pr_ft" ? "ft" : "m");
     const columns = header?.columns;
     const points = [];
     const has = { elevation: false, check: columns?.check !== undefined, target: columns?.target !== undefined };
     const inColumn = { ...has };
     let skipped = 0;
     let repeated = 0;
+    const unknown = [];
     const used = new Set();
     for (const { fields, numbers } of rows) {
       const p = numbers[chosen.a] ?? null;
@@ -265,14 +282,18 @@ export const CoordinateFile = {
         notes.push(`El archivo tiene más de ${MAX_POINTS} puntos: se leyeron los primeros ${MAX_POINTS}.`);
         break;
       }
-      const height = columns ? numbers[columns.elevation] ?? null : numbers[chosen.b + 1] ?? null;
+      const height = columns ? numbers[columns[heightRole]] ?? null : numbers[chosen.b + 1] ?? null;
       const rest = columns ? [fields[columns.description] ?? ""] : fields.slice(chosen.b + (height === null ? 1 : 2));
       let name = columns ? fields[columns.name] ?? "" : fields.slice(0, chosen.a).join(" ").trim();
       // Sin nombre al principio puede venir al final: N, E, Z, nombre.
       if (!columns && !chosen.a) name = rest.find((field) => field && numberOf(field, separator) === null) ?? "";
+      // Un número de una hoja de cálculo: 3.0 es el 3.
+      name = name.replace(/^(\d+)\.0+$/, "$1");
       const words = `${name} ${rest.join(" ")}`;
       const check = inColumn.check ? isCheck(fields[columns.check] ?? "") : CHECK_TEXT.test(plain(words));
       const target = inColumn.target ? targetOf(fields[columns.target] ?? "") : targetInText(words);
+      const number = inColumn.target ? numberOf(fields[columns.target] ?? "", separator) : null;
+      if (target === null && number > MAX_TARGET) unknown.push(number);
       name = name.slice(0, NAME_LENGTH) || `GCP${points.length + 1}`;
       if (used.has(plain(name))) {
         repeated++;
@@ -294,8 +315,9 @@ export const CoordinateFile = {
       });
     }
     if (repeated) notes.push(repeated === 1 ? "Había un nombre repetido: se le puso un número." : `Había ${repeated} nombres repetidos: se les puso un número.`);
+    if (unknown.length) notes.push(unknown.length === 1 ? `El blanco ${unknown[0]} no existe: van del 1 al ${MAX_TARGET}.` : `${unknown.length} números de blanco no existen: van del 1 al ${MAX_TARGET}.`);
     if (skipped) notes.push(skipped === 1 ? "Una línea no se entendió y se saltó." : `${skipped} líneas no se entendieron y se saltaron.`);
-    return { points, system: chosen.key, order: chosen.order, elevationUnit: unit, header: !!header, ambiguous, skipped, notes, has };
+    return { points, system: chosen.key, order: chosen.order, elevationUnit: unit, height: heightKind, header: !!header, ambiguous, skipped, notes, has };
   },
 
   /**

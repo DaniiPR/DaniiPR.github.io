@@ -1,7 +1,7 @@
 // Baja la cuadrícula de alturas de la FAA y la guarda en este navegador: se pide una vez por lugar,
 // dura 7 días y sin conexión se usa lo guardado, aunque esté vencido (la revisión dice la fecha).
 // A la FAA solo se le manda el recuadro que se mira. Igual que FaaSource.kt de la app.
-import { FaaTiles } from "./faa.js?v=20261225u";
+import { FaaTiles } from "./faa.js?v=20261225v";
 
 const KEY = "mini4pro.faa.v1";
 /** Lo más que ocupa lo guardado (letras): el espacio del navegador es sobre todo para las misiones. */

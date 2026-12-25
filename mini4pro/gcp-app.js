@@ -1,8 +1,8 @@
 // La pantalla de la página de blancos: escoger las fotos y las coordenadas, buscar los blancos en otros hilos,
 // revisar lo leído y descargarlo. La lectura está en cct.js, los cálculos en gcp-photos.js, la ventana de
 // la foto en gcp-viewer.js y las hojas para imprimir en gcp-print.js.
-import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261225u";
-import { codeOf, mirrorTarget } from "./cct.js";
+import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261225v";
+import { codeOf, mirrorTarget } from "./cct.js?v=20261225v";
 import {
   GEOGRAPHIC,
   HEAD_BYTES,
@@ -11,6 +11,7 @@ import {
   dotSize,
   jpegInfo,
   judgeReadings,
+  linkTargets,
   missingTargets,
   missionsWithPoints,
   pageWarnings,
@@ -22,9 +23,10 @@ import {
   toOdmList,
   toReadingsCsv,
   unseenTargets,
-} from "./gcp-photos.js";
-import { setupPrint } from "./gcp-print.js";
-import { createViewer } from "./gcp-viewer.js";
+} from "./gcp-photos.js?v=20261225v";
+import { CoordinateFile } from "./coordinate-file.js?v=20261225v";
+import { setupPrint } from "./gcp-print.js?v=20261225v";
+import { createViewer } from "./gcp-viewer.js?v=20261225v";
 
 const LOCALE = "es-PR";
 const $ = (id) => document.getElementById(id);
@@ -45,6 +47,8 @@ const state = {
   projected: false,
   crs: "",
   pointsFrom: "",
+  /** La altura escogida, si el archivo trae las dos: «ellipsoid» o «sea». */
+  height: null,
   inverted: false,
   clockwise: false,
   search: null,
@@ -258,7 +262,7 @@ function startSearch(photos) {
 }
 
 function startWorker(search) {
-  const worker = new Worker(new URL("./cct-worker.js", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./cct-worker.js?v=20261225v", import.meta.url), { type: "module" });
   let photo = null;
   const finish = (result) => {
     if (state.search !== search) return;
@@ -399,7 +403,7 @@ const COLUMNS = [
 
 function savePoints() {
   try {
-    localStorage.setItem(STORE_KEY, JSON.stringify({ points: state.points, projected: state.projected, crs: state.crs, from: state.pointsFrom }));
+    localStorage.setItem(STORE_KEY, JSON.stringify({ points: state.points, projected: state.projected, crs: state.crs, from: state.pointsFrom, height: state.height }));
   } catch {
     // Sin permiso para guardar, la lista vale solo mientras la página está abierta.
   }
@@ -421,7 +425,9 @@ function loadSavedPoints() {
         elevation: numeric(p.elevation),
         check: p.check === true,
         target: codeOf(p.target) === null ? null : p.target,
+        ...(p.heights ? { heights: { ellipsoid: numeric(p.heights.ellipsoid), sea: numeric(p.heights.sea) } } : {}),
       }));
+    state.height = ["ellipsoid", "sea"].includes(saved.height) ? saved.height : null;
     state.crs = typeof saved.crs === "string" ? saved.crs : "";
     state.pointsFrom = typeof saved.from === "string" ? saved.from : "";
   } catch {
@@ -469,16 +475,18 @@ $("points-file").addEventListener("change", (event) => {
 async function loadCsv(file) {
   if (!$("points-dialog").open) $("points-button").click();
   try {
-    const { points, projected, problems } = parsePoints(await file.text());
-    setPoints(points, projected, file.name);
+    const text = CoordinateFile.decode(new Uint8Array(await file.arrayBuffer()));
+    const { points, projected, problems, height } = parsePoints(text, state.photos.find((p) => p.camera)?.camera.position ?? null);
+    setPoints(points, projected, file.name, height);
     message([`${plural(points.length, "punto", "puntos")} de ${file.name}.`, ...problems].join(" "), problems.length > 0);
   } catch (error) {
     message(error.message, true);
   }
 }
 
-function setPoints(points, projected, from) {
+function setPoints(points, projected, from, height = null) {
   state.points = points;
+  state.height = height;
   state.projected = projected;
   state.pointsFrom = from;
   pointsChanged();
@@ -497,16 +505,24 @@ $("points-add").addEventListener("click", () => {
   $("points-body").lastElementChild.querySelector("input").focus();
 });
 $("points-clear").addEventListener("click", () => {
-  const before = { points: state.points, projected: state.projected, from: state.pointsFrom };
+  const before = { points: state.points, projected: state.projected, from: state.pointsFrom, height: state.height };
   setPoints([], false, "");
   message("");
-  if (before.points.length) toast("Se borraron los puntos.", { undo: () => setPoints(before.points, before.projected, before.from) });
+  if (before.points.length) toast("Se borraron los puntos.", { undo: () => setPoints(before.points, before.projected, before.from, before.height) });
 });
 $("crs").addEventListener("change", (event) => {
   const code = /\d{4,6}/.exec(event.target.value)?.[0] ?? "";
   state.crs = code;
   event.target.value = code;
   pointsChanged();
+});
+
+/** Cambia todas las elevaciones a la otra altura del archivo; las escritas a mano se quedan. */
+$("height").addEventListener("change", (event) => {
+  for (const p of state.points) if (p.heights && p.elevation === p.heights[state.height]) p.elevation = p.heights[event.target.value];
+  state.height = event.target.value;
+  pointsChanged();
+  renderPoints();
 });
 
 const shownColumns = () => COLUMNS.filter((c) => c.projected === undefined || c.projected === state.projected);
@@ -540,6 +556,11 @@ function renderPoints() {
   $("points-clear").hidden = !state.points.length;
   $("crs-row").hidden = !state.projected;
   $("crs").value = state.crs;
+  const both = state.height ? state.points.filter((p) => p.heights?.ellipsoid != null && p.heights.sea != null).map((p) => Math.abs(p.heights.sea - p.heights.ellipsoid)) : [];
+  $("height-row").hidden = !both.length;
+  if (!both.length) return;
+  $("height").value = state.height;
+  $("height-note").textContent = `El archivo trae las dos y se diferencian por ${number(both.reduce((sum, d) => sum + d, 0) / both.length, 1)} m: usa la misma en todo el trabajo.`;
 }
 
 $("points-body").addEventListener("change", (event) => {
@@ -610,7 +631,10 @@ function judge() {
   const cameras = new Map(state.photos.filter((p) => p.camera).map((p) => [p.name, p.camera]));
   const twins = twinNames();
   const points = placedPoints();
-  return { points, twins, cameras, problems: judgeReadings(points, state.readings, cameras, twins) };
+  const problems = judgeReadings(points, state.readings, cameras, twins);
+  // Hasta que no se miran todas las fotos no se sabe bien dónde cae cada blanco.
+  const clear = state.search ? [] : state.readings.filter((r) => !["gemelas", "repetido", "dibujo"].includes(problems.get(r.id)));
+  return { points, twins, cameras, problems, links: linkTargets(points, clear, cameras) };
 }
 
 function update() {
@@ -640,22 +664,40 @@ function updatePhotosStep() {
   setStep("step-photos", parts.join(" · "), "done");
 }
 
-function updateWarnings({ points, problems, twins }) {
+function updateWarnings({ points, problems, twins, links }) {
   const list = pageWarnings({
     points,
     readings: state.readings,
     problems,
+    links,
     twins,
     turned: state.photos.filter((p) => (p.info?.orientation ?? 1) !== 1).length,
     searched: !state.search && state.photos.some((p) => p.status === "lista"),
   });
   $("warnings").innerHTML = list
-    .map((w) => `<div class="ppk-warning gcp-warning"><svg><use href="#i-warn" /></svg><span>${escape(w.text)}</span>${w.kind === "espejo" ? `<button class="button outline small" type="button" data-flip>Cambiar el sentido</button>` : ""}</div>`)
+    .map((w) => `<div class="ppk-warning gcp-warning"><svg><use href="#i-warn" /></svg><span>${escape(w.text)}</span>${w.kind === "espejo" ? `<button class="button outline small" type="button" data-flip>Cambiar el sentido</button>` : ["enlazar", "cambiados"].includes(w.kind) ? `<button class="button outline small" type="button" data-link>${w.kind === "enlazar" ? "Ponerles su número" : "Corregir los números"}</button>` : ""}</div>`)
     .join("");
 }
 $("warnings").addEventListener("click", (event) => {
   if (event.target.closest("[data-flip]")) setClockwise(!state.clockwise);
+  if (event.target.closest("[data-link]")) linkPoints();
 });
+
+/** Le pone a cada punto el número del blanco que salió ahí en las fotos. */
+function linkPoints() {
+  const { points, links } = judge();
+  const before = state.points.map((p) => p.target);
+  const numbers = new Set(links.map((l) => l.target));
+  for (const p of state.points) if (numbers.has(p.target)) p.target = null;
+  for (const { point, target } of links) points[point].target = target;
+  pointsChanged();
+  toast(`${plural(links.length, "punto enlazado", "puntos enlazados")} con su blanco.`, {
+    undo: () => {
+      state.points.forEach((p, i) => (p.target = before[i] ?? null));
+      pointsChanged();
+    },
+  });
+}
 
 /** El recorte con su marca: una cruz en el centro y el borde del círculo. */
 function cropHtml(r) {

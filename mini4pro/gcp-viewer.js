@@ -1,8 +1,8 @@
 // La ventana de una foto en la página de blancos: acercarse, marcar un blanco a mano o mover el centro de uno
 // leído. Los píxeles que se guardan son los de la foto original, no los de la pantalla.
-import { centerNear, codeOf, detectTargets } from "./cct.js";
-import { targetPath } from "./gcp-photos.js";
-import { cropAround, openPhoto } from "./photo-pixels.js";
+import { centerNear, codeOf, detectTargets } from "./cct.js?v=20261225v";
+import { targetPath } from "./gcp-photos.js?v=20261225v";
+import { cropAround, openPhoto } from "./photo-pixels.js?v=20261225v";
 
 const $ = (id) => document.getElementById(id);
 /** Ancho de la copia pequeña con que se dibuja la foto entera: mover 48 MP en cada cuadro es lento. */

@@ -3,7 +3,8 @@
 // para imprimirlos. Sin pantalla: los cálculos se prueban en Node.
 // Los puntos son [latitud, longitud]; las distancias en metros; los píxeles cuentan desde la esquina
 // de arriba a la izquierda (el centro del primer píxel es 0.5, 0.5), sin el giro del EXIF.
-import { CODES, LIMITS, METASHAPE, SECTORS, codeOf, lookalike, mirrorTarget } from "./cct.js";
+import { CODES, LIMITS, METASHAPE, SECTORS, codeOf, lookalike, mirrorTarget } from "./cct.js?v=20261225v";
+import { CoordinateFile } from "./coordinate-file.js?v=20261225v";
 
 const rad = (d) => (d * Math.PI) / 180;
 const EARTH_RADIUS = 6371000;
@@ -60,11 +61,38 @@ function splitLine(line, separator) {
 }
 
 /**
- * Las coordenadas de un CSV `name,lat,lon,elevation,check,target` (o con este y norte en vez de latitud y
- * longitud, si están en un sistema proyectado). Los encabezados pueden estar en español o en
- * inglés y en cualquier orden; sin encabezado, se toman en ese orden. Da {points, projected, problems}.
+ * Las coordenadas de un archivo: las lee CoordinateFile, como en los Puntos de control de una misión, y salen en
+ * latitud y longitud. Si no reconoce el sistema pero el encabezado dice este y norte, se quedan como vienen
+ * (`projected`) y la persona escribe el EPSG. `near`: por dónde se tomaron las fotos. Da {points, projected,
+ * problems, height}; si el archivo trae las dos alturas, `height` es la que se tomó («ellipsoid» o «sea») y cada
+ * punto las tiene en `heights`.
  */
-export function parsePoints(text) {
+export function parsePoints(text, near = null) {
+  const read = CoordinateFile.read(String(text), { near });
+  if (!read.points.length || !read.system || read.ambiguous) return parseProjected(text);
+  const other = read.height && CoordinateFile.read(String(text), { near, height: read.height === "sea" ? "ellipsoid" : "sea" }).points;
+  return {
+    points: read.points.map((p, i) => ({
+      name: p.name,
+      position: p.position,
+      x: null,
+      y: null,
+      elevation: p.elevation,
+      check: p.check,
+      target: p.target ?? targetOfPoint(p.name),
+      ...(other ? { heights: { [read.height]: p.elevation, [read.height === "sea" ? "ellipsoid" : "sea"]: other[i].elevation } } : {}),
+    })),
+    projected: false,
+    problems: read.notes,
+    height: read.height,
+  };
+}
+
+/** Un nombre que solo es un número suele ser el orden en que se midió, no el blanco: 3 no es el blanco 3. */
+const targetOfPoint = (name) => (/^\d+$/.test(name) ? null : targetFromName(name));
+
+/** El este y el norte de un sistema que la app no conoce, con sus encabezados en cualquier orden. */
+function parseProjected(text) {
   const lines = String(text).replace(/^\uFEFF/, "").split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith("#"));
   if (!lines.length) throw new Error("El archivo está vacío.");
   const separator = [";", "\t", ","].find((s) => lines[0].includes(s)) ?? " ";
@@ -105,11 +133,11 @@ export function parsePoints(text) {
       y: projected ? a : null,
       elevation: number(v[at.elevation]),
       check: YES.has(plain(v[at.check])),
-      target: n !== null ? (codeOf(n) === null ? null : n) : targetFromName(name),
+      target: n !== null ? (codeOf(n) === null ? null : n) : targetOfPoint(name),
     });
   });
   if (!points.length) throw new Error("El archivo no trae puntos con coordenadas.");
-  return { points, projected, problems };
+  return { points, projected, problems, height: null };
 }
 
 /** Un punto leído de una misión guardada, tolerando datos raros; null si no tiene posición. */
@@ -405,6 +433,73 @@ export function judgeReadings(points, readings, cameras, twins = new Set()) {
   return result;
 }
 
+/** Lo más que el GPS del dron corre un vuelo entero (m). */
+const MAX_SHIFT = 15;
+
+/**
+ * Qué blanco está en cada punto medido, según dónde salen en las fotos: para cuando la lista no trae los números, o
+ * los trae cambiados. El GPS del dron se equivoca por metros, pero casi lo mismo en todas las fotos de un vuelo: se
+ * busca cómo correr todos los blancos juntos para que cada uno caiga en un punto.
+ * Da [{target, point, meters}] (`point`: su lugar en la lista), o [] si no hay una sola manera clara.
+ */
+export function linkTargets(points, readings, cameras) {
+  const seen = new Map();
+  const altitudes = [];
+  for (const r of readings) {
+    const camera = cameras.get(r.photo);
+    const ground = camera?.known ? pixelGround(camera, r.x, r.y) : null;
+    if (!ground) continue;
+    if (!seen.has(r.target)) seen.set(r.target, []);
+    seen.get(r.target).push(ground);
+    altitudes.push(camera.altitude);
+  }
+  const placed = points.map((p, point) => ({ point, position: p.position })).filter((p) => p.position);
+  if (seen.size < 3 || placed.length < 3) return [];
+  const [lat0, lon0] = placed[0].position;
+  const meters = ([lat, lon]) => ({ x: rad(lon - lon0) * Math.cos(rad(lat0)) * EARTH_RADIUS, y: rad(lat - lat0) * EARTH_RADIUS });
+  const spots = [...seen].map(([target, all]) => ({ target, ...meters([median(all.map((g) => g[0])), median(all.map((g) => g[1]))]) }));
+  const marks = placed.map((p) => ({ point: p.point, ...meters(p.position) }));
+  // Lo que un blanco puede quedar lejos de su punto después de correrlos: más alto, más se nota la inclinación.
+  const limit = Math.max(1.5, 0.05 * median(altitudes));
+
+  /** Con los blancos corridos así, el más cercano con el más cercano, uno a uno. */
+  const pairUp = (shift) => {
+    const near = [];
+    for (const spot of spots) {
+      for (const mark of marks) {
+        const d = Math.hypot(spot.x + shift.x - mark.x, spot.y + shift.y - mark.y);
+        if (d <= limit) near.push({ spot, mark, d });
+      }
+    }
+    const used = new Set();
+    return near.sort((a, b) => a.d - b.d).filter(({ spot, mark }) => !used.has(spot) && !used.has(mark) && used.add(spot).add(mark));
+  };
+  const mean = (list) => list.reduce((sum, v) => sum + v, 0) / list.length;
+  const ways = new Map();
+  for (const spot of spots) {
+    for (const mark of marks) {
+      let shift = { x: mark.x - spot.x, y: mark.y - spot.y };
+      if (Math.hypot(shift.x, shift.y) > MAX_SHIFT) continue;
+      let pairs = pairUp(shift);
+      for (let i = 0; i < 3; i++) {
+        shift = { x: mean(pairs.map((p) => p.mark.x - p.spot.x)), y: mean(pairs.map((p) => p.mark.y - p.spot.y)) };
+        const next = pairUp(shift);
+        if (next.length < pairs.length) break;
+        pairs = next;
+      }
+      const key = pairs.map((p) => `${p.spot.target}:${p.mark.point}`).sort().join();
+      ways.set(key, { pairs, shift, error: Math.sqrt(mean(pairs.map((p) => p.d ** 2))) });
+    }
+  }
+  const [best, next] = [...ways.values()].sort((a, b) => b.pairs.length - a.pairs.length || a.error - b.error);
+  if (!best || best.pairs.length < 3 || best.pairs.length <= Math.min(spots.length, marks.length) / 2) return [];
+  if (next && next.pairs.length === best.pairs.length && next.error < best.error + limit / 2) return [];
+  return best.pairs
+    .filter(({ spot, mark, d }) => marks.every((m) => m === mark || Math.hypot(spot.x + best.shift.x - m.x, spot.y + best.shift.y - m.y) > d + limit))
+    .map(({ spot, mark, d }) => ({ target: spot.target, point: mark.point, meters: d }))
+    .sort((a, b) => a.point - b.point);
+}
+
 /** Problemas que se arreglan mirando la foto: esas lecturas van a «Por revisar». */
 export const TO_REVIEW = new Set(["repetido", "dibujo", "lejos", "común"]);
 
@@ -480,9 +575,10 @@ const few = (names, max = 4) => (names.length > max ? `${names.slice(0, max).joi
 
 /**
  * Lo que hay que saber antes de descargar: [{kind, text}], lo más grave primero. `problems` es lo de
- * judgeReadings; `turned`, cuántas fotos traen un giro en el EXIF; `searched`, si ya se buscó en todas.
+ * judgeReadings; `turned`, cuántas fotos traen un giro en el EXIF; `searched`, si ya se buscó en todas; `links`,
+ * lo de linkTargets.
  */
-export function pageWarnings({ points, readings, problems, twins = new Set(), turned = 0, searched = true }) {
+export function pageWarnings({ points, readings, problems, links = [], twins = new Set(), turned = 0, searched = true }) {
   const out = [];
   const add = (kind, text) => out.push({ kind, text });
   const byTarget = pointsByTarget(points);
@@ -490,6 +586,18 @@ export function pageWarnings({ points, readings, problems, twins = new Set(), tu
   if (points.length && readings.length && looksMirrored(points, readings.map((r) => r.target))) {
     add("espejo", "Los números leídos no están en tu lista, pero sí los que salen contando los sectores al revés. Compara un blanco con el número de su hoja y, si no es el mismo, cambia el sentido del código.");
   }
+  const fresh = links.filter((l) => points[l.point].target !== l.target);
+  if (fresh.length) {
+    const wrong = fresh.filter((l) => points[l.point].target !== null);
+    const say = (l) => `el ${l.target} es «${points[l.point].name}»`;
+    add(
+      wrong.length ? "cambiados" : "enlazar",
+      wrong.length
+        ? `Revisa los números de tu lista: ${few(wrong.map((l) => `«${points[l.point].name}» dice ${points[l.point].target} y en las fotos ahí está el ${l.target}`), 6)}.`
+        : `Por dónde salen en las fotos, ${few(fresh.map(say), 8)}.`,
+    );
+  }
+  const linked = new Set(fresh.flatMap((l) => [l.target, points[l.point]]));
   for (const t of repeatedTargets(points)) {
     const names = points.filter((p) => p.target === t).map((p) => p.name);
     add("dos puntos", `${list(names)} tienen el mismo blanco, el ${t}. No se usa hasta que cada uno tenga su número.`);
@@ -498,10 +606,10 @@ export function pageWarnings({ points, readings, problems, twins = new Set(), tu
   if (!points.length) {
     if (readings.length) add("puntos", "Faltan las coordenadas de los blancos: sin ellas solo se puede descargar el CSV de lecturas.");
   } else {
-    const missing = [...new Set(readings.filter((r) => problems.get(r.id) === "sin coordenadas").map((r) => r.target))].sort((a, b) => a - b);
+    const missing = [...new Set(readings.filter((r) => problems.get(r.id) === "sin coordenadas").map((r) => r.target))].filter((t) => !linked.has(t)).sort((a, b) => a - b);
     if (missing.length) add("sin coordenadas", `${missing.length === 1 ? "El blanco" : "Los blancos"} ${list(missing)} no ${missing.length === 1 ? "tiene" : "tienen"} coordenadas en tu lista: no ${missing.length === 1 ? "va" : "van"} en el archivo de WebODM.`);
-    const unnumbered = points.filter((p) => p.target === null).map((p) => p.name);
-    if (unnumbered.length) add("sin número", `Sin número de blanco: ${few(unnumbered)}. Escríbelo en las coordenadas para poder unirlos con las fotos.`);
+    const unnumbered = points.filter((p) => p.target === null && !linked.has(p)).map((p) => p.name);
+    if (unnumbered.length) add("sin número", `Sin número de blanco: ${few(unnumbered)}. ${readings.length ? "Escríbelo en las coordenadas para poder unirlos con las fotos." : "Al buscar en las fotos se ve cuál es cada uno, si traen la posición del dron; si no, escríbelo en las coordenadas."}`);
     const flat = points.filter((p) => p.target !== null && p.elevation === null).map((p) => p.name);
     if (flat.length) add("sin elevación", `Sin elevación: ${few(flat)}. No ${flat.length === 1 ? "va" : "van"} en el archivo de WebODM, que la necesita.`);
   }

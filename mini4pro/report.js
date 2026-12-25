@@ -7,9 +7,9 @@ import {
   ORBIT_HEADINGS, PANO_TYPES, PHOTO_FORMATS, PHOTO_TYPES, PlanPlanner, RouteCheck, Scene3d, Sun, TerrainFollow, TerrainMissingError,
   VIDEO_RESOLUTIONS, WaypointRuns, Weather, ZonePlanner, cameraFor, captureInterval, compass, componentName, droneOf, formatDuration,
   highestAltitude, isKnown, lowestAltitude, neverFlies, num, photoSizeLabel, projection, targetOf, transitPath, typeName, zoneHeights,
-} from "./planner.js?v=20261225u";
-import { FaaCeiling } from "./faa.js?v=20261225u";
-import { GroundControl } from "./ground-control.js?v=20261225u";
+} from "./planner.js?v=20261225v";
+import { FaaCeiling } from "./faa.js?v=20261225v";
+import { GroundControl } from "./ground-control.js?v=20261225v";
 
 const KMH = 3.6;
 const MB = 1e6;

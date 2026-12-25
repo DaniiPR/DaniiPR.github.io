@@ -19,9 +19,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="styles.css?v=20261225u" />
-    <link rel="stylesheet" href="ppk.css?v=20261028a" />
-    <link rel="stylesheet" href="gcp.css?v=20261225a" />
+    <link rel="stylesheet" href="styles.css?v=20261225v" />
+    <link rel="stylesheet" href="ppk.css?v=20261225v" />
+    <link rel="stylesheet" href="gcp.css?v=20261225v" />
   </head>
   <body class="ppk-page gcp-page">
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -225,6 +225,14 @@
         <span>Sistema de coordenadas (código EPSG)</span>
         <input id="crs" type="text" inputmode="numeric" autocomplete="off" placeholder="Por ejemplo 32619 (UTM 19 norte)" />
       </label>
+      <label class="field gcp-crs" id="height-row" hidden>
+        <span>Altura</span>
+        <select id="height">
+          <option value="ellipsoid">Sobre el elipsoide (la del GPS)</option>
+          <option value="sea">Sobre el nivel del mar</option>
+        </select>
+        <small id="height-note" class="fine"></small>
+      </label>
       <div class="dialog-actions">
         <button id="points-clear" class="button text" type="button">Borrar todos</button>
         <span class="spacer"></span>
@@ -260,6 +268,6 @@
     <div id="toast" class="toast gcp-toast" hidden><span id="toast-text"></span><button id="toast-undo" class="button text small" type="button" hidden>Deshacer</button></div>
     <div id="drop-veil" class="gcp-veil" hidden>Suelta las fotos</div>
 
-    <script type="module" src="gcp-app.js?v=20261225a"></script>
+    <script type="module" src="gcp-app.js?v=20261225v"></script>
   </body>
 </html>

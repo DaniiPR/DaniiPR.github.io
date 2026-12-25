@@ -8,6 +8,7 @@ import {
   expectedPixel,
   jpegInfo,
   judgeReadings,
+  linkTargets,
   looksMirrored,
   dotSize,
   missingTargets,
@@ -60,19 +61,72 @@ test("sin encabezado toma el orden de siempre, y el número sale del nombre", ()
 });
 
 test("acepta coordenadas proyectadas con sus encabezados, y no las confunde con latitud y longitud", () => {
-  const { points, projected } = parsePoints("nombre\teste\tnorte\tz\ttarget\nA\t200000.5\t2010000.25\t5\t3\n");
+  const { points, projected } = parsePoints("nombre\teste\tnorte\tz\ttarget\nA\t440000.5\t4470000.25\t5\t3\n");
   assert.equal(projected, true);
-  assert.deepEqual(points, [{ name: "A", position: null, x: 200000.5, y: 2010000.25, elevation: 5, check: false, target: 3 }]);
-  assert.throws(() => parsePoints("name,lat,lon\nA,2010000,200000\n"), /no son latitud y longitud/);
+  assert.deepEqual(points, [{ name: "A", position: null, x: 440000.5, y: 4470000.25, elevation: 5, check: false, target: 3 }]);
+  // Las de Puerto Rico se convierten solas.
+  const island = parsePoints("nombre,este,norte\nA,200000.5,2010000.25\n");
+  assert.equal(island.projected, false);
+  assert.ok(Math.abs(island.points[0].position[0] - 18.16) < 0.01 && Math.abs(island.points[0].position[1] + 65.836) < 0.01);
+  assert.throws(() => parsePoints("name,lat,lon\nA,4470000,440000\n"), /no son latitud y longitud/);
   assert.throws(() => parsePoints("nombre,color,forma,tamaño\nA,rojo,redondo,grande\n"), /No encuentro las columnas/);
   assert.throws(() => parsePoints("\n\n"), /vacío/);
+});
+
+test("un CSV de receptor GNSS: las dos alturas, y un nombre que es un número no es un blanco", () => {
+  const text = "ID,Remarks,Latitude,Longitude,Elevation,Ortho Height\n1.0,,18.2,-65.9,-14.5,27.9\n2.0,target 31,18.2001,-65.9,-14.4,28\n";
+  const { points, height } = parsePoints(text);
+  assert.equal(height, "ellipsoid");
+  assert.deepEqual(points.map((p) => [p.name, p.target, p.elevation, p.heights]), [
+    ["1", null, -14.5, { ellipsoid: -14.5, sea: 27.9 }],
+    ["2", 31, -14.4, { ellipsoid: -14.4, sea: 28 }],
+  ]);
+});
+
+test("qué blanco es cada punto, por dónde salen en las fotos", () => {
+  const spot = (x, y) => [18.2 + y / 111194.93, -65.9 + x / 111194.93 / Math.cos((18.2 * Math.PI) / 180)];
+  const places = [[0, 0], [9, 0.5], [1, 9], [8, 16], [17, 11]];
+  const point = (i, target = null) => ({ name: `${i + 1}`, position: spot(...places[i]), elevation: 3, check: false, target });
+  const points = places.map((_, i) => point(i));
+  const real = [31, 1, 125, 5, 159];
+  // Doce fotos con el GPS corrido unos 3 m para el mismo lado y el rumbo un poco torcido.
+  const cameras = new Map();
+  const readings = [];
+  for (let n = 0; n < 12; n++) {
+    const [x, y] = [(n % 4) * 6, Math.floor(n / 4) * 7];
+    const wobble = ((n * 7) % 5) - 2;
+    const camera = { position: spot(x, y), altitude: 20, yaw: 30 * n, pitch: -90, width: 4032, height: 3024, focal: 2800, known: true };
+    cameras.set(`f${n}`, { ...camera, position: spot(x + 1.1 + wobble * 0.2, y - 2.8 + wobble * 0.3), yaw: camera.yaw + wobble });
+    real.forEach((target, i) => {
+      const at = expectedPixel(camera, points[i].position);
+      if (at && at[0] > 0 && at[1] > 0 && at[0] < 4032 && at[1] < 3024) readings.push({ id: readings.length, photo: `f${n}`, target, x: at[0], y: at[1] });
+    });
+  }
+  const numbers = (list) => linkTargets(list, readings, cameras).map((l) => [list[l.point].name, l.target]);
+  assert.deepEqual(numbers(points), real.map((t, i) => [`${i + 1}`, t]));
+  // Aunque sobre un punto que no se marcó y falte otro.
+  assert.deepEqual(numbers([...points.slice(1), { ...points[0], name: "lejos", position: spot(60, 60) }]), [["2", 1], ["3", 125], ["4", 5], ["5", 159]]);
+  // Dos puntos a menos de un metro no se distinguen, y con dos blancos no basta.
+  assert.deepEqual(numbers([...points, { ...points[4], name: "pegado", position: spot(17.6, 11) }]).map(([, t]) => t), [31, 1, 125, 5]);
+  assert.deepEqual(linkTargets(points, readings.filter((r) => [31, 1].includes(r.target)), cameras), []);
+  // En una fila de puntos iguales, tres blancos seguidos pueden ser unos u otros: se deja a la persona.
+  const row = [0, 1, 2, 3].map((i) => ({ name: `${i}`, position: spot(i * 6, 0), target: null }));
+  const line = [0, 1, 2].map((i) => ({ id: i, photo: "a", target: 10 + i, x: 2016 + (i * 6 - 6) * 140, y: 1512 }));
+  assert.deepEqual(linkTargets(row, line, new Map([["a", { position: spot(6, 0), altitude: 20, yaw: 0, pitch: -90, width: 4032, height: 3024, focal: 2800, known: true }]])), []);
+
+  const none = new Map(readings.map((r) => [r.id, "sin coordenadas"]));
+  const kinds = (list) => pageWarnings({ points: list, readings, problems: none, links: linkTargets(list, readings, cameras) }).map((w) => w.kind);
+  assert.deepEqual(kinds(points).slice(0, 1), ["enlazar"]);
+  assert.ok(!kinds(points).includes("sin número"));
+  assert.deepEqual(kinds(places.map((_, i) => point(i, [31, 125, 1, 5, 159][i]))).slice(0, 1), ["cambiados"]);
+  assert.ok(!kinds(places.map((_, i) => point(i, real[i]))).some((k) => ["enlazar", "cambiados"].includes(k)));
 });
 
 test("un blanco que no existe y una línea sin coordenadas se dicen, sin perder lo demás", () => {
   const { points, problems } = parsePoints("name,lat,lon,target\nA,18.18,-65.82,200\nB,,,3\nC,18.18,-65.82,4\n");
   assert.deepEqual(points.map((p) => [p.name, p.target]), [["A", null], ["C", 4]]);
   assert.equal(problems.length, 2);
-  assert.match(problems.join(" "), /blanco 200 no existe.*Línea 3/);
+  assert.match(problems.join(" "), /blanco 200 no existe.*Una línea no se entendió/);
 });
 
 test("saca los puntos de control de las misiones guardadas, y lo dañado no estorba", () => {

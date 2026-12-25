@@ -110,6 +110,23 @@ test("un CSV de Metashape con su sistema", () => {
   assert.deepEqual(read.points, [point("target 12", [18.220833333, -66.590149111], 100.1, false, 12)]);
 });
 
+test("las dos alturas de un receptor GNSS: se dice cuál se tomó y se puede cambiar", () => {
+  const text = "ID,Remarks,Latitude,Longitude,Elevation,Ortho Height\n1.0,target 125,18.2,-65.9,75.396,117.4\n2.0,,18.2001,-65.9,75.4,117.5\n";
+  const read = CoordinateFile.read(text);
+  assert.equal(read.height, "ellipsoid");
+  assert.deepEqual(read.points.map((p) => [p.name, p.elevation, p.target]), [["1", 75.396, 125], ["2", 75.4, null]]);
+  const sea = CoordinateFile.read(text, { height: "sea" });
+  assert.equal(sea.height, "sea");
+  assert.deepEqual(sea.points.map((p) => p.elevation), [117.4, 117.5]);
+  // Donde la otra es la elipsoidal, «Elevation» es la del nivel del mar.
+  const other = "Name,Easting,Northing,Elevation,Description,Longitude,Latitude,Ellipsoidal height\nA,200000,2010000,28,blanco 5,-65.9,18.2,-14\n";
+  assert.deepEqual([null, "sea", "ellipsoid"].map((height) => CoordinateFile.read(other, { height })).map((r) => [r.height, r.points[0].elevation, r.points[0].target]), [["sea", 28, 5], ["sea", 28, 5], ["ellipsoid", -14, 5]]);
+  // Con una sola no hay nada que escoger.
+  const one = CoordinateFile.read("name,lat,lon,ortho_height_ft\nA,18.2,-65.9,100\n", { height: "ellipsoid" });
+  assert.deepEqual([one.height, one.elevationUnit, one.points[0].elevation], [null, "ft", 30.480061]);
+  assert.deepEqual(CoordinateFile.read("name,lat,lon,target\nA,18.2,-65.9,200\nB,18.2,-65.91,0\n").notes, ["El blanco 200 no existe: van del 1 al 161."]);
+});
+
 test("lo que viene raro se arregla y se dice", () => {
   const swapped = CoordinateFile.read("name,lat,lon\nX,-66.59,18.22\n");
   assert.deepEqual(swapped.points, [point("X", [18.22, -66.59])]);

@@ -6,10 +6,10 @@
  * `editor` son las piezas del editor (app.js) que usa: el mapa, los puntos que se arrastran y los
  * campos del panel.
  */
-import { Geo, compass, componentPoints, neverFlies, newControlPoint, nextControlName, num } from "./planner.js?v=20261225u";
-import { CoordinateFile, MAX_BYTES, MAX_TARGET, trimmed } from "./coordinate-file.js?v=20261225u";
-import { COORDINATE_SYSTEMS, Geodesy, coordinateSystem } from "./geodesy.js?v=20261225u";
-import { GroundControl } from "./ground-control.js?v=20261225u";
+import { Geo, compass, componentPoints, neverFlies, newControlPoint, nextControlName, num } from "./planner.js?v=20261225v";
+import { CoordinateFile, MAX_BYTES, MAX_TARGET, trimmed } from "./coordinate-file.js?v=20261225v";
+import { COORDINATE_SYSTEMS, Geodesy, coordinateSystem } from "./geodesy.js?v=20261225v";
+import { GroundControl } from "./ground-control.js?v=20261225v";
 
 /** Más lejos que esto, los nombres se encimarían: se quitan, y más lejos todavía el blanco se encoge. */
 const NAMES_ZOOM = 16;
@@ -372,7 +372,7 @@ export function createControlPoints(editor) {
 
   function importDialog(component) {
     const near = missionCenter();
-    const chosen = { system: null, order: null, elevationUnit: null };
+    const chosen = { system: null, order: null, elevationUnit: null, height: null };
     let text = "";
     let result = null;
     let replace = false;
@@ -396,7 +396,7 @@ export function createControlPoints(editor) {
 
         const load = (value) => {
           text = value;
-          Object.assign(chosen, { system: null, order: null, elevationUnit: null });
+          Object.assign(chosen, { system: null, order: null, elevationUnit: null, height: null });
           update();
         };
         file.addEventListener("change", async () => {
@@ -455,7 +455,21 @@ export function createControlPoints(editor) {
               change("elevationUnit"),
             ),
           );
+          if (read.height) {
+            const height = selectField(
+              "Altura",
+              [
+                ["ellipsoid", "Sobre el elipsoide (la del GPS)"],
+                ["sea", "Sobre el nivel del mar"],
+              ],
+              read.height,
+              change("height"),
+            );
+            height.classList.add("whole");
+            grid.append(height);
+          }
           out.append(grid);
+          if (read.height) out.append(el("p", "fine", "El archivo trae las dos alturas y se diferencian por decenas de metros: usa la misma en todo el trabajo."));
           if (read.system) out.append(el("p", "fine", coordinateSystem(read.system).detail));
           // Sin saber cuál va primero, los puntos que saldrían pueden no ser los del archivo.
           if (read.points.length && !undecided) {
