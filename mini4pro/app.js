@@ -69,10 +69,12 @@ import {
   formatDuration,
   hasGeometry,
   isKnown,
+  neverFlies,
   newCommand,
   newCommandsComponent,
   newCorridorComponent,
   newFacadeComponent,
+  newGcpComponent,
   newMapComponent,
   newOrbitComponent,
   newPanoComponent,
@@ -121,6 +123,7 @@ import {
 import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225u";
 import { createTimeline } from "./timeline.js?v=20261225u";
 import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225u";
+import { createControlPoints } from "./control-points.js?v=20261225u";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
@@ -208,6 +211,7 @@ const TYPE_ICONS = {
   facade: "facade",
   commands: "commands",
   zone: "zone",
+  gcp: "gcp",
 };
 const COMMAND_ICONS = { wait: "pause", photo: "camera", videoStart: "video", videoStop: "stop", gimbal: "down", heading: "heading", altitude: "altitude" };
 const COMMAND_DETAILS = {
@@ -548,6 +552,8 @@ function drawComponent({ component, result }, { faded, dim, arrows, interactive,
     const zone = { color: DANGER, weight: dim ? 1.5 : 2.5, opacity: faded || dim ? 0.7 : 1, dashArray: off ? "4 7" : null, interactive };
     if (outline.length >= 3) layers.push(L.polygon(outline, { ...zone, fillColor: DANGER, fillOpacity: off ? 0.06 : faded || dim ? 0.14 : 0.24 }));
     else if (outline.length === 2) layers.push(L.polyline(outline, zone));
+  } else if (component.type === "gcp") {
+    if (!editing) layers.push(...controlPoints.markers(component, { faded, dim, interactive }));
   } else if (component.type === "commands" && component.position) {
     if (!editing) layers.push(dot(component.position, "#12b76a", interactive, off));
   } else if (isPointType(component) && component.position) {
@@ -813,7 +819,9 @@ function refresh() {
 /** Redibuja la ruta y actualiza los números del panel. Sirve también mientras se arrastra. */
 function redrawShapes() {
   shapeLayer.clearLayers();
-  planResult = drawPlan(current, shapeLayer, { selectedId, editing: true, focusPoint: selectedPoint, onSelect: (id) => showView(id) });
+  // Los puntos de control van dentro de las áreas: con ellos abiertos, el clic pone un blanco en vez de abrir el mapa.
+  const onSelect = selected()?.type === "gcp" ? null : (id) => showView(id);
+  planResult = drawPlan(current, shapeLayer, { selectedId, editing: true, focusPoint: selectedPoint, onSelect });
   zoneViolations = ZonePlanner.violations(current, planResult);
   // Un anillo rojo donde la ruta entra en una zona.
   for (const { at } of zoneViolations) shapeLayer.addLayer(L.circleMarker(at, { radius: 9, color: DANGER, weight: 3, fill: false, interactive: false }));
@@ -952,6 +960,8 @@ function renderComponentStats(component) {
         : ["Área", shaped ? `${num(Geo.area(component.boundary) / 10000, 2)} ha` : "—"],
       ["Entra", !component.enabled ? "No cuenta" : hits === 0 ? "Nada" : `${hits} ${hits === 1 ? "cosa" : "cosas"}`],
     ];
+  } else if (component.type === "gcp") {
+    stats = controlPoints.stats(component);
   } else if (!isKnown(component)) {
     stats = [["Tipo", component.type]];
   } else {
@@ -1028,6 +1038,8 @@ function updateHint() {
           : n < 3
             ? "Sigue marcando esquinas: hacen falta al menos 3"
             : "Arrastra el centro para mover la zona · las esquinas para cambiarla · el + para agregar otra · clic en una esquina para quitarla";
+  } else if (component.type === "gcp") {
+    hint.textContent = controlPoints.hint(component);
   } else {
     hint.textContent = "Este componente es de una versión más nueva: aquí no se puede editar";
   }
@@ -1086,6 +1098,8 @@ map.on("click", (event) => {
     }
   } else if (component.type === "waypoints") {
     insertWaypoint(component, selectedPoint !== null ? selectedPoint + 1 : component.points.length, point);
+  } else if (component.type === "gcp") {
+    controlPoints.add(component, point);
   } else if (isPointType(component) && !component.position) {
     editGeometry(() => {
       component.position = point;
@@ -1172,6 +1186,7 @@ function drawHandles() {
   else if (component?.type === "facade") drawFacadeHandles(component);
   else if (component?.type === "commands" && component.position) drawPointHandles(component);
   else if (component?.type === "zone") drawZoneHandles(component);
+  else if (component?.type === "gcp") controlPoints.drawHandles(component);
 }
 
 /** La H: dónde despega el dron. Sin marcarla, va en el centro del primer componente. */
@@ -1710,6 +1725,7 @@ function buildPanel() {
       else if (component.type === "facade") buildFacadeParams(container, component);
       else if (component.type === "commands") buildCommandsParams(container, component);
       else if (component.type === "zone") buildZoneParams(container, component);
+      else if (component.type === "gcp") controlPoints.buildPanel(container, component, selectedPoint);
       else buildUnknownParams(container, component);
     });
   }
@@ -2103,6 +2119,47 @@ function buttonRow(params, buttons) {
   params.append(row);
 }
 
+// ---------- Puntos de control ----------
+
+/** Los puntos de control: sus blancos en el mapa, su panel y sus archivos de coordenadas. */
+const controlPoints = createControlPoints({
+  map,
+  plan: () => current,
+  selectedPoint: () => selectedPoint,
+  selectPoint,
+  editGeometry,
+  remember,
+  save,
+  redrawShapes,
+  drawHandles,
+  draggable,
+  addHandle,
+  fitTo,
+  distanceText,
+  keepTogether,
+  debounced,
+  toast,
+  section,
+  note,
+  buttonParam,
+  buttonRow,
+  numberParam,
+  choiceParam,
+  checkLine,
+  toolDialog,
+  helpUpdaters,
+  fieldSetters,
+  /** Guarda un archivo con el nombre de la misión y lo que lleva dentro. */
+  download(what, extension, text, type) {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([text], { type }));
+    link.download = `${current.name.replace(/[\\/:*?"<>|]+/g, " ").trim() || "Misión"} ${what}.${extension}`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+    toast(`Exportado ${link.download}`);
+  },
+});
+
 // ---------- Panel del plan ----------
 
 function buildPlanBody(body) {
@@ -2159,7 +2216,7 @@ function buildPlanBody(body) {
     const meta = card.querySelector(".meta");
     const refreshCard = () => {
       card.querySelector(".name").textContent = componentName(component);
-      meta.textContent = keepTogether(componentSummary(component) + (component.enabled || component.type === "zone" ? "" : " · no se vuela"));
+      meta.textContent = keepTogether(componentSummary(component) + (component.enabled || neverFlies(component) ? "" : " · no se vuela"));
     };
     refreshCard();
     helpUpdaters.push(refreshCard);
@@ -2185,6 +2242,7 @@ function buildPlanBody(body) {
       ["inspection", "Inspección", "Alrededor de una torre, un tanque o un edificio", () => addComponent(newFacadeComponent("polygon"))],
       ["commands", "Comandos", "Esperar, fotos, video, gimbal, girar o cambiar de altura, en orden", () => addComponent(newCommandsComponent())],
       ["zone", "Zona restringida", "Por donde el dron no debe pasar: los caminos la rodean", () => addComponent(newZoneComponent())],
+      ["gcp", "Puntos de control", "Los blancos en el suelo con coordenadas medidas, para fotogrametría precisa", openControlPoints],
       ["upload", "Desde un archivo", "KML o KMZ de Google Earth, Dronelink o DJI, un plan .dronelink, un GPX o un CSV de Litchi", () => importKml("component")],
     ]);
   });
@@ -2830,6 +2888,15 @@ function addComponent(component) {
   if (points.length) fitTo(points);
 }
 
+/** Los puntos de control van todos en un componente: si la misión ya lo tiene, se abre ese. */
+function openControlPoints() {
+  const existing = current.components.find((c) => c.type === "gcp");
+  if (existing) return showView(existing.id);
+  addComponent(newGcpComponent());
+  // Con el panel abierto, que se vea entero lo que se va a fotografiar.
+  fitTo(planPoints(current));
+}
+
 // ---------- Panel del componente ----------
 
 function buildComponentHeader(component) {
@@ -2842,16 +2909,23 @@ function buildComponentHeader(component) {
   $("component-name").placeholder = componentName({ ...component, name: null });
   $("comp-enabled").querySelector("use").setAttribute("href", component.enabled ? "#i-eye" : "#i-eye-off");
   const zone = component.type === "zone";
+  const gcp = component.type === "gcp";
   $("comp-enabled").title = zone
     ? component.enabled
       ? "Dejar de usar esta zona (se queda guardada)"
       : "Volver a usar esta zona"
-    : component.enabled
-      ? "No volar este componente (se queda guardado)"
-      : "Volver a volar este componente";
+    : gcp
+      ? component.enabled
+        ? "Dejar de usar estos puntos (se quedan guardados)"
+        : "Volver a usar estos puntos"
+      : component.enabled
+        ? "No volar este componente (se queda guardado)"
+        : "Volver a volar este componente";
   $("comp-enabled").classList.toggle("active", !component.enabled);
   $("comp-off-note").hidden = component.enabled;
-  $("comp-off-note").textContent = zone ? "No cuenta" : "No se vuela";
+  $("comp-off-note").textContent = zone ? "No cuenta" : gcp ? "No cuentan" : "No se vuela";
+  // Todos los puntos de control van en un solo componente.
+  $("comp-duplicate").hidden = gcp;
   $("comp-up").disabled = index === 0;
   $("comp-down").disabled = index === current.components.length - 1;
 }
@@ -4417,6 +4491,7 @@ function importedText(components) {
   add(count("orbit"), "órbita", "órbitas");
   add(count("facade"), "fachada", "fachadas");
   add(count("zone"), "zona restringida", "zonas restringidas");
+  add(components.filter((c) => c.type === "gcp").reduce((sum, c) => sum + c.points.length, 0), "punto de control", "puntos de control");
   for (const c of components.filter((c) => c.type === "waypoints")) parts.push(`un recorrido de ${c.points.length} puntos`);
   return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} y ${parts.at(-1)}` : parts[0];
 }
@@ -4606,7 +4681,9 @@ function transformDialog() {
           <label class="field"><span>Tamaño (%)</span><input data-key="scale" inputmode="decimal" autocomplete="off" value="100" /></label>
         </div>
         <button class="button outline small wide" type="button" data-center>Llevar al centro del mapa</button>
-        <p class="fine">Negativo es al oeste o al sur. Gira y escala alrededor del centro, con el despegue; las alturas quedan igual. El mapa se puede mover con esto abierto.</p>
+        <p class="fine">Negativo es al oeste o al sur. Gira y escala alrededor del centro, con el despegue; las alturas quedan igual. El mapa se puede mover con esto abierto.${
+          base.components.some((c) => c.type === "gcp" && c.points.length) ? " Los puntos de control también se mueven: dejan de estar en sus coordenadas medidas." : ""
+        }</p>
         <p class="tool-result"></p>`;
       const out = body.querySelector(".tool-result");
       const inputs = [...body.querySelectorAll("input[data-key]")];
@@ -4985,7 +5062,7 @@ $("tool-clear").addEventListener("click", () => {
       component.path = [];
     } else if (component.type === "orbit") {
       component.center = null;
-    } else if (component.type === "waypoints") {
+    } else if (component.type === "waypoints" || component.type === "gcp") {
       component.points = [];
       selectedPoint = null;
     } else if (isPointType(component)) {
@@ -5498,6 +5575,7 @@ function searchActions() {
       ["zone", "Zona restringida", newZoneComponent],
     ];
     for (const [icon, name, make] of kinds) add(icon, `Añadir ${name.toLowerCase()} a esta misión`, "componente nuevo agregar", () => addComponent(make()));
+    add("gcp", "Puntos de control de esta misión", "gcp blancos topografia fotogrametria metashape ppk coordenadas anadir componente nuevo", () => openControlPoints());
   }
   add("grid", "Nuevo mapa", "mision area fotos crear", fresh(newMapComponent));
   add("orbit", "Nueva órbita", "mision circulo crear", fresh(newOrbitComponent));
