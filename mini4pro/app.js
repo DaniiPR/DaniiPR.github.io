@@ -17,6 +17,7 @@ import {
   HEADING_REFERENCES,
   ISO_VALUES,
   MAP_HEADINGS,
+  TRAVEL_HEADINGS,
   MAP_PATTERNS,
   ORBIT_HEADINGS,
   PANO_DESCRIPTIONS,
@@ -93,9 +94,9 @@ import {
   zoneHeights,
   TerrainFollow,
   MotionTimes,
-} from "./planner.js?v=20261224c";
-import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261224d";
-import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261224c";
+} from "./planner.js?v=20261225a";
+import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225a";
+import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225a";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
@@ -3233,6 +3234,15 @@ function buildWaypointsParams(params, c) {
     step: 0.5,
     decimals: 1,
     help: () => "Entre un punto y el siguiente; frena en cada uno",
+  });
+  choiceParam(params, c, {
+    key: "heading",
+    label: "El dron mira",
+    options: TRAVEL_HEADINGS,
+    help: () =>
+      c.heading === "forward"
+        ? "Hacia donde vuela. En los puntos con rumbo propio, gira al llegar"
+        : `A la ${c.heading === "left" ? "izquierda" : "derecha"}: vuela de lado, como un travelling. En los puntos con rumbo propio, gira al llegar`,
   });
   terrainToggle(params, c);
   numberParam(params, c, {

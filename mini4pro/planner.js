@@ -97,6 +97,19 @@ export const MAP_HEADINGS = [
   ["custom", "Otro"],
 ];
 
+/**
+ * Hacia dónde mira el dron al volar entre waypoints; de lado es una toma "travelling" ("Trucking
+ * Shot" de Dronelink).
+ */
+export const TRAVEL_HEADINGS = [
+  ["forward", "Adelante"],
+  ["left", "Izquierda"],
+  ["right", "Derecha"],
+];
+
+/** Grados respecto a hacia donde vuela. */
+export const travelOffset = (heading) => ({ left: -90, right: 90 })[heading] ?? 0;
+
 export const HEADING_REFERENCES = [
   ["path", "Respecto a la ruta"],
   ["north", "Respecto al norte"],
@@ -1585,19 +1598,21 @@ export const PanoPlan = {
 export const LENS_DEGREES = 70;
 
 /**
- * Hacia dónde mira el dron en el waypoint `i`: su rumbo propio o, si no tiene, hacia donde llega
- * volando. En el primero, `arrival` (de donde viene el dron) o hacia el segundo.
+ * Hacia dónde mira el dron en el waypoint `i`: su rumbo propio o, si no tiene, como llega volando
+ * (hacia adelante o de lado, según `heading`). En el primero, `arrival` (de donde viene el dron) o
+ * el del primer tramo; de lado, siempre el del primer tramo.
  */
 export function waypointHeading(component, i, arrival = null) {
   const points = component.points;
   if (points[i].heading !== null && points[i].heading !== undefined) return points[i].heading;
+  const offset = travelOffset(component.heading);
   const leg = (from) => {
     const a = points[from];
     const b = points[from + 1];
     if (!a || !b || Geo.distance(a.position, b.position) <= 1) return null;
-    return Geo.bearing(a.position, b.position);
+    return Geo.normalize(Geo.bearing(a.position, b.position) + offset);
   };
-  return leg(i - 1) ?? (i === 0 ? arrival : null) ?? leg(i) ?? 0;
+  return leg(i - 1) ?? (i === 0 && !offset ? arrival : null) ?? leg(i) ?? 0;
 }
 
 export const PointsPlanner = {
@@ -1620,7 +1635,7 @@ export const PointsPlanner = {
         flying += meters / Math.max(0.5, c.speed) + Math.abs(climb) / VERTICAL_SPEED;
         moving += MotionTimes.climb(Math.max(0, climb)) + MotionTimes.climb(Math.max(0, -climb));
         if (meters > MotionTimes.ARRIVAL) {
-          const bearing = Geo.bearing(previous.position, point.position);
+          const bearing = Geo.normalize(Geo.bearing(previous.position, point.position) + travelOffset(c.heading));
           moving += (heading === null ? 0 : MotionTimes.turn(angleDifference(heading, bearing))) + MotionTimes.straight(meters, Math.max(0.5, c.speed));
           heading = bearing;
         }
@@ -1832,6 +1847,8 @@ export function newWaypointsComponent(points = []) {
     terrainFollow: false,
     points,
     speed: 5,
+    // Hacia dónde mira el dron entre un punto y el siguiente.
+    heading: "forward",
     // Ángulo de la cámara en los puntos que no tienen uno propio.
     gimbalPitch: -30,
     captureMode: "none",
@@ -2112,6 +2129,7 @@ export function normalizeComponent(json) {
   // En la foto y la panorámica el rumbo es un número.
   if (type === "map") choices.heading = MAP_HEADINGS;
   if (type === "orbit") choices.heading = ORBIT_HEADINGS;
+  if (type === "waypoints") choices.heading = TRAVEL_HEADINGS;
   for (const [key, options] of Object.entries(choices)) {
     if (key in base && !options.some(([value]) => value === component[key])) component[key] = base[key];
   }
@@ -2949,6 +2967,7 @@ function componentDetails(component) {
       low === high ? `${num(low)} m` : `${num(low)}–${num(high)} m`,
       `${n} ${n === 1 ? "punto" : "puntos"}`,
       photos ? `${photos} con foto` : null,
+      travelOffset(component.heading) ? "de lado" : null,
       component.captureMode === "photo" ? `fotos cada ${num(component.photoInterval, component.photoInterval % 1 ? 1 : 0)} s` : null,
       component.captureMode === "video" ? "video" : null,
     ]
@@ -3484,8 +3503,11 @@ export const FlightPreview = {
   stats(timeline, state) {
     const c = state.component;
     const above = c && TerrainFollow.follows(c) && state.kind !== "transit" ? " sobre el suelo" : "";
-    const stats = [`${num(state.altitude)} m${above}`, speedText(state.speed)];
-    if (Math.abs(state.climb) >= 0.05) stats.push(`${state.climb > 0 ? "↑" : "↓"} ${speedText(Math.abs(state.climb))}`);
+    const stats = [`${num(state.altitude)} m${above}`];
+    // Al subir o bajar sin avanzar, solo importa la velocidad vertical.
+    const climbs = Math.abs(state.climb) >= 0.05;
+    if (!climbs || state.speed >= 0.05) stats.push(speedText(state.speed));
+    if (climbs) stats.push(`${state.climb > 0 ? "↑" : "↓"} ${speedText(Math.abs(state.climb))}`);
     if (timeline.photoCount) stats.push(`${state.photos} de ${timeline.photoCount} fotos`);
     return stats.join(" · ");
   },
@@ -4035,6 +4057,17 @@ export function importDronelink(text) {
     };
   }
 
+  /** De lado si todos los puntos con rumbo respecto a la ruta miran a 90° a la izquierda o a la derecha. */
+  function travelHeading(j) {
+    const sides = dlObjects(j.waypoints)
+      .map((waypoint) => dlPath(waypoint, "marker", "droneOrientation"))
+      .filter((orientation) => dlString(orientation, "zReference") === "path" && dlNumber(orientation, "z") !== null)
+      .map((orientation) => (dlNumber(orientation, "z") * 180) / Math.PI);
+    if (!sides.length) return "forward";
+    const found = TRAVEL_HEADINGS.find(([key]) => sides.every((z) => Math.abs(angleDifference(travelOffset(key), z)) < 45));
+    return found ? found[0] : "forward";
+  }
+
   function path(j, reference, altitude) {
     let current = altitude?.meters ?? 30;
     const points = [];
@@ -4055,6 +4088,7 @@ export function importDronelink(text) {
       altitude: altitude?.meters ?? 30,
       terrainFollow: altitude?.aboveGround ?? false,
       speed: componentSpeed(j, 5),
+      heading: travelHeading(j),
       captureMode: captureModeOf(j),
     };
   }
@@ -4347,8 +4381,9 @@ export function exportDronelink(plan, takeoff = takeoffOf(plan), ids = () => cry
     if (c.points.some((p) => (p.action ?? "none") !== "none")) notes.push(`${label(c)}: las fotos y esperas de los puntos no pasan a Dronelink.`);
     const system = c.terrainFollow ? "agl" : "atl";
     // Dronelink mira hacia donde vuela y, entre puntos con rumbo, gira poco a poco de uno al otro.
-    // Si algún punto tiene rumbo, los que no tienen van "hacia la ruta" para que no giren de más.
-    const headings = c.points.some((p) => p.heading !== null && p.heading !== undefined);
+    // Si algún punto tiene rumbo (o vuela de lado), los que no tienen van respecto a la ruta para que no giren de más.
+    const side = travelOffset(c.heading);
+    const headings = side !== 0 || c.points.some((p) => p.heading !== null && p.heading !== undefined);
     const json = motionComponent("PathComponent", c.name, c.speed, first.position, first.altitude, c.terrainFollow);
     const capture = dlCapture(c.captureMode);
     if (capture) json.cameraCaptureConfigurations = capture;
@@ -4366,7 +4401,7 @@ export function exportDronelink(plan, takeoff = takeoffOf(plan), ids = () => cry
           heading !== null
             ? dlTyped("Orientation3Optional", { z: dlRad(heading), zReference: "north" })
             : headings
-              ? dlTyped("Orientation3Optional", { z: 0, zReference: "path" })
+              ? dlTyped("Orientation3Optional", { z: dlRad(side), zReference: "path" })
               : null,
         gimbalOrientations: dlGimbal(p.gimbalPitch ?? c.gimbalPitch),
       });
