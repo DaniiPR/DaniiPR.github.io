@@ -183,6 +183,10 @@ test("curvas: grabar por partes", () => {
   // Con todo en video, solo hay un pedazo sin grabar; con fotos cada tantos segundos, no graba.
   const all = FlightPreview.timeline(planOf(route([point(0, 0), point(0, 50, 30, { action: "videoStop" }), point(50, 50, 30, { action: "videoStart" }), point(50, 0)], { captureMode: "video" })));
   assert.equal(all.videos.length, 2);
+  // Con todo en video, uno que la para la para también en la vista previa.
+  const stopped = FlightPreview.timeline(planOf(route([point(0, 0), point(0, 50, 30, { action: "videoStop" }), point(50, 50)], { captureMode: "video", curve: 10 })));
+  assert.equal(stopped.videos.length, 1);
+  assert.ok(Geo.distance(FlightPreview.at(stopped, stopped.videos[0].t1).position, geo(0, 50)) < 0.5);
   const timed = route([point(0, 0, 30, { action: "videoStart" }), point(0, 50)], { captureMode: "photo" });
   assert.equal(FlightPreview.timeline(planOf(timed)).videos.length, 0);
   assert.equal(waypointsCaptureMode(timed), "photo");
@@ -205,6 +209,22 @@ test("curvas: mirar a un punto en la vista previa y en la línea de tiempo", () 
   assert.ok(FlightActions.of(timeline).heading.some((h) => h.label === "Mira al punto"));
   // Sin poner el punto, mira hacia donde vuela.
   assert.equal(waypointHeading({ ...c, poi: null }, 1), waypointHeading({ ...c, heading: "forward" }, 1));
+});
+
+test("curvas: el giro de una foto no es dar la vuelta", () => {
+  const labels = (c) => FlightActions.of(FlightPreview.timeline(planOf(c))).heading.map((h) => h.label);
+  // Con rumbo propio en el punto de la foto y mirando a un punto.
+  const own = route([point(0, 0), point(0, 40, 30, { action: "photo", heading: 90 }), point(40, 40)]);
+  assert.ok(!labels(own).includes("Da la vuelta"), labels(own).join(", "));
+  const poi = route([point(0, 0, 30, { action: "photo" }), point(0, 40, 30, { action: "photo" }), point(40, 40)], { heading: "poi", poi: geo(30, 30), curve: 10 });
+  assert.ok(!labels(poi).includes("Da la vuelta"), labels(poi).join(", "));
+  assert.ok(labels(poi).includes("Mira al punto"));
+});
+
+test("curvas: el resumen dice cada cuánto toma fotos de verdad", () => {
+  const every = (photoSize) => componentSummary(route([point(0, 0), point(0, 50)], { captureMode: "photo", photoInterval: 1, photoSize })).match(/fotos cada (\S+) s/)[1];
+  assert.equal(every("48mp"), "5");
+  assert.equal(every("12mp"), "2");
 });
 
 test("curvas: mover, girar, escalar y duplicar llevan el punto al que mira", () => {

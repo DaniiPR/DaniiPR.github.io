@@ -180,6 +180,9 @@ test("zona restringida dentro de un mapa: cuenta como excluida y ya no bloquea l
   assert.equal(lines(map(), { ...circle(), maxAltitude: 30 }), 12);
   assert.equal(lines(map([], { terrainFollow: true }), { ...circle(), maxAltitude: 30 }), 15);
   assert.equal(lines(map(), { ...circle(), enabled: false }), 12);
+  // La que empieza a cierta altura, por debajo del mapa, se rodea igual.
+  const raised = PlanPlanner.plan({ ...plan, components: [map(), { ...circle(), minAltitude: 10 }] }).items[0].result;
+  assert.deepEqual(raised.path, route.path);
   // No se guarda en el mapa: es de la misión.
   assert.ok(!serializePlan(plan).includes("avoid"));
   assert.equal(normalizeComponent({ ...map(), avoid: [circle()] }).avoid, undefined);

@@ -3141,7 +3141,8 @@ export const Exclusions = {
   cutLegs(mission, lines, passes, spacing, grid, from) {
     const pr = projection(Geo.centroid(mission.boundary));
     const areas = ZonePlanner.areas(Exclusions.of(mission), pr);
-    const link = linker(areas, (a, b, margin, room) => ZonePlanner.route(areas, a, b, 0, 0, margin, room));
+    // Todas estas zonas alcanzan el mapa, también las que empiezan a cierta altura.
+    const link = linker(areas, (a, b, margin, room) => ZonePlanner.route(areas, a, b, -Infinity, Infinity, margin, room));
     const minimum = minimumPiece(spacing ?? MapPlanner.spacing(mission, mission.direction).photo);
     const start = mission.start ?? from;
     let near = start ? pr.toLocal(start) : null;
@@ -4848,7 +4849,7 @@ function componentDetails(component) {
       photos ? `${photos} con foto` : null,
       component.points.some((_, i) => WaypointRuns.passes(component, i)) ? "en curva" : null,
       targetOf(component) ? "mira a un punto" : travelOffset(component.heading) ? "de lado" : null,
-      component.captureMode === "photo" ? `fotos cada ${num(component.photoInterval, component.photoInterval % 1 ? 1 : 0)} s` : null,
+      component.captureMode === "photo" ? `fotos cada ${num(captureInterval(component), captureInterval(component) % 1 ? 1 : 0)} s` : null,
       component.captureMode === "video" || (component.captureMode === "none" && component.points.some((p) => p.action === "videoStart")) ? "video" : null,
     ]
       .filter(Boolean)
@@ -5549,7 +5550,8 @@ export const FlightActions = {
       // Hacia dónde mira: quieto en un rumbo, girando en el lugar, o girando mientras vuela.
       const orbit = !transit && c?.type === "orbit";
       const aimed = s.sweep !== undefined && targetOf(c) !== null;
-      if (orbit || (s.kind === "shot" && s.turn)) {
+      // En unos waypoints, el giro de una foto es como cualquier otro: solo la panorámica da la vuelta.
+      if (orbit || (s.kind === "shot" && c?.type === "pano" && s.turn)) {
         const text = orbit ? { center: "Mira al centro", outward: "Mira hacia afuera", backward: "Mira hacia atrás", custom: `Mira al ${compass(c.headingAngle ?? 0)}` }[c.heading] ?? "Mira adelante" : "Da la vuelta";
         extend(heading, s, (last) => last.component === c && last.kind === "sweep", { t0, t1, kind: "sweep", label: text, component: c });
       } else if (aimed) {
