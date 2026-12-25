@@ -2391,3 +2391,14 @@ test("el pronóstico usa lo que aguanta cada dron", () => {
   assert.equal(Weather.level(cold, 10, "m30"), "warn");
   assert.deepEqual(Weather.issues(cold, 10, "m30").at(-1), { level: "warn", text: "-25 °C: el Matrice 30 vuela entre −20 y 50 °C" });
 });
+
+test("la página no toma por HTML un nombre que venga en un archivo", () => {
+  // El nombre de una misión importada puede traer etiquetas: donde se escribe HTML no va, o va con escape().
+  for (const file of ["app.js", "control-points.js", "exclusions-ui.js", "faa-layer.js", "gcp-app.js", "library.js", "ppk-app.js", "timeline.js", "view3d.js"]) {
+    const source = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+    for (const [, content] of source.matchAll(/bindTooltip\(\s*([^,)]+)/g)) assert.doesNotMatch(content, /^\w+(\.\w+)*\.(name|type|folder)$/, file);
+    for (const [, html] of source.matchAll(/(?:innerHTML\s*=|insertAdjacentHTML\([^,]+,|html:)\s*`([^`]*)`/g)) {
+      for (const [, value] of html.matchAll(/\$\{([^}]*)\}/g)) assert.doesNotMatch(value.replace(/escape\([^)]*\)|\w+\[[^\]]*\]/g, ""), /\.(name|type|folder|photo)\b(?! ===)/, file);
+    }
+  }
+});

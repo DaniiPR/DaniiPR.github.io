@@ -728,7 +728,10 @@ function renderList() {
     const group = L.featureGroup().addTo(listLayer);
     folderList.add(plan, card, group);
     drawPlan(plan, group, { faded: true, interactive: true });
-    group.bindTooltip(plan.name, { sticky: true, className: "mission-tooltip", direction: "top" });
+    // Como texto: Leaflet toma lo que se le da por HTML, y el nombre puede venir de un archivo ajeno.
+    const title = document.createElement("span");
+    title.textContent = plan.name;
+    group.bindTooltip(title, { sticky: true, className: "mission-tooltip", direction: "top" });
     group.on("click", () => openPlan(plan.id));
     group.on("mouseover", () => card.classList.add("hover"));
     group.on("mouseout", () => card.classList.remove("hover"));
@@ -937,8 +940,21 @@ function distanceText(meters) {
   return meters >= 1000 ? `${num(meters / 1000, 2)} km` : `${num(meters)} m`;
 }
 
-function statsHtml(stats) {
-  return stats.map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
+/** Los cuadros con las cifras. Van como texto: el tipo de un componente desconocido viene del archivo. */
+function showStats(box, stats) {
+  box.replaceChildren(
+    ...stats.map((pair) => {
+      const stat = document.createElement("div");
+      stat.className = "stat";
+      pair.forEach((text, i) => {
+        const el = document.createElement("div");
+        el.className = "kv"[i];
+        el.textContent = text;
+        stat.append(el);
+      });
+      return stat;
+    }),
+  );
 }
 
 function renderStats() {
@@ -954,7 +970,7 @@ function renderPlanStats() {
   if (r.flown === 0) parts.push("sin área todavía");
   else parts.push(`${formatDuration(r.durationSeconds)} en total`);
   $("plan-summary").textContent = n === 0 ? "Sin componentes: añade uno" : parts.join(" · ");
-  $("plan-stats").innerHTML = statsHtml([
+  showStats($("plan-stats"), [
     ["Duración", r.flown ? formatDuration(r.durationSeconds) : "—"],
     ["Distancia", r.flown ? distanceText(r.lengthMeters) : "—"],
     ["Fotos", r.photoCount ? String(r.photoCount) : "—"],
@@ -1033,7 +1049,7 @@ function renderComponentStats(component) {
       ["Fotos", result?.photoCount ? String(result.photoCount) : "—"],
     ];
   }
-  $("component-stats").innerHTML = statsHtml(stats);
+  showStats($("component-stats"), stats);
 }
 
 function updateHint() {
