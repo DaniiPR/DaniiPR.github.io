@@ -79,7 +79,8 @@ export const LIMITS = {
   /** Primer vistazo al anillo: lo parejo de los sectores por dentro y el salto entre negros y blancos. */
   minEven: 0.72,
   minJump: 0.2,
-  /** Parecido mínimo con el dibujo a medio ajustar, para seguir (1 = idénticos). */
+  /** Parecido mínimo con el dibujo sin ajustar y a medio ajustar, para seguir (1 = idénticos). */
+  minStart: 0.7,
   minFirst: 0.84,
   /**
    * Parecido mínimo con el dibujo ya ajustado (sin contar el ruido de la foto) según el diámetro del
@@ -974,24 +975,26 @@ function readTarget(img, dot, levels, quick) {
   const ex = [dot.a * c, dot.a * s];
   const ey = [dot.b * s, -dot.b * c];
   const axis = [ex[0] * cp + ey[0] * sp, ex[1] * cp + ey[1] * sp, -ex[0] * sp + ey[0] * cp, -ex[1] * sp + ey[1] * cp];
-  let bits = quick.bits;
+  const bits = quick.bits;
+  const px = gather(img, [dot.cx, dot.cy, ...axis, 2, 1, 1, 0, 0, 0], 3.05, 500);
+  if (px.n < 60) return { reason: "borde" };
+  const flat = flatSum(px);
   let best = null;
   // Los radios del anillo no son iguales en todos los blancos: se prueban los dos conocidos y se afina.
+  // Una vuelta basta para descartar casi todo lo que no es un blanco, que es donde se va el tiempo.
   for (const ring of [2, 2.5]) {
-    const start = [dot.cx, dot.cy, axis[0], axis[1], axis[2], axis[3], ring, 1, Math.max(0.5, dot.blur), 0, 0, 0];
-    const px = gather(img, start, 3.05, 500);
-    if (px.n < 60) return { reason: "borde" };
-    const flat = flatSum(px);
-    const fit = adjust(px, bits, start, [6, 8], { rounds: 3 });
-    const score = 1 - fit.sum / flat;
-    if (!best || score > best.score) best = { score, px, fit };
+    const start = [dot.cx, dot.cy, ...axis, ring, 1, Math.max(0.5, dot.blur), 0, 0, 0];
+    if (1 - adjust(px, bits, start, [], { rounds: 0 }).sum / flat < LIMITS.minStart) continue;
+    const fit = adjust(px, bits, start, [6, 8], { rounds: 1 });
+    if (!best || fit.sum < best.sum) best = fit;
   }
-  if (best.score < LIMITS.minFirst) return { reason: "forma" };
+  if (!best || 1 - best.sum / flat < LIMITS.minFirst) return { reason: "forma" };
+  best = { px, fit: adjust(px, bits, best.p, [6, 8], { rounds: 2 }) };
   const reading = settle(img, best, bits, false);
   // Desde cerca, o con el papel un poco doblado, el lado de allá sale más chico: se intenta otra vez con
   // perspectiva. En los pequeños no se nota y solo daría más formas de equivocarse.
   if (reading.reason && reading.p && reading.fit > 0.9 && reading.size >= 9) {
-    const again = settle(img, { px: best.px, fit: { p: reading.p, light: best.fit.light } }, reading.bits, true);
+    const again = settle(img, { px, fit: { p: reading.p, light: best.fit.light } }, reading.bits, true);
     if (again.p && (!again.reason || again.fit > reading.fit)) return again;
   }
   return reading;
@@ -1137,12 +1140,13 @@ function refineCenter(img, p) {
 
 /**
  * Los blancos de una foto en gris (Uint8Array de w × h). Da
- * [{x, y, code, target, bits, center: {a, b, angle}, quality, fit, margin, contrast, ring}] con el centro en
- * píxeles (el centro del primer píxel es 0.5, 0.5) y los semiejes del círculo central.
+ * [{x, y, code, target, bits, center: {a, b, angle}, quality, fit, margin, contrast, ring, axes}] con el
+ * centro en píxeles (el centro del primer píxel es 0.5, 0.5), los semiejes del círculo central, dónde empieza y
+ * acaba el anillo (en radios del círculo) y cómo cayó el dibujo en la foto (codeAxes).
  * Opciones: `inverted` (blanco sobre negro), `clockwise` (los sectores se cuentan en sentido
  * horario: otros programas), `doubtful` (una lista donde dejar lo que parece un blanco pero no se
  * pudo leer con seguridad, de más a menos parecido: {x, y, center, reason, guess (el número que
- * parece, o null), fit}) y `stats` (un objeto donde contar el trabajo, para medir).
+ * parece, o null), fit, ring, axes}) y `stats` (un objeto donde contar el trabajo, para medir).
  */
 export function detectTargets(gray, width, height, { inverted = false, clockwise = false, doubtful = null, stats = null } = {}) {
   if (inverted) flip(gray);
@@ -1252,6 +1256,7 @@ function detect(photo, clockwise, doubtful, stats) {
       bits,
       center: { a: el.a, b: el.b, angle: el.angle },
       ring: [r.p[6], r.p[6] + r.p[7]],
+      axes: codeAxes(r, clockwise),
       quality: quality(r),
       fit: r.fit,
       margin: r.margin,
@@ -1270,10 +1275,24 @@ function detect(photo, clockwise, doubtful, stats) {
       if (result.some((k) => Math.hypot(k.x - x, k.y - y) < 4 * Math.max(a, k.center.a))) continue;
       if (doubtful.some((k) => Math.hypot(k.x - x, k.y - y) < 4 * Math.max(a, k.center.a))) continue;
       const guess = r.reason === "código" || r.margin < 0.4 ? null : clockwise ? targetOf(mirrorBits(r.bits)) : r.target;
-      doubtful.push({ x, y, center: { a, b: r.el.b * r.zoom, angle: r.el.angle }, reason: r.reason, guess, fit: r.fit });
+      doubtful.push({ x, y, center: { a, b: r.el.b * r.zoom, angle: r.el.angle }, ring: [r.p[6], r.p[6] + r.p[7]], axes: codeAxes(r, clockwise), reason: r.reason, guess, fit: r.fit });
     }
   }
   return result.sort((a, b) => a.target - b.target || a.x - b.x);
+}
+
+/**
+ * Cómo cayó en la foto el dibujo impreso: a dónde van su derecha y su arriba, por un radio del círculo
+ * central [dx, dy, dx, dy]. Sirve para dibujar al lado del recorte el blanco que se cree ver.
+ */
+function codeAxes({ p, bits }, clockwise) {
+  const seen = clockwise ? mirrorBits(bits) : bits;
+  const code = minRotation(seen);
+  let k = 0;
+  while (rotate(seen, k) !== code) k++;
+  const c = Math.cos(k * STEP);
+  const s = (clockwise ? -1 : 1) * Math.sin(k * STEP);
+  return [c * p[2] + s * p[4], c * p[3] + s * p[5], c * p[4] - s * p[2], c * p[5] - s * p[3]];
 }
 
 /** De 0 a 1: qué tan segura es la lectura (lo parecido al dibujo y lo claro del peor sector). */
@@ -1281,4 +1300,102 @@ function quality(r) {
   const shape = Math.min(1, Math.max(0, (r.fit - 0.95) / 0.045));
   const sectors = Math.min(1, Math.max(0, r.margin));
   return Math.round(Math.min(shape, sectors) * 100) / 100;
+}
+
+// ---------- A mano ----------
+
+/**
+ * El centro del círculo oscuro que hay en (x, y) o al lado, para ayudar a marcar a mano: {x, y, center} o
+ * null. No hace falta que se lea el código: basta un círculo limpio con papel claro alrededor. Si lo
+ * cruza una sombra, se busca otra vez con la luz pareja.
+ */
+export function centerNear(gray, width, height, x, y, { inverted = false } = {}) {
+  if (inverted) flip(gray);
+  try {
+    const photo = { data: gray, w: width, h: height };
+    const dot = nearestDot(photo, x, y) ?? shadedDot(photo, x, y);
+    return dot && { x: dot.p[0], y: dot.p[1], center: ellipseOf(dot.p) };
+  } finally {
+    if (inverted) flip(gray);
+  }
+}
+
+/** Lo que se tiene que parecer a un círculo limpio lo que se marca solo. */
+const CLEAN_DOT = 0.95;
+
+function nearestDot(photo, x, y, sizes = [0, Infinity]) {
+  let img = photo;
+  let best = null;
+  for (let zoom = 1; Math.min(img.w, img.h) >= 32; zoom *= 2) {
+    if (zoom > 1) img = half(img.data, img.w, img.h);
+    const { tw, cuts } = cutTiles(img);
+    for (const cut of cuts) {
+      darkBlobs(img, cut, tw, 9, Math.PI * LEVEL_MAX * LEVEL_MAX, (n, sx, sy, sxx, syy, sxy) => {
+        const mx = sx / n;
+        const my = sy / n;
+        const el = axes(sxx / n - mx * mx + 1 / 12, syy / n - my * my + 1 / 12, sxy / n - mx * my);
+        if (!el || el.b / el.a < 0.4 || n / (Math.PI * el.a * el.b) < 0.85 || el.a * zoom < sizes[0] || el.a * zoom > sizes[1]) return;
+        const e = { cx: mx + 0.5, cy: my + 0.5, ...el };
+        if (Math.hypot(e.cx - x / zoom, e.cy - y / zoom) > 1.3 * el.a + 3 / zoom) return;
+        const levels = whiteRing(img, e, 1.6);
+        if (!levels || levels.harsh) return;
+        // En la foto entera, para no perder fineza.
+        const dot = refineDot(photo, { cx: e.cx * zoom, cy: e.cy * zoom, a: e.a * zoom, b: e.b * zoom, angle: e.angle }, levels);
+        if (!dot) return;
+        const c = Math.cos(dot.angle);
+        const s = Math.sin(dot.angle);
+        const start = [dot.cx, dot.cy, dot.a * c, dot.a * s, dot.b * s, -dot.b * c, 2.5, 1, Math.max(0.5, dot.blur), 0, 0, 0];
+        const px = gather(photo, start, 1.55, 2500);
+        if (px.n < 12) return;
+        const { p, sum } = adjust(px, 0, start, [0, 1, 2, 3, 5, 8], { rounds: 8, dotOnly: true });
+        const fit = 1 - sum / flatSum(px);
+        const off = Math.hypot(p[0] - x, p[1] - y);
+        if (fit < CLEAN_DOT || off > 1.3 * dot.a + 3) return;
+        if (!best || fit > best.fit) best = { p, fit };
+      });
+    }
+  }
+  return best;
+}
+
+/** Con una sombra encima el círculo se junta con lo oscuro: se empareja la luz para cada tamaño posible. */
+function shadedDot(photo, x, y) {
+  let best = null;
+  for (let a = 4; a < 80; a *= 1.5) {
+    const patch = evenLight(photo, x, y, 4.5 * a + 3, 1.35 * a);
+    const dot = patch && nearestDot(patch, x - patch.x0, y - patch.y0, [0.7 * a, 1.25 * a]);
+    if (!dot || (best && dot.fit <= best.fit)) continue;
+    const p = Float64Array.from(dot.p);
+    p[0] += patch.x0;
+    p[1] += patch.y0;
+    best = { p, fit: dot.fit };
+  }
+  return best;
+}
+
+// ---------- Cuáles usar ----------
+
+/** En cuántos sectores se diferencian dos códigos, en el giro en que más se parecen. */
+function distance(a, b) {
+  let least = SECTORS;
+  for (let k = 0; k < SECTORS; k++) least = Math.min(least, popcount(a ^ rotate(b, k)));
+  return least;
+}
+
+/**
+ * Los blancos que menos se confunden, de los primeros a los últimos por escoger: no se parecen a cosas
+ * comunes, ninguno es el espejo de otro (así se nota si algún programa los lee al revés) y, mientras
+ * alcanza, se diferencian en 4 sectores o más. Da [count] en orden, o menos si no hay tantos.
+ */
+export function suggestTargets(count) {
+  const list = [];
+  for (const apart of [4, 2]) {
+    for (let n = 1; n <= CODES.length && list.length < count; n++) {
+      const code = codeOf(n);
+      const back = minRotation(mirrorBits(code));
+      if (lookalike(code) || back === code || list.includes(n)) continue;
+      if (list.every((m) => distance(code, codeOf(m)) >= apart && distance(back, codeOf(m)) >= apart)) list.push(n);
+    }
+  }
+  return list.sort((a, b) => a - b);
 }
