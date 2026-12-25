@@ -48,10 +48,13 @@ import {
   importKml,
   isKnown,
   minPhotoInterval,
+  neverFlies,
   newCommand,
   newCommandsComponent,
+  newControlPoint,
   newCorridorComponent,
   newFacadeComponent,
+  newGcpComponent,
   newMapComponent,
   newOrbitComponent,
   newPanoComponent,
@@ -69,6 +72,7 @@ import {
   typeName,
 } from "../planner.js";
 import { editedAt, folderNamed, foldersOf, moveToFolder, plain } from "../folders.js";
+import { GroundControl } from "../ground-control.js";
 import { ToolError } from "./rpc.mjs";
 import { isMissionId } from "./store.mjs";
 
@@ -89,6 +93,7 @@ const FAR_METERS = 2000;
 const FAR_FROM_OTHERS = 500000;
 const MAX_COMPONENTS = 50;
 const MAX_POINTS = 1000;
+const MAX_CONTROL_POINTS = 500;
 
 const NEW = {
   map: newMapComponent,
@@ -100,6 +105,7 @@ const NEW = {
   facade: newFacadeComponent,
   commands: newCommandsComponent,
   zone: newZoneComponent,
+  gcp: newGcpComponent,
 };
 const TYPES = Object.keys(NEW);
 
@@ -113,6 +119,7 @@ const TYPE_HELP = {
   facade: "Fachada: fotos frente a una pared (face line) o alrededor de una estructura (circle o polygon), en columnas o filas.",
   commands: "Comandos: va a un punto (o se queda donde terminó lo anterior) y hace una lista: esperar, foto, grabar, gimbal, girar, altura.",
   zone: "Zona restringida: un área donde el dron no entra. No se vuela; los tránsitos la rodean y la misión no se deja volar si una ruta entra.",
+  gcp: "Puntos de control (GCP): los blancos en el suelo con coordenadas medidas, para fotogrametría precisa. No se vuelan. Uno por misión, con todos los puntos. No inventes coordenadas ni elevaciones: son de un agrimensor o de un GPS de precisión.",
 };
 
 // ---------- Los campos de cada componente: tipo, rango y para qué sirven ----------
@@ -318,6 +325,11 @@ export const SPEC = {
     minAltitude: num(0, 500, "m", "Desde qué altura cuenta (null = desde el suelo)", { nullable: true }),
     maxAltitude: num(1, 500, "m", "Hasta qué altura cuenta (null = sin límite)", { nullable: true }),
   },
+  gcp: {
+    name: COMMON.name,
+    enabled: bool("Si cuentan (false = se quedan guardados)"),
+    points: { kind: "controlPoints", desc: "Los blancos: {position, name, elevation, check, target}" },
+  },
 };
 
 const WAYPOINT_SPEC = {
@@ -327,6 +339,14 @@ const WAYPOINT_SPEC = {
   gimbalPitch: num(-90, 30, "°", "Cámara en el punto (null = la del componente)", { nullable: true }),
   action: choice(WAYPOINT_ACTIONS, "Qué hace al llegar"),
   hoverSeconds: num(1, 600, "s", "Segundos que espera con action hover"),
+};
+
+const CONTROL_POINT_SPEC = {
+  position: point("Dónde está el blanco, con todos los decimales que tenga"),
+  name: { kind: "text", desc: "Nombre del punto (sin él, GCP1, GCP2…)" },
+  elevation: num(-500, 9000, "m", "Elevación medida, tal como venga (null = no se sabe)", { nullable: true }),
+  check: bool("true = punto de comprobación: no entra en el ajuste, sirve para medir el error"),
+  target: num(1, 161, "", "Número del blanco codificado de 12 bits (null = no es codificado)", { nullable: true }),
 };
 
 const COMMAND_RANGES = {
@@ -350,7 +370,7 @@ const round = (value, decimals) => Math.round(value * 10 ** decimals) / 10 ** de
 const asNumber = (value) => (typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN);
 const describeRange = (spec) => `${spec.min} a ${spec.max}${spec.unit ? ` ${spec.unit}` : ""}`;
 
-function readPoint(value, where) {
+function readPoint(value, where, decimals = 7) {
   let lat;
   let lon;
   if (Array.isArray(value) && value.length === 2) [lat, lon] = value.map(asNumber);
@@ -362,7 +382,7 @@ function readPoint(value, where) {
   if (Math.abs(lat) > 90 || Math.abs(lon) > 180) {
     throw new ToolError(`${where}: [${lat}, ${lon}] no es una coordenada válida. Los puntos van como [latitud, longitud], no [longitud, latitud] como en GeoJSON`);
   }
-  return [round(lat, 7), round(lon, 7)];
+  return [round(lat, decimals), round(lon, decimals)];
 }
 
 function readPoints(value, where, min) {
@@ -449,6 +469,25 @@ function readWaypoints(value, where, component) {
   });
 }
 
+function readControlPoints(value, where) {
+  if (!Array.isArray(value)) throw new ToolError(`${where}: debe ser una lista de puntos`);
+  if (value.length > MAX_CONTROL_POINTS) throw new ToolError(`${where}: como mucho ${MAX_CONTROL_POINTS} puntos`);
+  return value.map((item, i) => {
+    const at = `${where}[${i}]`;
+    const name = `GCP${i + 1}`;
+    if (Array.isArray(item) || item?.position === undefined) return newControlPoint(name, readPoint(item, at, 9));
+    const unknown = Object.keys(item).filter((key) => !(key in CONTROL_POINT_SPEC));
+    if (unknown.length) throw new ToolError(`${at}: no existe ${unknown.join(", ")}. Campos de un punto: ${Object.keys(CONTROL_POINT_SPEC).join(", ")}`);
+    const control = newControlPoint(name, readPoint(item.position, `${at}.position`, 9));
+    for (const [key, spec] of Object.entries(CONTROL_POINT_SPEC)) {
+      if (key !== "position" && item[key] !== undefined) control[key] = readValue(spec, item[key], `${at}.${key}`);
+    }
+    if (!control.name.trim()) control.name = name;
+    if (control.target !== null && !Number.isInteger(control.target)) throw new ToolError(`${at}.target: debe ser un número entero`);
+    return control;
+  });
+}
+
 function readCommands(value, where) {
   if (!Array.isArray(value)) throw new ToolError(`${where}: debe ser una lista [{type, value}]`);
   if (value.length > 200) throw new ToolError(`${where}: como mucho 200 comandos`);
@@ -485,6 +524,8 @@ function missingGeometry(c) {
     case "zone":
       if (c.shape === "circle") return c.boundary.length === 2 ? null : "circle {center, radius} o boundary [centro, borde]";
       return c.boundary.length >= 3 ? null : "boundary (al menos 3 esquinas), rectangle o circle";
+    case "gcp":
+      return c.points.length ? null : "points (al menos 1)";
     default:
       return null;
   }
@@ -516,10 +557,12 @@ export function buildComponent(input, existing = null, where = "componente") {
   const notes = [];
   // Primero lo simple; la altura antes de los waypoints, que la usan para los puntos sin altura.
   for (const [key, field] of Object.entries(spec)) {
-    if (input[key] === undefined || field.helper || field.kind === "waypoints" || field.kind === "commands") continue;
+    if (input[key] === undefined || field.helper || field.kind === "waypoints" || field.kind === "commands" || field.kind === "controlPoints") continue;
     component[key] = readValue(field, input[key], `${where}.${key}`);
   }
-  if (input.points !== undefined) component.points = readWaypoints(input.points, `${where}.points`, component);
+  if (input.points !== undefined) {
+    component.points = type === "gcp" ? readControlPoints(input.points, `${where}.points`) : readWaypoints(input.points, `${where}.points`, component);
+  }
   if (input.commands !== undefined) component.commands = readCommands(input.commands, `${where}.commands`);
   if (input.rectangle !== undefined) {
     if (input.boundary !== undefined) throw new ToolError(`${where}: usa boundary o rectangle, no los dos`);
@@ -600,7 +643,7 @@ export function estimate(plan) {
     const r = item.result;
     const label = `«${componentName(c)} ${item.number}»`;
     if (!isKnown(c)) warnings.push(`${label} es de una versión más nueva: esta versión no lo vuela`);
-    else if (c.enabled && c.type !== "zone" && !r) warnings.push(`${label} no tiene ${missingGeometry(c) ?? "ruta"} todavía: no se vuela`);
+    else if (c.enabled && !neverFlies(c) && !r) warnings.push(`${label} no tiene ${missingGeometry(c) ?? "ruta"} todavía: no se vuela`);
     if (c.enabled && r?.tooLarge) {
       warnings.push(`${label} es demasiado grande para un vuelo (más de ${MapPlanner.MAX_LEGS} líneas): la app no lo vuela. Hazlo más pequeño, más alto o con menos traslape`);
     }
@@ -628,7 +671,7 @@ export function estimate(plan) {
   });
 
   if (!result.flown) {
-    const off = plan.components.some((c) => !c.enabled && c.type !== "zone");
+    const off = plan.components.some((c) => !c.enabled && !neverFlies(c));
     warnings.push(
       !plan.components.length
         ? "La misión no tiene componentes todavía"
@@ -638,7 +681,8 @@ export function estimate(plan) {
     );
   }
   for (const violation of ZonePlanner.violations(plan, result)) warnings.push(`${violation.message}: la app no la deja volar así`);
-  const flown = plan.components.filter((c) => c.enabled && isKnown(c) && c.type !== "zone");
+  warnings.push(...GroundControl.review(plan).warnings);
+  const flown = plan.components.filter((c) => c.enabled && isKnown(c) && !neverFlies(c));
   const highest = flown.length ? Math.max(...flown.map(highestAltitude)) : 0;
   if (highest > FAA_LIMIT) warnings.push(`Sube a ${Math.round(highest)} m: más de los ${FAA_LIMIT} m que permite la FAA`);
   if (batteries > 1) {
@@ -671,7 +715,13 @@ export const missionLink = (id, componentId = null) => `${SITE}#m/${id}${compone
 
 /** La misión como se guarda (sin campos vacíos), con las coordenadas a 7 decimales (1 cm). */
 function storedForm(plan) {
-  return JSON.parse(serializePlan({ ...plan, folderMove: null }), (key, value) => (typeof value === "number" && !Number.isInteger(value) ? round(value, 7) : value));
+  const text = serializePlan({ ...plan, folderMove: null });
+  const form = JSON.parse(text, (key, value) => (typeof value === "number" && !Number.isInteger(value) ? round(value, 7) : value));
+  // Los puntos de control van enteros: 7 decimales son 1 cm y ellos están medidos mejor que eso.
+  JSON.parse(text).components.forEach((c, i) => {
+    if (c.type === "gcp") form.components[i] = c;
+  });
+  return form;
 }
 
 function describeMission(plan, full = true) {
@@ -725,6 +775,7 @@ const MAIN_FIELDS = {
   facade: ["face", "boundary", "circle", "rectangle", "side", "distance", "altitude", "finalAltitude", "pattern"],
   commands: ["position", "altitude", "commands"],
   zone: ["shape", "boundary", "rectangle", "circle", "minAltitude", "maxAltitude"],
+  gcp: ["points"],
 };
 
 function fieldHint(key, field) {
@@ -736,6 +787,7 @@ function fieldHint(key, field) {
   if (field.kind === "rectangle") return "rectangle {center, width, length, rotation}";
   if (field.kind === "circle") return "circle {center, radius}";
   if (field.kind === "waypoints") return "points [[lat, lon] o {position, altitude, action photo|hover|none, heading, gimbalPitch}…]";
+  if (field.kind === "controlPoints") return "points [{position [lat, lon], name, elevation, check true|false, target 1 a 161}…]";
   if (field.kind === "commands") return `commands [{type ${COMMAND_TYPES.map(([key]) => key).join("|")}, value}]`;
   return key;
 }
@@ -932,7 +984,7 @@ const DEFINITIONS = [
 export const INSTRUCTIONS = `Planificador de misiones para el DJI Mini 4 Pro: el mismo de la web ${SITE} y de la app Mini4Pro del teléfono. Las misiones se guardan en GitHub y aparecen en la web y en el teléfono al sincronizar.
 - Coordenadas siempre [latitud, longitud] en grados decimales (no [lon, lat] como GeoJSON). Distancias y alturas en metros, velocidades en m/s, ángulos en grados (rumbo 0 = norte, 90 = este; cámara 0 = horizonte, -90 = abajo).
 - La altura es sobre el despegue (o sobre el suelo con terrainFollow). La FAA permite hasta 120 m.
-- Una misión es una lista de componentes que se vuelan en orden: map, corridor, orbit, waypoints, photo, pano, facade, commands y zone. Usa describir_componentes para los campos.
+- Una misión es una lista de componentes que se vuelan en orden: map, corridor, orbit, waypoints, photo, pano, facade, commands, zone y gcp (los dos últimos no se vuelan). Usa describir_componentes para los campos.
 - Para un área sin coordenadas, pídelas al usuario o usa buscar_lugar (con contorno para el borde de un parque o una finca). rectangle {center, width, length, rotation} arma un área rectangular.
 - Antes de crear algo grande, estimar_mision compara opciones sin guardar. Después de crear o cambiar, lee "avisos" y cuéntaselos al usuario, con el enlace para abrir la misión en la web.
 - Las misiones se ordenan en carpetas: carpeta en listar_misiones, crear_mision y cambiar_mision. Las carpetas existen mientras tengan alguna misión.
@@ -1148,7 +1200,7 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
         return {
           tipos: Object.fromEntries(TYPES.map((type) => [type, `${typeName(NEW[type]())}. ${TYPE_HELP[type]}`])),
           mision: fieldDocs(PLAN_SPEC),
-          ajustes_de_camara: `Todos menos zone aceptan (null = sin cambiar): ${Object.keys(CAMERA).join(", ")}. Opciones con describir_componentes y un tipo.`,
+          ajustes_de_camara: `Todos menos zone y gcp aceptan (null = sin cambiar): ${Object.keys(CAMERA).join(", ")}. Opciones con describir_componentes y un tipo.`,
         };
       }
       if (!TYPES.includes(tipo)) throw new ToolError(`tipo debe ser uno de: ${TYPES.join(", ")}`);
@@ -1160,7 +1212,8 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
         por_defecto: defaults(tipo),
       };
       if (tipo === "waypoints") docs.campos_de_un_punto = fieldDocs(WAYPOINT_SPEC);
-      if (tipo !== "zone") docs.ajustes_de_camara = Object.fromEntries(Object.entries(CAMERA).map(([key, field]) => [key, field.options ?? describeRange(field)]));
+      if (tipo === "gcp") docs.campos_de_un_punto = fieldDocs(CONTROL_POINT_SPEC);
+      if (tipo !== "zone" && tipo !== "gcp") docs.ajustes_de_camara = Object.fromEntries(Object.entries(CAMERA).map(([key, field]) => [key, field.options ?? describeRange(field)]));
       return docs;
     },
 

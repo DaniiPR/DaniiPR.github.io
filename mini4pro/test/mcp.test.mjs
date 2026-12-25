@@ -262,13 +262,43 @@ test("listar_misiones (con búsqueda), ver_mision y duplicar_mision", async () =
 test("describir_componentes da los tipos y los campos con rangos y opciones", async () => {
   const { tools } = setup();
   const types = await call(tools, "describir_componentes");
-  assert.deepEqual(Object.keys(types.tipos), ["map", "corridor", "orbit", "waypoints", "photo", "pano", "facade", "commands", "zone"]);
+  assert.deepEqual(Object.keys(types.tipos), ["map", "corridor", "orbit", "waypoints", "photo", "pano", "facade", "commands", "zone", "gcp"]);
   const map = await call(tools, "describir_componentes", { tipo: "map" });
   assert.equal(map.campos.altitude.rango, "5 a 120 m");
   assert.ok(map.campos.pattern.opciones.includes("grid (Cruzado)"));
   assert.equal(map.por_defecto.frontOverlap, 75);
   const waypoints = await call(tools, "describir_componentes", { tipo: "waypoints" });
   assert.ok(waypoints.campos_de_un_punto.action);
+});
+
+test("gcp: puntos de control con todos sus decimales, sus avisos y sin contar como vuelo", async () => {
+  const { store, tools } = setup();
+  const map = { type: "map", rectangle: { center: CENTER, width: 200, length: 150 } };
+  const made = await call(tools, "crear_mision", {
+    nombre: "Con blancos",
+    componentes: [{ type: "gcp", points: [[18.203123456, -66.050123456], { position: { lat: 18.2031, lon: -66.0501 }, name: "BM 7", elevation: 12.345, check: true, target: 161 }, { position: CENTER, name: " ", elevation: 0, target: null }] }, map],
+  });
+  const { mission } = await store.get(made.mision_id);
+  assert.deepEqual(mission.components[0].points, [
+    { name: "GCP1", position: [18.203123456, -66.050123456], elevation: null, check: false, target: null },
+    { name: "BM 7", position: [18.2031, -66.0501], elevation: 12.345, check: true, target: 161 },
+    { name: "GCP3", position: CENTER, elevation: 0, check: false, target: null },
+  ]);
+  const seen = await call(tools, "ver_mision", { mision_id: made.mision_id });
+  assert.deepEqual(seen.mision.components[0].points[0], { name: "GCP1", position: [18.203123456, -66.050123456], check: false });
+  const estimated = made.estimado;
+  assert.equal(estimated.componentes[0].resumen, "2 de control · 1 de comprobación");
+  assert.ok(estimated.avisos.includes("Hay 2 puntos de control: lo recomendado son 5 o más."));
+  assert.ok(!estimated.avisos.some((text) => /no se vuela/.test(text)));
+  const alone = await call(tools, "estimar_mision", { componentes: [map] });
+  assert.equal(estimated.duracion_s, alone.estimado.duracion_s);
+  const docs = await call(tools, "describir_componentes", { tipo: "gcp" });
+  assert.equal(docs.campos_de_un_punto.target.rango, "1 a 161");
+  assert.equal(docs.ajustes_de_camara, undefined);
+  await assert.rejects(call(tools, "crear_mision", { nombre: "x", componentes: [{ type: "gcp", points: [] }] }), /le falta points/);
+  await assert.rejects(call(tools, "crear_mision", { nombre: "x", componentes: [{ type: "gcp", points: [{ position: CENTER, target: 162 }] }] }), /fuera de rango/);
+  await assert.rejects(call(tools, "crear_mision", { nombre: "x", componentes: [{ type: "gcp", points: [{ position: CENTER, target: 2.5 }] }] }), /entero/);
+  await assert.rejects(call(tools, "crear_mision", { nombre: "x", componentes: [{ type: "gcp", points: [{ position: CENTER, altitude: 5 }] }] }), /no existe altitude/);
 });
 
 test("solo lectura: sin herramientas que guardan", async () => {

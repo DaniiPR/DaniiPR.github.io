@@ -457,6 +457,71 @@ button {
   transform: translateX(-50%) scale(0.85);
 }
 
+/* Punto de control: un tablero blanco y negro, cuadrado; el de comprobación, redondo. */
+.gcp {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  border: 2px solid #fff;
+  border-radius: 4px;
+  background: conic-gradient(#111 25%, #fff 0 50%, #111 0 75%, #fff 0);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 1px 6px rgba(0, 0, 0, 0.5);
+  transition: transform 0.1s;
+}
+
+.gcp.round {
+  border-radius: 50%;
+}
+
+.leaflet-marker-draggable .gcp {
+  cursor: grab;
+}
+
+.leaflet-marker-draggable .gcp:hover {
+  transform: scale(1.1);
+}
+
+.gcp.open {
+  transform: scale(1.18);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 0 0 7px rgba(61, 220, 132, 0.4), 0 1px 6px rgba(0, 0, 0, 0.5);
+}
+
+.gcp.dim {
+  opacity: 0.75;
+}
+
+.gcp.off {
+  filter: grayscale(1);
+  opacity: 0.45;
+}
+
+.gcp-label {
+  position: absolute;
+  top: 23px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #fff;
+  pointer-events: none;
+}
+
+/* De lejos los nombres se encimarían; más lejos, también los blancos. */
+.gcp-far .gcp:not(.open) .gcp-label {
+  display: none;
+}
+
+.gcp.faded,
+.gcp-small .gcp:not(.open) {
+  transform: scale(0.6);
+}
+
 /* La flecha que se arrastra para cambiar hacia dónde mira la cámara. */
 .heading-handle {
   width: 26px;
@@ -3704,4 +3769,99 @@ body.previewing .leaflet-right .leaflet-control-zoom {
     --plan-width: 380px;
     --panel-width: 380px;
   }
+}
+
+/* Puntos de control: sus números son largos, y en su tarjeta va el mismo blanco que en el mapa. */
+.param.wide-value .value-box {
+  width: 184px;
+}
+
+.component-icon .gcp {
+  width: 18px;
+  height: 18px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+}
+
+.component-card .meta.warn,
+.section-note.warn {
+  color: var(--warn);
+}
+
+.tool-body > input[hidden] + .button {
+  margin-top: 14px;
+}
+
+.tool-grid .whole {
+  grid-column: 1 / -1;
+}
+
+.field select,
+.field textarea {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--stroke);
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+  padding: 0 10px;
+}
+
+.field select {
+  height: 42px;
+}
+
+.field textarea {
+  padding: 10px 12px;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+  resize: vertical;
+}
+
+.field select:focus,
+.field textarea:focus {
+  outline: none;
+  border-color: var(--accent-text);
+}
+
+.tool-body .checks {
+  margin-top: 10px;
+}
+
+.gcp-table {
+  width: 100%;
+  margin-top: 6px;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gcp-table th,
+.gcp-table td {
+  padding: 4px;
+  text-align: right;
+  border-bottom: 1px solid var(--stroke);
+}
+
+.gcp-table th {
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.gcp-table th:first-child,
+.gcp-table td:first-child {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.gcp-sample {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--field);
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-x: auto;
 }
