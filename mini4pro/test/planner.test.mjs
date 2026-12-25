@@ -39,6 +39,7 @@ import {
   photoSizeLabel,
   setPlanDrone,
   summary,
+  Weather,
   componentName,
   componentPoints,
   copyComponent,
@@ -2322,4 +2323,31 @@ test("los mismos números que la app con otros drones", () => {
   const mini3 = PlanPlanner.plan(plan);
   const m4e = PlanPlanner.plan(setPlanDrone(structuredClone(plan), "m4e"));
   assert.deepEqual([mini3.photoCount, Math.round(mini3.durationSeconds), m4e.photoCount, Math.round(m4e.durationSeconds)], [60, 286, 60, 259]);
+});
+
+test("el pronóstico usa lo que aguanta cada dron", () => {
+  // Los mismos que DronesTest.weatherUsesTheLimitsOfTheDrone en Kotlin.
+  const hour = { time: 0, temperature: 45, rain: 70, code: 3, wind: [11, null, null], direction: 90, gust: 11.5 };
+  const wind = "Viento del E de 11.0 m/s a 10 m (ráfagas de 11.5 m/s)";
+  // El Mini 4 Pro, igual que siempre.
+  assert.equal(Weather.level(hour, 10), "bad");
+  assert.deepEqual(Weather.issues(hour, 10), [
+    { level: "bad", text: `${wind}: más de lo que aguanta el Mini 4 Pro (10.7 m/s)` },
+    { level: "warn", text: "70 % de probabilidad de lluvia: el Mini 4 Pro no aguanta agua" },
+    { level: "warn", text: "45 °C: el Mini 4 Pro vuela entre −10 y 40 °C" },
+  ]);
+  // El Mavic 3E aguanta 12 m/s, pero no la lluvia ni el calor.
+  assert.equal(Weather.level(hour, 10, "m3e"), "warn");
+  assert.deepEqual(Weather.issues(hour, 10, "m3e"), [
+    { level: "warn", text: `${wind}: gasta más batería y le cuesta volver contra el viento` },
+    { level: "warn", text: "70 % de probabilidad de lluvia: el Mavic 3E no aguanta agua" },
+    { level: "warn", text: "45 °C: el Mavic 3E vuela entre −10 y 40 °C" },
+  ]);
+  // El Matrice 30 aguanta lluvia (IP55) y de −20 a 50 °C.
+  assert.deepEqual(Weather.issues(hour, 10, "m30"), [
+    { level: "warn", text: `${wind}: gasta más batería y le cuesta volver contra el viento · 70 % de lluvia · 45 °C` },
+  ]);
+  const cold = { ...hour, temperature: -25, rain: 0, wind: [3, null, null], gust: 4 };
+  assert.equal(Weather.level(cold, 10, "m30"), "warn");
+  assert.deepEqual(Weather.issues(cold, 10, "m30").at(-1), { level: "warn", text: "-25 °C: el Matrice 30 vuela entre −20 y 50 °C" });
 });
