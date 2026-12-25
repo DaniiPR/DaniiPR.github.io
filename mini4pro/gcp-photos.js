@@ -3,8 +3,8 @@
 // para imprimirlos. Sin pantalla: los cálculos se prueban en Node.
 // Los puntos son [latitud, longitud]; las distancias en metros; los píxeles cuentan desde la esquina
 // de arriba a la izquierda (el centro del primer píxel es 0.5, 0.5), sin el giro del EXIF.
-import { CODES, LIMITS, METASHAPE, SECTORS, codeOf, lookalike, mirrorTarget } from "./cct.js?v=20261225x";
-import { CoordinateFile } from "./coordinate-file.js?v=20261225x";
+import { CODES, LIMITS, METASHAPE, SECTORS, codeOf, lookalike, mirrorTarget } from "./cct.js?v=20261225y";
+import { CoordinateFile } from "./coordinate-file.js?v=20261225y";
 
 const rad = (d) => (d * Math.PI) / 180;
 const EARTH_RADIUS = 6371000;
@@ -386,6 +386,8 @@ export const SURE = 0.9;
 const UNLIKELY = 0.15;
 /** La evidencia (ver cct.js) con la que una lectura convence solo por cómo se ve. */
 const CLEAR = 3;
+/** Lo que recupera un número fácil de imitar si es de los que se usan, y otra vez si está en su sitio. */
+const EXPECTED = 3;
 
 /** Lo que aplastaría a un círculo del suelo para verse como el de la lectura: 0 si es justo como lo ve la cámara. */
 function squash(reading, camera) {
@@ -403,50 +405,83 @@ function squash(reading, camera) {
   return Math.acosh(Math.max(1, half / Math.sqrt(det)));
 }
 
+const byHand = (r) => r.confirmed || r.evidence === undefined;
+
+/** Dónde queda en el suelo cada lectura: un Map de id a [lat, lon], sin las que no se sabe. */
+function groundOf(readings, cameras, twins = new Set()) {
+  const grounds = new Map();
+  for (const r of readings) {
+    const camera = cameras.get(r.photo);
+    const ground = camera?.known && !twins.has(r.photo) ? pixelGround(camera, r.x, r.y) : null;
+    if (ground) grounds.set(r.id, ground);
+  }
+  return grounds;
+}
+
+/**
+ * Dónde sale cada blanco según las fotos: el medio de sus lecturas, si la mayoría cae junta. Un Map de número a
+ * {ground, photos (cuántas lo dicen)}.
+ */
+function seenSpots(readings, grounds, cameras) {
+  const all = new Map();
+  for (const r of readings) if (grounds.has(r.id)) all.set(r.target, [...(all.get(r.target) ?? []), { ground: grounds.get(r.id), limit: sameSpot(cameras.get(r.photo)) }]);
+  const spots = new Map();
+  for (const [target, list] of all) {
+    const middle = [median(list.map((o) => o.ground[0])), median(list.map((o) => o.ground[1]))];
+    const near = list.filter((o) => metersBetween(o.ground, middle) < o.limit).length;
+    if (near >= 2 && near > list.length / 2) spots.set(target, { ground: middle, photos: near });
+  }
+  return spots;
+}
+
+/** Si las fotos ponen un blanco lejos de donde dicen sus coordenadas: con 3 o más de acuerdo, lo que está mal es la lista. */
+const contradicts = (seen, measured, camera) => Boolean(camera && measured && seen?.photos >= 3 && metersBetween(seen.ground, measured) > tolerance(camera));
+
 /**
  * Qué tan segura es cada lectura, de 0 a 1: un Map de id a confianza. A lo que dice la foto (`evidence`, de cct.js) le
  * suma lo que se sabe del trabajo:
- * - si se usan pocos números, es difícil que una mancha salga justo con uno de ellos (los que otra cosa puede imitar no
- *   ganan nada: no salen al azar);
+ * - si se usan pocos números, es difícil que una mancha salga justo con uno de ellos;
  * - si el círculo se ve como uno acostado en el suelo, según hacia dónde miraba la cámara;
  * - si mide lo mismo que los demás blancos;
  * - si está donde sus coordenadas, o donde sale en las otras fotos.
- * Los pesos no pasan de lo que cada cosa puede fallar: el GPS se corre, el techo está más alto y el papel, inclinado.
+ * Los números que otra cosa puede imitar (ver lookalike) empiezan con menos evidencia, y recuperan casi toda si se usan y
+ * están en su sitio. Los pesos no pasan de lo que cada cosa puede fallar: el GPS se corre, el techo está más alto y el
+ * papel, inclinado.
  * `numbers`: los que se usan, o null si pueden ser todos. Las que se pusieron o confirmaron a mano valen 1.
  */
 export function weighReadings(points, readings, cameras, numbers = null) {
   const known = pointsByTarget(points);
-  // Sin escribir los números, si las coordenadas los traen todos, son esos.
-  const used = numbers ?? (points.length && points.every((p) => p.target !== null) ? [...known.keys()] : []);
+  const used = usedTargets(points, numbers);
   const rare = used.length ? Math.log(CODES.length / used.length) : 0;
-  const byHand = (r) => r.confirmed || r.evidence === undefined;
-  const clear = readings.filter((r) => byHand(r) || (r.evidence >= CLEAR && !lookalike(codeOf(r.target)) && (!numbers || numbers.includes(r.target))));
-  const dot = dotSize(clear, cameras);
-  const spots = new Map();
-  for (const r of clear) {
-    const camera = cameras.get(r.photo);
-    const ground = camera?.known && pixelGround(camera, r.x, r.y);
-    if (ground) spots.set(r.target, [...(spots.get(r.target) ?? []), { r, ground }]);
-  }
+  const easy = (r) => lookalike(codeOf(r.target));
+  const dot = dotSize(readings.filter((r) => byHand(r) || (r.evidence >= CLEAR && !easy(r) && (!numbers || numbers.includes(r.target)))), cameras);
+  const grounds = groundOf(readings, cameras);
 
-  const weigh = (r) => {
+  const weigh = (r, spots) => {
     const camera = cameras.get(r.photo);
     let sum = r.evidence;
-    if (used.includes(r.target) && !lookalike(codeOf(r.target))) sum += rare;
+    if (used.includes(r.target)) sum += easy(r) ? Math.min(rare, EXPECTED) : rare;
     const flat = squash(r, camera);
     if (flat !== null) sum += Math.max(-8, 1 - 40 * flat ** 2);
     const size = dot && dotOnGround(r, camera);
     if (size) sum += Math.max(-4, 1.5 - 12 * Math.log(size / dot) ** 2);
-    const ground = camera?.known && pixelGround(camera, r.x, r.y);
-    const others = (spots.get(r.target) ?? []).filter((o) => o.r !== r).map((o) => o.ground);
-    const place = known.get(r.target)?.position ?? (others.length >= 2 ? [median(others.map((g) => g[0])), median(others.map((g) => g[1]))] : null);
-    if (ground && place) {
-      const off = metersBetween(ground, place);
-      sum += off < sameSpot(camera) ? 2 : off > tolerance(camera) ? -6 : 0;
+    const [measured, seen] = [known.get(r.target)?.position, spots.get(r.target)];
+    const place = measured && !contradicts(seen, measured, camera) ? measured : seen?.ground;
+    if (grounds.has(r.id) && place) {
+      const off = metersBetween(grounds.get(r.id), place);
+      sum += off < sameSpot(camera) ? 2 + (easy(r) ? EXPECTED : 0) : off > tolerance(camera) ? -6 : 0;
     }
     return 1 / (1 + Math.exp(-sum));
   };
-  return new Map(readings.map((r) => [r.id, byHand(r) ? 1 : weigh(r)]));
+  const weighAll = (spots) => new Map(readings.map((r) => [r.id, byHand(r) ? 1 : weigh(r, spots)]));
+  // Primero cada una por su cuenta, y después con el sitio donde salen las que convencen.
+  const alone = weighAll(new Map());
+  return weighAll(seenSpots(readings.filter((r) => alone.get(r.id) >= SURE), grounds, cameras));
+}
+
+/** Los números que se esperan: los escritos o, si las coordenadas traen el de todos los puntos, esos. [] si pueden ser todos. */
+function usedTargets(points, numbers) {
+  return numbers ?? (points.length && points.every((p) => p.target !== null) ? points.map((p) => p.target) : []);
 }
 
 /**
@@ -459,18 +494,20 @@ export function weighReadings(points, readings, cameras, numbers = null) {
  * - «otro»: se lee bien, pero no es de los números que se usan;
  * - «dudoso»: puede ser, pero no convence;
  * - «repetido»: el mismo número dos veces en una foto;
- * - «dibujo»: su anillo tiene otras medidas que los demás;
+ * - «dibujo»: su anillo tiene otras medidas que los demás, y no está donde sale ese blanco;
  * - «lejos»: sale donde no puede estar ese blanco;
- * - «común»: es de los números que una tapa, una rejilla o una rueda pueden imitar (ver lookalike), y no hay
- *   coordenadas ni posición del dron que digan que ahí está ese blanco, ni mide lo que los demás, ni se confirmó en
- *   otra foto;
+ * - «no coincide»: las fotos lo ponen siempre en el mismo sitio, lejos de sus coordenadas: lo que está mal es la lista;
+ * - «común»: es de los números que una tapa, una rejilla o una rueda pueden imitar (ver lookalike), y no hay nada que
+ *   diga que es un blanco: ni se espera ese número, ni mide lo que los demás, ni se confirmó en otra foto;
  * - «dos puntos»: dos puntos medidos tienen ese número;
  * - «sin coordenadas»: ningún punto lo tiene.
- * Las que se confirmaron, movieron o pusieron a mano no se dudan por lejos, por común ni por dibujo.
+ * Las que se confirmaron, movieron o pusieron a mano no se dudan por lejos, por común ni por dibujo, y valen para las
+ * demás fotos del mismo objeto.
  */
 export function judgeReadings(points, all, cameras, twins = new Set(), { numbers = null, confidence = weighReadings(points, all, cameras, numbers) } = {}) {
   const byTarget = pointsByTarget(points);
   const twice = new Set(repeatedTargets(points));
+  const used = new Set(usedTargets(points, numbers));
   const result = new Map();
   const sure = (r) => confidence.get(r.id) >= SURE;
   const same = (r) => `${r.photo}\n${r.target}`;
@@ -479,49 +516,153 @@ export function judgeReadings(points, all, cameras, twins = new Set(), { numbers
   // Lo que no puede ser no cuenta para nada más. Tampoco lo dudoso, si ese blanco ya se leyó en la misma foto.
   const readings = [];
   for (const r of all) {
-    if (numbers && !r.confirmed && r.evidence !== undefined && !numbers.includes(r.target)) result.set(r.id, sure(r) ? "otro" : "descartado");
+    if (numbers && !byHand(r) && !numbers.includes(r.target)) result.set(r.id, sure(r) ? "otro" : "descartado");
     else if (confidence.get(r.id) < UNLIKELY || (!sure(r) && count.has(same(r)))) result.set(r.id, "descartado");
     else readings.push(r);
   }
-  const grounds = new Map();
-  for (const r of readings) {
-    const camera = cameras.get(r.photo);
-    const ground = camera?.known && !twins.has(r.photo) ? pixelGround(camera, r.x, r.y) : null;
-    if (ground) grounds.set(r.id, { ground, limit: tolerance(camera) });
-  }
-  // Con mirar uno de esos números en una foto basta: en las demás es el mismo objeto.
-  const easy = readings.filter((r) => lookalike(codeOf(r.target)));
-  const vouched = new Set(sameObject(easy, cameras).filter((g) => g.some((r) => r.confirmed)).flatMap((g) => g.map((r) => r.id)));
+  const grounds = groundOf(readings, cameras, twins);
+  const spots = seenSpots(readings.filter(sure), grounds, cameras);
+  // Con mirar un blanco en una foto basta: en las demás es el mismo objeto.
+  const objects = sameObject(readings, cameras);
+  const vouched = new Set(objects.filter((g) => g.some((r) => r.confirmed)).flatMap((g) => g.map((r) => r.id)));
   // Todos los blancos salen de la misma impresora: las medidas de su anillo deben ser iguales.
   const rings = readings.filter((r) => r.ring).map((r) => r.ring[0]);
   const ring = rings.length >= 5 ? median(rings) : null;
   // Y su círculo también: una tapa que imita el dibujo no mide justo lo que ellos.
   const dot = dotSize(readings.filter((r) => sure(r) && !lookalike(codeOf(r.target))), cameras);
-  const fits = (r) => dot !== null && Math.abs(Math.log(dotOnGround(r, cameras.get(r.photo)) / dot)) < SAME_SIZE;
+  const fitting = new Set();
+  for (const g of dot === null ? [] : objects) {
+    const sizes = g.map((r) => dotOnGround(r, cameras.get(r.photo))).filter(Boolean);
+    if (sizes.length && Math.abs(Math.log(median(sizes) / dot)) < SAME_SIZE) for (const r of g) fitting.add(r.id);
+  }
+
+  /** Si está donde debe: «casa», «lejos», «no coincide» o null si no se sabe. */
+  const whereabouts = (r) => {
+    const ground = grounds.get(r.id);
+    if (!ground) return null;
+    const camera = cameras.get(r.photo);
+    const [measured, seen] = [byTarget.get(r.target)?.position, spots.get(r.target)];
+    const off = (place) => metersBetween(ground, place);
+    if (measured) {
+      if (off(measured) <= tolerance(camera)) return off(measured) < sameSpot(camera) ? "casa" : null;
+      return contradicts(seen, measured, camera) && off(seen.ground) < sameSpot(camera) ? "no coincide" : "lejos";
+    }
+    if (seen) return off(seen.ground) < sameSpot(camera) ? "casa" : off(seen.ground) > tolerance(camera) ? "lejos" : null;
+    return null;
+  };
   for (const r of readings) {
     let problem = null;
-    const g = grounds.get(r.id);
+    const where = whereabouts(r);
+    const placed = grounds.has(r.id) && byTarget.get(r.target)?.position;
     if (twins.has(r.photo)) problem = "gemelas";
     else if (count.get(same(r)) > 1) problem = "repetido";
-    else if (!r.confirmed && ring !== null && r.ring && Math.abs(r.ring[0] - ring) > 0.3) problem = "dibujo";
-    else if (!r.confirmed && g) {
-      const known = byTarget.get(r.target)?.position;
-      if (known) {
-        if (metersBetween(g.ground, known) > g.limit) problem = "lejos";
-      } else {
-        // Sin coordenadas, se compara con el medio de donde sale en las demás fotos.
-        const all = readings.filter((o) => o.target === r.target && grounds.has(o.id)).map((o) => grounds.get(o.id).ground);
-        if (all.length >= 3 && metersBetween(g.ground, [median(all.map((o) => o[0])), median(all.map((o) => o[1]))]) > g.limit) problem = "lejos";
-      }
+    else if (!vouched.has(r.id) && !r.confirmed) {
+      if (where === "lejos" || where === "no coincide") problem = where;
+      else if (ring !== null && r.ring && Math.abs(r.ring[0] - ring) > 0.3 && where !== "casa") problem = "dibujo";
+      else if (!placed && !used.has(r.target) && lookalike(codeOf(r.target)) && !fitting.has(r.id)) problem = "común";
     }
-    const placed = g && byTarget.get(r.target)?.position;
-    if (!problem && !vouched.has(r.id) && !placed && lookalike(codeOf(r.target)) && !fits(r)) problem = "común";
-    if (!problem && !sure(r)) problem = "dudoso";
+    if (!problem && !vouched.has(r.id) && !sure(r)) problem = "dudoso";
     if (!problem && twice.has(r.target)) problem = "dos puntos";
     if (!problem && !byTarget.has(r.target)) problem = "sin coordenadas";
     result.set(r.id, problem);
   }
   return result;
+}
+
+/** Una foto a más de esto de todas las demás es de otro sitio, y un punto a más de esto de todas las fotos, también (m). */
+const SITE = 500;
+
+/**
+ * Los sitios donde se tomaron las fotos, el que tiene más primero: [{photos: Set de nombres, positions}]. Dos trabajos
+ * cargados a la vez salen aparte. Las fotos sin posición no están en ninguno.
+ */
+export function photoSites(cameras) {
+  const cells = new Map();
+  let lat0 = null;
+  for (const [name, { position }] of cameras) {
+    lat0 ??= position[0];
+    const cell = [rad(position[0]) * EARTH_RADIUS, rad(position[1]) * Math.cos(rad(lat0)) * EARTH_RADIUS].map((v) => Math.floor(v / SITE));
+    const key = cell.join();
+    if (!cells.has(key)) cells.set(key, { cell, photos: [] });
+    cells.get(key).photos.push([name, position]);
+  }
+  const sites = [];
+  for (const [key, first] of cells) {
+    cells.delete(key);
+    const photos = [];
+    const queue = [first];
+    // Los cuadros de 500 m que se tocan son el mismo sitio.
+    while (queue.length) {
+      const { cell, photos: more } = queue.pop();
+      photos.push(...more);
+      for (const i of [-1, 0, 1]) {
+        for (const j of [-1, 0, 1]) {
+          const near = `${cell[0] + i},${cell[1] + j}`;
+          if (cells.has(near)) queue.push(cells.get(near));
+          cells.delete(near);
+        }
+      }
+    }
+    sites.push({ photos: new Set(photos.map(([name]) => name)), positions: photos.map(([, position]) => position) });
+  }
+  return sites.sort((a, b) => b.photos.size - a.photos.size);
+}
+
+/** A cuántos metros queda un punto de la foto más cercana de un sitio. */
+const metersTo = (site, position) => Math.min(...site.positions.map((p) => metersBetween(p, position)));
+
+/**
+ * Todo lo que se piensa de las lecturas, cada sitio por su cuenta: así las coordenadas de un trabajo no hacen dudar de las
+ * fotos de otro. Da {confidence, problems, links} (ver weighReadings, judgeReadings y linkTargets; aquí también hay
+ * «otro sitio»: el punto con ese número no es de donde se tomó la foto) y:
+ * - `sites`: los de photoSites, con `points`: cuántos puntos caen en él;
+ * - `away`: los lugares en la lista de los puntos que no caen en ningún sitio, y a cuántos metros quedan: un Map;
+ * - `moved`: los números que no coinciden con sus coordenadas, y a cuántos metros salen: un Map.
+ * `searching`: mientras no se miran todas las fotos no se sabe bien dónde cae cada blanco, y no se enlaza ninguno.
+ */
+export function judgeWork({ points, readings, cameras, twins = new Set(), numbers = null, searching = false }) {
+  const sites = photoSites(cameras).map((site) => ({ ...site, points: 0 }));
+  const confidence = new Map();
+  const problems = new Map();
+  const links = [];
+  const away = new Map();
+  const moved = new Map();
+  const here = sites.map(() => new Set());
+  points.forEach((p, i) => {
+    if (!p.position || !sites.length) return;
+    const meters = sites.map((site) => metersTo(site, p.position));
+    const least = Math.min(...meters);
+    if (least > SITE) away.set(i, least);
+    else {
+      here[meters.indexOf(least)].add(i);
+      sites[meters.indexOf(least)].points++;
+    }
+  });
+  const judge = (list, has) => {
+    // Un punto de otro sitio dice qué número se usa, pero no dónde está.
+    const local = points.map((p, i) => (!p.position || has(i) ? p : { ...p, position: null }));
+    const weights = weighReadings(local, list, cameras, numbers);
+    const found = judgeReadings(local, list, cameras, twins, { numbers, confidence: weights });
+    const elsewhere = new Set([...pointsByTarget(points)].filter(([, p]) => p.position && !has(points.indexOf(p))).map(([target]) => target));
+    for (const r of list) {
+      const problem = found.get(r.id);
+      confidence.set(r.id, weights.get(r.id));
+      problems.set(r.id, problem === null && elsewhere.has(r.target) ? "otro sitio" : problem);
+    }
+    const off = list.filter((r) => found.get(r.id) === "no coincide");
+    const [byTarget, grounds] = [pointsByTarget(local), groundOf(off, cameras)];
+    for (const target of new Set(off.map((r) => r.target))) moved.set(target, median(off.filter((r) => r.target === target).map((r) => metersBetween(grounds.get(r.id), byTarget.get(target).position))));
+    if (searching) return;
+    const clear = list.filter((r) => !DROPPED.has(problems.get(r.id)) && !["gemelas", "repetido", "dibujo", "dudoso"].includes(problems.get(r.id)));
+    links.push(...linkTargets(local, clear, cameras));
+  };
+  if (sites.length < 2) judge(readings, (i) => !away.has(i));
+  else {
+    sites.forEach((site, s) => judge(readings.filter((r) => site.photos.has(r.photo)), (i) => here[s].has(i)));
+    // De las que no traen posición no se sabe el sitio: no se les pone ninguna coordenada.
+    judge(readings.filter((r) => !cameras.has(r.photo)), () => false);
+  }
+  return { confidence, problems, links, sites, away, moved };
 }
 
 /** Lo más que el GPS del dron corre un vuelo entero (m). */
@@ -593,6 +734,8 @@ export function linkTargets(points, readings, cameras) {
 
 /** Problemas que se arreglan mirando la foto: esas lecturas van a «Por revisar». */
 export const TO_REVIEW = new Set(["repetido", "dibujo", "lejos", "común", "dudoso"]);
+/** Las lecturas buenas: solo las primeras tienen coordenadas con qué ir al archivo de WebODM. */
+export const READ = new Set([null, "sin coordenadas", "otro sitio", "no coincide"]);
 /** Lo que no se enseña: para la página, como si no se hubiera leído. */
 export const DROPPED = new Set(["descartado", "otro"]);
 
@@ -671,21 +814,40 @@ export function looksMirrored(points, targets, numbers = null) {
 
 const list = (items) => (items.length > 1 ? `${items.slice(0, -1).join(", ")} y ${items[items.length - 1]}` : String(items[0]));
 const several = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const distance = (m) => (m < 950 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(m < 99500 ? 1 : 0)} km`);
 const few = (names, max = 4) => (names.length > max ? `${names.slice(0, max).join(", ")} y ${names.length - max} más` : list(names));
 
 /**
  * Lo que hay que saber antes de descargar: [{kind, text, targets}], lo más grave primero. `problems` es lo de
- * judgeReadings; `turned`, cuántas fotos traen un giro en el EXIF; `searched`, si ya se buscó en todas; `links`,
- * lo de linkTargets.
+ * judgeReadings; `turned`, cuántas fotos traen un giro en el EXIF; `searched`, si ya se buscó en todas; `links`, `sites`,
+ * `away` y `moved`, los de judgeWork; `from`, de dónde salieron las coordenadas.
  */
-export function pageWarnings({ points, readings: all, numbers = null, problems, links = [], twins = new Set(), turned = 0, searched = true }) {
+export function pageWarnings({ points: every, readings: all, numbers = null, problems, links = [], twins = new Set(), turned = 0, searched = true, sites = [], away = new Map(), moved = new Map(), from = "" }) {
   const out = [];
+  const points = every.filter((_, i) => !away.has(i));
+  const foreign = away.size > 0 && !points.some((p) => p.position);
   const add = (kind, text, more = {}) => out.push({ kind, text, ...more });
   const byTarget = pointsByTarget(points);
   const label = (p) => `${p.target} (${p.name})`;
   const readings = all.filter((r) => !DROPPED.has(problems.get(r.id)));
   const others = otherTargets(all, problems).filter((o) => o.photos > 1);
-  const mirrored = looksMirrored(points, all.filter((r) => problems.get(r.id) !== "descartado").map((r) => r.target), numbers);
+  const mirrored = looksMirrored(every, all.filter((r) => problems.get(r.id) !== "descartado").map((r) => r.target), numbers);
+  if (foreign) {
+    add("otro trabajo", `Las coordenadas${from ? ` («${from}»)` : ""} son de otro sitio: quedan a ${distance(Math.min(...away.values()))} de donde se tomaron las fotos. No se usan. Pon las de este vuelo.`);
+  } else if (away.size) {
+    add("puntos lejos", `${away.size === 1 ? "Un punto queda" : `${away.size} puntos quedan`} lejos de las fotos y no se ${away.size === 1 ? "usa" : "usan"}: ${few([...away].map(([i, m]) => `${every[i].name}, a ${distance(m)}`), 6)}.`);
+  }
+  if (sites.length > 1) {
+    const own = sites.filter((s) => s.points);
+    const rest = sites.filter((s) => s !== own[0]).reduce((sum, s) => sum + s.photos.size, 0);
+    const apart = distance(Math.min(...sites.slice(1).map((s) => metersTo(sites[0], s.positions[0]))));
+    add(
+      "varios sitios",
+      own.length === 1
+        ? `${several(rest, "foto es", "fotos son")} de otro sitio, a ${apart} de las demás. Tus coordenadas no son de ahí: sus blancos no van en el archivo de WebODM.`
+        : `Hay fotos de ${sites.length} sitios (${list(sites.map((s) => s.photos.size))} fotos), a ${apart} uno de otro. Deja solo las de un trabajo.`,
+    );
+  }
   if (others.length && !mirrored) {
     const [one] = others;
     add("otros", others.length === 1 ? `El ${one.target} se lee bien en ${one.photos} fotos, pero no está entre los números que usas.` : `Se leen bien en varias fotos, pero no están entre los números que usas: ${few(others.map((o) => `el ${o.target} (${o.photos} fotos)`), 8)}.`, { targets: others.map((o) => o.target) });
@@ -693,26 +855,28 @@ export function pageWarnings({ points, readings: all, numbers = null, problems, 
   if (mirrored) {
     add("espejo", "Los números leídos no son los tuyos, pero sí los que salen contando los sectores al revés. Compara un blanco con el número de su hoja y, si no es el mismo, cambia el sentido del código.");
   }
-  const fresh = links.filter((l) => points[l.point].target !== l.target);
+  const fresh = links.filter((l) => every[l.point].target !== l.target);
   if (fresh.length) {
-    const wrong = fresh.filter((l) => points[l.point].target !== null);
-    const say = (l) => `el ${l.target} es «${points[l.point].name}»`;
+    const wrong = fresh.filter((l) => every[l.point].target !== null);
+    const say = (l) => `el ${l.target} es «${every[l.point].name}»`;
     add(
       wrong.length ? "cambiados" : "enlazar",
       wrong.length
-        ? `Revisa los números de tu lista: ${few(wrong.map((l) => `«${points[l.point].name}» dice ${points[l.point].target} y en las fotos ahí está el ${l.target}`), 6)}.`
+        ? `Revisa los números de tu lista: ${few(wrong.map((l) => `«${every[l.point].name}» dice ${every[l.point].target} y en las fotos ahí está el ${l.target}`), 6)}.`
         : `Por dónde salen en las fotos, ${few(fresh.map(say), 8)}.`,
     );
   }
-  const linked = new Set(fresh.flatMap((l) => [l.target, points[l.point]]));
+  const linked = new Set(fresh.flatMap((l) => [l.target, every[l.point]]));
+  const off = [...moved].filter(([t]) => !linked.has(t)).sort((a, b) => a[0] - b[0]);
+  if (off.length) add("no coincide", `Las coordenadas no coinciden con las fotos: ${few(off.map(([t, m]) => `el ${label(byTarget.get(t))} sale a ${distance(m)} de donde dicen`), 6)}. No ${off.length === 1 ? "va" : "van"} en el archivo de WebODM.`, { targets: off.map(([t]) => t) });
   for (const t of repeatedTargets(points)) {
     const names = points.filter((p) => p.target === t).map((p) => p.name);
     add("dos puntos", `${list(names)} tienen el mismo blanco, el ${t}. No se usa hasta que cada uno tenga su número.`);
   }
   if (twins.size) add("gemelas", `Hay fotos distintas con el mismo nombre: ${few([...twins])}. Sus lecturas no se usan, porque no se sabría de cuál son: cámbiales el nombre y vuelve a cargarlas.`);
-  if (!points.length) {
+  if (!every.length) {
     if (readings.length) add("puntos", "Faltan las coordenadas de los blancos: sin ellas solo se puede descargar el CSV de lecturas.");
-  } else {
+  } else if (!foreign) {
     const missing = [...new Set(readings.filter((r) => problems.get(r.id) === "sin coordenadas").map((r) => r.target))].filter((t) => !linked.has(t)).sort((a, b) => a - b);
     if (missing.length) add("sin coordenadas", `${missing.length === 1 ? "El blanco" : "Los blancos"} ${list(missing)} no ${missing.length === 1 ? "tiene" : "tienen"} coordenadas en tu lista: no ${missing.length === 1 ? "va" : "van"} en el archivo de WebODM.`);
     const unnumbered = points.filter((p) => p.target === null && !linked.has(p)).map((p) => p.name);
@@ -720,10 +884,10 @@ export function pageWarnings({ points, readings: all, numbers = null, problems, 
     const flat = points.filter((p) => p.target !== null && p.elevation === null).map((p) => p.name);
     if (flat.length) add("sin elevación", `Sin elevación: ${few(flat)}. No ${flat.length === 1 ? "va" : "van"} en el archivo de WebODM, que la necesita.`);
   }
-  if (searched && readings.length) {
+  if (searched && readings.length && !foreign) {
     const photos = new Map();
     for (const r of readings) if (!problems.get(r.id)) photos.set(r.target, (photos.get(r.target) || 0) + 1);
-    const unseen = [...byTarget.values()].filter((p) => !photos.has(p.target));
+    const unseen = [...byTarget.values()].filter((p) => !photos.has(p.target) && !moved.has(p.target));
     if (unseen.length) add("no salen", `No ${unseen.length === 1 ? "salió" : "salieron"} en ninguna foto: ${few(unseen.map(label), 8)}. Puedes marcarlos a mano abriendo la foto.`);
     const scarce = [...byTarget.values()].filter((p) => photos.has(p.target) && photos.get(p.target) < MIN_PHOTOS);
     if (scarce.length) add("pocas fotos", `Con menos de ${MIN_PHOTOS} fotos: ${few(scarce.map((p) => `${label(p)}, ${several(photos.get(p.target), "foto", "fotos")}`), 8)}. WebODM necesita ${MIN_PHOTOS} o más para ubicarlos bien.`);
@@ -777,9 +941,9 @@ export function toReadingsCsv(points, readings, problems) {
   const byTarget = pointsByTarget(points);
   const lines = ["photo,target,name,x,y"];
   const good = readings
-    .filter((r) => [null, "sin coordenadas"].includes(problems.get(r.id) ?? null))
+    .filter((r) => READ.has(problems.get(r.id) ?? null))
     .sort((a, b) => a.target - b.target || a.photo.localeCompare(b.photo, "en"));
-  for (const r of good) lines.push([quote(r.photo), r.target, quote(byTarget.get(r.target)?.name ?? `target ${r.target}`), fixed(r.x, 3), fixed(r.y, 3)].join(","));
+  for (const r of good) lines.push([quote(r.photo), r.target, quote((problems.get(r.id) !== "otro sitio" && byTarget.get(r.target)?.name) || `target ${r.target}`), fixed(r.x, 3), fixed(r.y, 3)].join(","));
   return lines.join("\n") + "\n";
 }
 

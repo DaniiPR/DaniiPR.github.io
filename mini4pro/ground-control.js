@@ -6,7 +6,7 @@
  * Se cuentan las fotos del plan (las mismas de la vista previa) con el rumbo y la inclinación de la
  * cámara, sobre un suelo al nivel del despegue.
  */
-import { CorridorPlanner, FlightPreview, Geo, PlanPlanner, ZonePlanner, cameraFor, compass, newControlPoint, num, projection } from "./planner.js?v=20261225x";
+import { CorridorPlanner, FlightPreview, Geo, PlanPlanner, ZonePlanner, cameraFor, compass, newControlPoint, num, projection } from "./planner.js?v=20261225y";
 
 const rad = (degrees) => (degrees * Math.PI) / 180;
 

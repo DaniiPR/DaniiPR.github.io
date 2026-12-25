@@ -44,10 +44,6 @@
   pointer-events: none;
 }
 
-.hyper-page .ppk-step.error .ppk-step-status {
-  color: var(--error-text);
-}
-
 /* ---------- Zona de trabajo ---------- */
 
 .hyper-work {

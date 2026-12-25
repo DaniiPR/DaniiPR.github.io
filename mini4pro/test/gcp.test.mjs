@@ -6,10 +6,12 @@ import { codeOf, mirrorTarget } from "../cct.js";
 import {
   DROPPED,
   SURE,
+  TO_REVIEW,
   dotForGsd,
   expectedPixel,
   jpegInfo,
   judgeReadings,
+  judgeWork,
   linkTargets,
   looksMirrored,
   dotSize,
@@ -20,6 +22,7 @@ import {
   parseNumbers,
   parsePoints,
   photoCamera,
+  photoSites,
   pixelGround,
   printSheets,
   sameObject,
@@ -235,12 +238,14 @@ test("deja fuera lo que no cuadra: repetido, lejos, otro dibujo, dos puntos, sin
   assert.deepEqual(judge(points, [...rings, reading(1, "h", { ring: [2.05, 3.05] })]), [null, null, null, null, null, "dibujo"]);
 });
 
-test("los números que una tapa o una rejilla pueden imitar solo valen si el dron dice que ahí está ese blanco", () => {
+test("los números que una tapa o una rejilla pueden imitar solo valen si algo dice que ahí hay un blanco", () => {
   const cams = new Map([["a.jpg", camera()]]);
   const center = { x: 2016, y: 1512 };
   const known = [point(45, { position: ORIGIN })];
   assert.deepEqual(judge(known, [reading(45, "a.jpg", center)], cams), [null]);
-  assert.deepEqual(judge(known, [reading(45, "a.jpg", center)]), ["común"]);
+  // Si la lista lo trae, se espera ese número, aunque no se sepa dónde se tomó la foto.
+  assert.deepEqual(judge(known, [reading(45, "a.jpg", center)]), [null]);
+  assert.deepEqual(judge([...known, point(null, { name: "SIN" })], [reading(45, "b.jpg", center)]), ["común"]);
   assert.deepEqual(judge([], [reading(45, "a.jpg", center)], cams), ["común"]);
   assert.deepEqual(judge([], [reading(45, "a.jpg", { ...center, confirmed: true })], cams), ["sin coordenadas"]);
 });
@@ -318,8 +323,12 @@ test("el tamaño de los demás blancos y el sitio también cuentan", () => {
   // Lejos de donde sale en las otras fotos, o de sus coordenadas.
   assert.ok(confidence(seen(20, "e", cam, at(-19, -15), 0)) < 0.1);
   const placed = (position) => [point(20, { position }), ...NUMBERS.map((t) => point(t))];
-  assert.ok(confidence(there, placed(at(-19, -15))) < 0.5);
   assert.ok(confidence(there, placed(at(5, 5))) >= SURE);
+  // Sola contra sus coordenadas pierde; con otras cuatro fotos de acuerdo, lo que está mal es la lista.
+  assert.ok(weighReadings(placed(at(-19, -15)), [there], cameras).get(there.id) < 0.5);
+  assert.ok(confidence(there, placed(at(-19, -15))) >= SURE);
+  assert.deepEqual(judge(placed(at(-19, -15)), [...good, there], cameras), Array(5).fill("no coincide"));
+  assert.deepEqual(judge(placed(at(-19, -15)), good.slice(0, 2), cameras), ["lejos", "lejos"]);
 });
 
 test("de los números que se usan basta con menos, y los demás se descartan", () => {
@@ -345,16 +354,88 @@ test("de los números que se usan basta con menos, y los demás se descartan", (
   assert.equal(judgeReadings([], readings, new Map(), new Set(), { numbers: [...NUMBERS, 20] }).get(readings[2].id), "sin coordenadas");
 });
 
-test("un número fácil de imitar no gana confianza por estar en la lista, y vale si mide lo que los demás", () => {
+test("un número fácil de imitar gana menos por estar en la lista, y sin ella vale si mide lo que los demás", () => {
   const cam = camera();
   const cameras = new Map(["a", "b"].map((n) => [n, cam]));
-  const lid = [reading(159, "a", { evidence: 0 })];
-  assert.equal(weighReadings([], lid, new Map(), NUMBERS).get(lid[0].id), weighReadings([], lid, new Map()).get(lid[0].id));
+  const gain = (target) => {
+    const one = [reading(target, "a", { evidence: -3 })];
+    return weighReadings([], one, new Map(), [16]).get(one[0].id) - weighReadings([], one, new Map(), [target]).get(one[0].id);
+  };
+  assert.ok(gain(159) < 0 && gain(125) < gain(159));
   const others = [seen(125, "a", cam, at(5, 5), 12), seen(125, "b", cam, at(5, 5), 12), seen(1, "a", cam, at(-8, 0), 12)];
   const real = seen(159, "a", cam, at(0, -9), 9);
   const { a, b, angle } = real.center;
   const cover = seen(159, "b", cam, at(0, 9), 9, { center: { a: 1.3 * a, b: 1.3 * b, angle } });
   assert.deepEqual(judge([], [...others, real, cover], cameras).slice(3), ["sin coordenadas", "común"]);
+});
+
+/** Un trabajo entero: cuatro fotos desde las esquinas de sus blancos, todos leídos en todas. */
+const job = (prefix, center, targets, { spread = 12, evidence = 12 } = {}) => {
+  const from = (east, north) => [center[0] + north / 111194.93, center[1] + east / (111194.93 * Math.cos((center[0] * Math.PI) / 180))];
+  const spots = targets.map((t, i) => [t, from(spread * Math.cos((2 * Math.PI * i) / targets.length), spread * Math.sin((2 * Math.PI * i) / targets.length))]);
+  const cameras = new Map([[2, 2], [-2, 2], [2, -2], [-2, -2]].map(([e, n], i) => [`${prefix}${i}.jpg`, camera({ position: from(e, n) })]));
+  const readings = [...cameras].flatMap(([photo, cam]) => spots.map(([t, spot]) => seen(t, photo, cam, spot, evidence)));
+  return { cameras, readings, points: spots.map(([t, position]) => point(t, { position })) };
+};
+const FAR = [18.24, -65.88];
+const counts = (work, readings) => readings.reduce((sum, r) => ((sum[work.problems.get(r.id)] = (sum[work.problems.get(r.id)] ?? 0) + 1), sum), {});
+
+test("con las coordenadas de otro trabajo no duda de los blancos: avisa una vez y no las usa", () => {
+  const [mine, other] = [job("a", ORIGIN, NUMBERS), job("b", FAR, NUMBERS)];
+  const right = judgeWork({ points: mine.points, ...mine });
+  assert.deepEqual([counts(right, mine.readings), right.away.size, right.sites.map((s) => s.points)], [{ null: 20 }, 0, [5]]);
+  const wrong = judgeWork({ ...mine, points: other.points });
+  assert.deepEqual([counts(wrong, mine.readings), wrong.away.size], [{ "otro sitio": 20 }, 5]);
+  assert.equal(toOdmList(other.points, mine.readings, wrong.problems), null);
+  assert.match(toReadingsCsv(other.points, mine.readings, wrong.problems), /\na0\.jpg,1,target 1,/);
+  const warnings = pageWarnings({ ...wrong, points: other.points, readings: mine.readings, from: "Otro.csv" });
+  assert.deepEqual(warnings.map((w) => w.kind), ["otro trabajo"]);
+  assert.match(warnings[0].text, /^Las coordenadas \(«Otro\.csv»\) son de otro sitio: quedan a 9\.\d km/);
+  // Lo flojo tampoco se duda por eso, ni lo confirmado se va con esas coordenadas.
+  mine.readings[0].confirmed = true;
+  assert.equal(judgeWork({ ...mine, points: other.points }).problems.get(mine.readings[0].id), "otro sitio");
+  // Un solo punto lejos no estropea los demás.
+  const [lost, ...rest] = mine.points;
+  const partly = judgeWork({ ...mine, points: [{ ...lost, position: FAR }, ...rest] });
+  assert.deepEqual(counts(partly, mine.readings), { "otro sitio": 4, null: 16 });
+  assert.match(pageWarnings({ ...partly, points: [{ ...lost, position: FAR }, ...rest], readings: mine.readings })[0].text, /^Un punto queda lejos de las fotos y no se usa: GCP1, a 9\.\d km\.$/);
+});
+
+test("fotos de dos trabajos con los mismos números no se mezclan", () => {
+  const [mine, other] = [job("a", ORIGIN, NUMBERS), job("b", FAR, NUMBERS.slice(0, 4))];
+  const readings = [...mine.readings, ...other.readings];
+  const cameras = new Map([...mine.cameras, ...other.cameras]);
+  assert.deepEqual(photoSites(cameras).map((s) => s.photos.size), [4, 4]);
+  const none = judgeWork({ points: [], readings, cameras });
+  assert.deepEqual(counts(none, readings), { "sin coordenadas": 36 });
+  assert.match(pageWarnings({ ...none, points: [], readings })[0].text, /^Hay fotos de 2 sitios \(4 y 4 fotos\), a 9\.\d km uno de otro/);
+  const work = judgeWork({ points: mine.points, readings, cameras });
+  assert.deepEqual([counts(work, mine.readings), counts(work, other.readings)], [{ null: 20 }, { "otro sitio": 16 }]);
+  const lines = toOdmList(mine.points, readings, work.problems).trim().split("\n").slice(1);
+  assert.ok(lines.length === 20 && lines.every((l) => /\ta\d\.jpg\t/.test(l)));
+  assert.match(pageWarnings({ ...work, points: mine.points, readings })[0].text, /^4 fotos son de otro sitio, a 9\.\d km de las demás/);
+  // De una foto sin posición no se sabe el sitio: no se le pone ninguna coordenada.
+  const blind = reading(125, "x.jpg", { evidence: 12 });
+  assert.equal(judgeWork({ points: mine.points, readings: [...readings, blind], cameras }).problems.get(blind.id), "otro sitio");
+  assert.equal(judgeWork({ points: mine.points, readings: [...mine.readings, blind], cameras: mine.cameras }).problems.get(blind.id), null);
+});
+
+test("si las fotos ponen los blancos lejos de sus coordenadas, avisa de la lista y no pregunta por cada uno", () => {
+  const mine = job("a", ORIGIN, NUMBERS);
+  const points = mine.points.map((p) => (p.target === 125 ? { ...p, position: at(60, 0) } : p));
+  const work = judgeWork({ ...mine, points });
+  assert.deepEqual(counts(work, mine.readings), { null: 16, "no coincide": 4 });
+  assert.deepEqual([...work.moved.keys()], [125]);
+  const [warning] = pageWarnings({ ...work, points, readings: mine.readings });
+  assert.deepEqual([warning.kind, warning.targets], ["no coincide", [125]]);
+  assert.match(warning.text, /el 125 \(GCP125\) sale a \d\d m de donde dicen\. No va en el archivo/);
+  assert.doesNotMatch(toOdmList(points, mine.readings, work.problems), /GCP125/);
+  // Dos números cambiados entre sí se arreglan con un toque.
+  const swapped = mine.points.map((p) => ({ ...p, target: { 1: 125, 125: 1 }[p.target] ?? p.target }));
+  const again = judgeWork({ ...mine, points: swapped });
+  const kinds = pageWarnings({ ...again, points: swapped, readings: mine.readings }).map((w) => w.kind);
+  assert.ok(kinds[0] === "cambiados" && !kinds.includes("no coincide"));
+  assert.ok(mine.readings.every((r) => !TO_REVIEW.has(again.problems.get(r.id))));
 });
 
 test("si los sectores se cuentan al revés, avisa eso en vez de ofrecer números que no son", () => {
