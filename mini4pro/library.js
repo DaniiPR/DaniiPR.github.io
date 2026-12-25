@@ -230,8 +230,13 @@ export function createTemplates({ storage, toolDialog, toggleMenu, toast, drone,
       dialog.close();
       saveDialog(component);
     });
-    // Escape cierra esta ventana, no también el componente de atrás.
-    dialog.addEventListener("keydown", (event) => event.key === "Escape" && event.stopPropagation());
+    // Escape cierra primero el menú de una plantilla y después la ventana.
+    dialog.addEventListener("keydown", (event) => {
+      const open = document.getElementById("add-menu");
+      if (event.key !== "Escape" || !open) return;
+      event.preventDefault();
+      open.remove();
+    });
     dialog.addEventListener("close", () => dialog.remove());
     document.body.append(dialog);
     show();
@@ -291,15 +296,14 @@ export function createFolders({ list, search, layer, storage, toolDialog, toggle
   let boxes = [];
   let entries = [];
   let dragged = null;
-  let scroll = 0;
+  let scroll = [0, 0];
   const nothing = el("p", "empty");
 
   function box(folder, plans) {
     const node = el("div", "folder");
     const header = el("div", "folder-header");
-    header.tabIndex = 0;
-    header.setAttribute("role", "button");
-    header.innerHTML = '<svg class="chevron"><use href="#i-chevron" /></svg><svg class="folder-icon"><use href="#i-folder" /></svg><span class="name"></span><span class="count"></span>';
+    header.innerHTML = '<button class="folder-toggle" type="button"><svg class="chevron"><use href="#i-chevron" /></svg><svg class="folder-icon"><use href="#i-folder" /></svg><span class="name"></span><span class="count"></span></button>';
+    const button = header.querySelector(".folder-toggle");
     header.querySelector(".name").textContent = folder ?? "Sin carpeta";
     if (folder === null) node.classList.add("loose");
     const body = el("div", "folder-body");
@@ -311,8 +315,8 @@ export function createFolders({ list, search, layer, storage, toolDialog, toggle
       show(count, open) {
         node.hidden = count === 0;
         header.querySelector(".count").textContent = String(count);
-        header.setAttribute("aria-expanded", String(open));
-        header.setAttribute("aria-label", `${folder ?? "Sin carpeta"}, ${counted(count, "misión", "misiones")}`);
+        button.setAttribute("aria-expanded", String(open));
+        button.setAttribute("aria-label", `${folder ?? "Sin carpeta"}, ${counted(count, "misión", "misiones")}`);
         node.classList.toggle("folded", !open);
         body.hidden = !open;
       },
@@ -321,12 +325,7 @@ export function createFolders({ list, search, layer, storage, toolDialog, toggle
       fold(folder, !folded.has(folder ?? ""));
       filter();
     };
-    header.addEventListener("click", toggle);
-    header.addEventListener("keydown", (event) => {
-      if (event.target !== header || (event.key !== "Enter" && event.key !== " ")) return;
-      event.preventDefault();
-      toggle();
-    });
+    button.addEventListener("click", toggle);
     if (folder !== null) {
       const more = iconButton("more", "Cambiar el nombre o quitar la carpeta", () =>
         openMenu(
@@ -436,7 +435,8 @@ export function createFolders({ list, search, layer, storage, toolDialog, toggle
       const used = groups.some(({ folder }) => folder !== null);
       boxes = used ? groups.map(({ folder, plans: inside }) => box(folder, inside)) : [];
       entries = [];
-      scroll = list.scrollTop;
+      // En el teléfono se desplaza todo el panel, no la lista.
+      scroll = [list.scrollTop, list.parentElement.scrollTop];
       list.replaceChildren(...boxes.map((b) => b.node));
       search.parentElement.hidden = plans.length < SEARCH_FROM;
       if (search.parentElement.hidden) search.value = "";
@@ -445,7 +445,8 @@ export function createFolders({ list, search, layer, storage, toolDialog, toggle
     add(plan, card, group) {
       const place = boxes.find((b) => b.folder === (plan.folder ?? null));
       (place?.body ?? list).append(card);
-      const types = plan.components.flatMap((c) => [typeName(c), componentName(c)]);
+      // «Panorámica» es como se llama en el menú de añadir.
+      const types = plan.components.flatMap((c) => [typeName(c), componentName(c), c.type === "pano" ? "Panorámica" : ""]);
       entries.push({ plan, card, group, text: [plan.name, plan.folder ?? "", ...types].join(" ") });
       if (!place) return;
       card.draggable = true;
@@ -464,7 +465,7 @@ export function createFolders({ list, search, layer, storage, toolDialog, toggle
     finish() {
       filter();
       // Al sincronizar se dibuja otra vez: se queda donde estaba.
-      list.scrollTop = scroll;
+      [list.scrollTop, list.parentElement.scrollTop] = scroll;
     },
     /** Muestra una carpeta en la lista: la abre y baja hasta ella. */
     reveal(folder) {
@@ -473,7 +474,7 @@ export function createFolders({ list, search, layer, storage, toolDialog, toggle
       filter();
       const node = boxes.find((b) => b.folder === folder)?.node;
       node?.scrollIntoView({ block: "start" });
-      node?.querySelector(".folder-header").focus({ preventScroll: true });
+      node?.querySelector(".folder-toggle").focus({ preventScroll: true });
     },
     /** Escoger la carpeta de `plan` entre `folders`, una nueva o ninguna. */
     moveDialog(plan, folders, onMove = (folder) => moveTo([plan], folder)) {

@@ -51,10 +51,11 @@ export function createFaaLayer({ map, source, storage, insets, canTap, L = windo
         const c = map.latLngToLayerPoint([b.south, b.east]);
         return { x: a.x, y: a.y, w: c.x - a.x, h: c.y - a.y };
       };
-      // Los números van en la parte de cada celda que no tapan los paneles.
+      // Los números van en la parte de cada celda que no tapan los paneles ni el aviso de esta capa.
       const size = map.getSize();
       const hidden = insets();
-      const from = map.containerPointToLayerPoint([hidden.left, hidden.top]);
+      const notice = status.hidden ? 0 : status.getBoundingClientRect().bottom + 6;
+      const from = map.containerPointToLayerPoint([hidden.left, Math.max(hidden.top, notice)]);
       const to = map.containerPointToLayerPoint([size.x - hidden.right, size.y - hidden.bottom]);
       ctx.save();
       const cells = new Map();
@@ -106,8 +107,10 @@ export function createFaaLayer({ map, source, storage, insets, canTap, L = windo
     const height = px * 1.2 * lines.length;
     // Si solo se ve una orilla de la celda, mejor sin número que cortado.
     if (big && (right - left < width + 20 || bottom - top < height + 16)) return;
-    const x = big ? left + 10 : b.x + b.w / 2;
-    const y = big ? top + 10 + px / 2 : b.y + b.h / 2 - ((lines.length - 1) * px * 1.2) / 2;
+    // Media celda debajo de un panel: el número va en lo que se ve. Cortado, "300 ft" parecería "0 ft".
+    if (right - left < Math.min(b.w, width + 6) || bottom - top < Math.min(b.h, height + 4)) return;
+    const x = big ? left + 10 : (left + right) / 2;
+    const y = big ? top + 10 + px / 2 : (top + bottom) / 2 - ((lines.length - 1) * px * 1.2) / 2;
     ctx.lineJoin = "round";
     ctx.lineWidth = 3;
     ctx.strokeStyle = "rgba(0, 0, 0, 0.75)";
@@ -139,8 +142,8 @@ export function createFaaLayer({ map, source, storage, insets, canTap, L = windo
   }
 
   function draw() {
-    if (enabled) cells._ctx && cells._redraw();
     showStatus();
+    if (enabled) cells._ctx && cells._redraw();
   }
 
   function showStatus() {
@@ -205,6 +208,13 @@ export function createFaaLayer({ map, source, storage, insets, canTap, L = windo
       .openOn(map);
   });
 
+  /** Cierra lo que dice la celda que se tocó. Devuelve si estaba abierto. */
+  function closeInfo() {
+    if (!document.querySelector(".faa-popup")) return false;
+    map.closePopup();
+    return true;
+  }
+
   function setEnabled(on) {
     enabled = on;
     storage.set(LAYER_KEY, on ? "1" : null);
@@ -224,6 +234,7 @@ export function createFaaLayer({ map, source, storage, insets, canTap, L = windo
       return enabled;
     },
     setEnabled,
+    closeInfo,
     refresh,
   };
 }

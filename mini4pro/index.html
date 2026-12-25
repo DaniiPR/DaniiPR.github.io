@@ -107,9 +107,11 @@
         <input id="kml-file" type="file" accept=".kml,.kmz,.dronelink,.gpx,.csv" hidden />
         <input id="flight-file" type="file" accept=".csv,.txt,.gpx" hidden />
         <input id="photo-file" type="file" accept=".csv,.txt,.jpg,.jpeg" multiple hidden />
-        <a class="button text wide ppk-link" href="ppk.html"><svg><use href="#i-gps" /></svg>PPK: posición corregida de las fotos</a>
-        <a class="button text wide ppk-link" href="hyperlapse.html"><svg><use href="#i-video" /></svg>Armar hyperlapse con las fotos</a>
-        <a class="button text wide ppk-link" href="gcp.html"><svg><use href="#i-cct" /></svg>Blancos: leerlos o imprimirlos</a>
+        <div class="photo-links">
+          <a class="button text" href="ppk.html" title="La posición corregida de cada foto, con un receptor GNSS"><svg><use href="#i-gps" /></svg>PPK de fotos</a>
+          <a class="button text" href="gcp.html" title="Leer los blancos en las fotos o imprimirlos"><svg><use href="#i-cct" /></svg>Blancos</a>
+          <a class="button text" href="hyperlapse.html" title="Armar un video hyperlapse con las fotos"><svg><use href="#i-video" /></svg>Hyperlapse</a>
+        </div>
 
         <label class="list-search" hidden>
           <svg><use href="#i-search" /></svg>

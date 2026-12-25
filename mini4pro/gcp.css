@@ -362,7 +362,7 @@
 
 .gcp-review-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(400px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(400px, 100%), 1fr));
   gap: 12px;
 }
 
@@ -753,6 +753,24 @@
 
   .gcp-viewer-bar {
     flex-wrap: wrap;
+  }
+
+  .gcp-snap {
+    flex: 1 1 100%;
+  }
+
+  /* Encima del panel, donde se ve. */
+  .gcp-drop {
+    min-height: calc(48vh - 32px);
+  }
+
+  .gcp-toast {
+    bottom: calc(52vh + 20px);
+  }
+
+  /* Las coordenadas se leen enteras: la tabla se desplaza de lado. */
+  .gcp-table {
+    min-width: 660px;
   }
 }
 

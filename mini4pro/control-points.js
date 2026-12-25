@@ -187,6 +187,9 @@ export function createControlPoints(editor) {
     section(params, "TAMAÑO DE LOS BLANCOS");
     const size = el("div", "section-note");
     params.append(size);
+    const targets = el("a", "button outline small wide param-button", "Imprimir o leer los blancos");
+    Object.assign(targets, { href: "gcp.html", target: "_blank", title: "Se abre en otra pestaña" });
+    params.append(targets);
 
     editor.helpUpdaters.push(() => {
       const result = GroundControl.review(plan());
@@ -223,7 +226,8 @@ export function createControlPoints(editor) {
       editor.drawHandles();
     };
     input.addEventListener("focus", () => (before = { plan: structuredClone(plan()), name: point.name }));
-    input.addEventListener("input", () => input.value.trim() && show(input.value.trim()));
+    // Borrado letra por letra también vuelve al que tenía, no a la última letra.
+    input.addEventListener("input", () => show(input.value.trim() || (before?.name ?? point.name)));
     input.addEventListener("blur", () => {
       if (!before) return;
       const changed = before.name !== point.name;
