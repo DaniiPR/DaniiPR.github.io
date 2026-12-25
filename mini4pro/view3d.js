@@ -252,6 +252,7 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
   let size = { width: 1, height: 1 };
   let world = null;
   let state = null;
+  let zoom = 1;
   let shown = 0;
   /** Cada escena nueva deja sin efecto lo que se estaba bajando para la anterior. */
   let version = 0;
@@ -305,7 +306,7 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
       Object.assign(box.style, { left: `${f.left}px`, top: `${f.top}px`, width: `${f.width}px`, height: `${f.height}px` });
       // En la esquina, sin meterse en la foto.
       if (low()) el("info").style.maxWidth = `${Math.max(120, f.left - area.left - 20)}px`;
-      camera.fov = (2 * Math.atan(((height / f.height) * world.lens[1]) / 2) * 180) / Math.PI;
+      camera.fov = (2 * Math.atan(((height / f.height) * world.lens[1]) / (2 * zoom)) * 180) / Math.PI;
     } else {
       camera.fov = VIEW_FOV;
     }
@@ -842,7 +843,7 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
     return limit;
   }
 
-  function aimCone(p, heading, pitch) {
+  function aimCone(p, heading, pitch, zoom) {
     const { sides, floor, edges } = world.cone;
     const above = Math.max(1, p.y - world.ground(p.x, p.z));
     const limit = clamp(above * 3, 20, 250);
@@ -852,7 +853,7 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
       [1, -1],
       [-1, -1],
     ].map(([u, v]) => {
-      direction.set((u * world.lens[0]) / 2, (v * world.lens[1]) / 2, -1).normalize();
+      direction.set((u * world.lens[0]) / (2 * zoom), (v * world.lens[1]) / (2 * zoom), -1).normalize();
       direction.applyAxisAngle(X_AXIS, rad(pitch)).applyAxisAngle(Y_AXIS, -rad(heading));
       const t = hit(p, direction, limit);
       return [p.x + direction.x * t, p.y + direction.y * t, p.z + direction.z * t];
@@ -870,7 +871,7 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
   // ---------- Cada cuadro ----------
 
   /**
-   * Pone el dron donde va: {index, time, position: [lat, lon], altitude, heading, pitch, photos},
+   * Pone el dron donde va: {index, time, position: [lat, lon], altitude, heading, pitch, zoom, photos},
    * de FlightPreview.at. Con la cámara en «Seguir» o «Cámara», la vista va con él.
    */
   function setState(next) {
@@ -900,7 +901,11 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
     }
     world.drop.geometry.setPositions([x, floor, z, x, Math.max(floor + 0.01, y), z]);
     world.spot.position.set(x, floor + 0.3, z);
-    aimCone(world.at, heading, pitch);
+    aimCone(world.at, heading, pitch, next.zoom ?? 1);
+    if ((next.zoom ?? 1) !== zoom) {
+      zoom = next.zoom ?? 1;
+      if (mode === "camera") layout();
+    }
     if (world.photos) {
       world.photos.geometry.setDrawRange(0, photos);
       world.photos.userData.empty = photos === 0;
@@ -915,7 +920,7 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
       keepInView();
     }
     const side = COMPASS[Math.round(heading / 45) % 8];
-    el("info").textContent = `Mira al ${side} · cámara ${Math.round(pitch)}° · ${Math.max(0, Math.round(y - floor))} m sobre el suelo`.replace("-", "−");
+    el("info").textContent = `Mira al ${side} · cámara ${Math.round(pitch)}°${zoom < 1.05 ? "" : ` · zoom ${Math.round(zoom * 10) / 10}x`} · ${Math.max(0, Math.round(y - floor))} m sobre el suelo`.replace("-", "−");
     redraw();
   }
 

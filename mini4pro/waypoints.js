@@ -308,6 +308,8 @@ export function waypointTools({ Geo, projection, MotionTimes, angleDifference, t
       const moves = [];
       let heading = null;
       let pitch = WaypointRuns.firstPitch(c);
+      // Cambia al llegar a cada punto: hacia él todavía va con el de antes.
+      let zoom = zooms[0];
       let recording = c.captureMode === "video";
       let photos = 0;
 
@@ -316,7 +318,7 @@ export function waypointTools({ Geo, projection, MotionTimes, angleDifference, t
         const from = heading;
         const turn = turnTo !== null && from !== null ? angleDifference(from, turnTo) : 0;
         if (turnTo !== null) heading = turnTo;
-        if (seconds > 0) moves.push({ kind, from: moved ? here - 1 : here, to: here, seconds, point, heading: from ?? turnTo, turn, pitch, tilt, zoom: zooms[point], cruise, recording });
+        if (seconds > 0) moves.push({ kind, from: moved ? here - 1 : here, to: here, seconds, point, heading: from ?? turnTo, turn, pitch, tilt, zoom, cruise, recording });
         pitch += tilt;
       };
       const go = (position, altitude) => {
@@ -328,6 +330,7 @@ export function waypointTools({ Geo, projection, MotionTimes, angleDifference, t
       const stop = (i, turned) => {
         const point = c.points[i];
         pitch = point.gimbalPitch ?? aim(i, point.altitude) ?? c.gimbalPitch;
+        zoom = zooms[i];
         if ((point.heading ?? null) !== null && !turned) add("turn", TURN_SECONDS, i, { turnTo: point.heading });
         if (point.action === "photo") {
           if (c.captureMode !== "video") {
@@ -610,9 +613,23 @@ export function waypointTools({ Geo, projection, MotionTimes, angleDifference, t
       return list;
     },
 
-    /** Lo que hace al llegar, para la tarjeta; null si nada. */
-    arrival: (point) =>
-      ({ photo: "foto", hover: `espera ${Math.round(point.hoverSeconds)} s`, videoStart: "empieza a grabar", videoStop: "para de grabar" })[point.action] ?? null,
+    /** Lo que hace al llegar al punto `i`, para la tarjeta; null si nada (o si con lo que toma mientras vuela no lo hace). */
+    arrival(c, i) {
+      const point = c.points[i];
+      const timed = c.captureMode === "photo" || (c.hyperlapse ?? null) !== null;
+      switch (point.action) {
+        case "photo":
+          return c.captureMode === "video" ? null : "foto";
+        case "hover":
+          return `espera ${Math.round(point.hoverSeconds)} s`;
+        case "videoStart":
+          return timed ? null : "empieza a grabar";
+        case "videoStop":
+          return timed ? null : "para de grabar";
+        default:
+          return null;
+      }
+    },
   };
 
   return { WaypointRuns, WaypointPlanner, WaypointImport, WaypointTexts, waypointPath, targetOf };

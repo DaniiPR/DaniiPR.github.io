@@ -1,8 +1,8 @@
 // La pantalla de la página de blancos: escoger las fotos y las coordenadas, buscar los blancos en otros hilos,
 // revisar lo leído y descargarlo. La lectura está en cct.js, los cálculos en gcp-photos.js, la ventana de
 // la foto en gcp-viewer.js y las hojas para imprimir en gcp-print.js.
-import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261225v";
-import { codeOf, mirrorTarget } from "./cct.js?v=20261225v";
+import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261225w";
+import { codeOf, mirrorTarget } from "./cct.js?v=20261225w";
 import {
   GEOGRAPHIC,
   HEAD_BYTES,
@@ -23,10 +23,10 @@ import {
   toOdmList,
   toReadingsCsv,
   unseenTargets,
-} from "./gcp-photos.js?v=20261225v";
-import { CoordinateFile } from "./coordinate-file.js?v=20261225v";
-import { setupPrint } from "./gcp-print.js?v=20261225v";
-import { createViewer } from "./gcp-viewer.js?v=20261225v";
+} from "./gcp-photos.js?v=20261225w";
+import { CoordinateFile } from "./coordinate-file.js?v=20261225w";
+import { setupPrint } from "./gcp-print.js?v=20261225w";
+import { createViewer } from "./gcp-viewer.js?v=20261225w";
 
 const LOCALE = "es-PR";
 const $ = (id) => document.getElementById(id);
@@ -262,7 +262,7 @@ function startSearch(photos) {
 }
 
 function startWorker(search) {
-  const worker = new Worker(new URL("./cct-worker.js?v=20261225v", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./cct-worker.js?v=20261225w", import.meta.url), { type: "module" });
   let photo = null;
   const finish = (result) => {
     if (state.search !== search) return;

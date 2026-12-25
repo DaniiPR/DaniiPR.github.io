@@ -7,9 +7,9 @@ import {
   ORBIT_HEADINGS, PANO_TYPES, PHOTO_FORMATS, PHOTO_TYPES, PlanPlanner, RouteCheck, Scene3d, Sun, TerrainFollow, TerrainMissingError,
   VIDEO_RESOLUTIONS, WaypointRuns, Weather, ZonePlanner, cameraFor, captureInterval, compass, componentName, droneOf, formatDuration,
   highestAltitude, isKnown, lowestAltitude, neverFlies, num, photoSizeLabel, projection, targetOf, transitPath, typeName, zoneHeights,
-} from "./planner.js?v=20261225v";
-import { FaaCeiling } from "./faa.js?v=20261225v";
-import { GroundControl } from "./ground-control.js?v=20261225v";
+} from "./planner.js?v=20261225w";
+import { FaaCeiling } from "./faa.js?v=20261225w";
+import { GroundControl } from "./ground-control.js?v=20261225w";
 
 const KMH = 3.6;
 const MB = 1e6;
@@ -235,7 +235,8 @@ const routeText = (route) => (route.lengthMeters >= 1 ? `${formatDuration(route.
 /** Si el componente graba video en algún momento. */
 const records = (c) =>
   c.captureMode === "video" ||
-  (c.type === "waypoints" && c.points.some((p) => p.action === "videoStart")) ||
+  // Con fotos mientras vuela (también en un hyperlapse) los puntos no graban.
+  (c.type === "waypoints" && c.captureMode !== "photo" && c.points.some((p) => p.action === "videoStart")) ||
   (c.type === "commands" && c.commands.some((command) => command.type === "videoStart"));
 
 /** "120 fotos de 48 MP, JPEG + RAW", "Video 4K a 30 cuadros por segundo" o "Sin fotos ni video". */

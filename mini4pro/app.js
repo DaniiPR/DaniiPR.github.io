@@ -123,18 +123,18 @@ import {
   importGpx,
   importLitchiCsv,
   PhotoCoverage,
-} from "./planner.js?v=20261225v";
-import { editedAt, foldersOf, moveToFolder, stampAfter } from "./folders.js?v=20261225v";
-import { createFolders, createTemplates } from "./library.js?v=20261225v";
-import { GitHubSync, TOKEN_HELP_URL, adoptState, readState, syncAll } from "./sync.js?v=20261225v";
-import { syncTemplates } from "./templates.js?v=20261225v";
-import { createTimeline } from "./timeline.js?v=20261225v";
-import { createExclusionEditor, exclusionLayers } from "./exclusions-ui.js?v=20261225v";
-import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225v";
-import { FaaCeiling, FaaTiles } from "./faa.js?v=20261225v";
-import { createFaaSource } from "./faa-source.js?v=20261225v";
-import { createFaaLayer } from "./faa-layer.js?v=20261225v";
-import { createControlPoints } from "./control-points.js?v=20261225v";
+} from "./planner.js?v=20261225w";
+import { editedAt, foldersOf, moveToFolder, stampAfter } from "./folders.js?v=20261225w";
+import { createFolders, createTemplates } from "./library.js?v=20261225w";
+import { GitHubSync, TOKEN_HELP_URL, adoptState, readState, syncAll } from "./sync.js?v=20261225w";
+import { syncTemplates } from "./templates.js?v=20261225w";
+import { createTimeline } from "./timeline.js?v=20261225w";
+import { createExclusionEditor, exclusionLayers } from "./exclusions-ui.js?v=20261225w";
+import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225w";
+import { FaaCeiling, FaaTiles } from "./faa.js?v=20261225w";
+import { createFaaSource } from "./faa-source.js?v=20261225w";
+import { createFaaLayer } from "./faa-layer.js?v=20261225w";
+import { createControlPoints } from "./control-points.js?v=20261225w";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
@@ -4103,7 +4103,7 @@ function buildWaypointsParams(params, c) {
     card.type = "button";
     card.className = `component-card${c.enabled ? "" : " off"}`;
     card.innerHTML = `
-      <span class="component-icon"><svg><use href="#i-${WAYPOINT_ICONS[point.action] ?? "waypoints"}" /></svg><span class="n">${i + 1}</span></span>
+      <span class="component-icon"><svg><use href="#i-${(WaypointTexts.arrival(c, i) && WAYPOINT_ICONS[point.action]) || "waypoints"}" /></svg><span class="n">${i + 1}</span></span>
       <span class="body"><span class="name"></span><span class="meta"></span></span>
       <svg class="chevron"><use href="#i-chevron" /></svg>`;
     card.querySelector(".name").textContent = `Punto ${i + 1}`;
@@ -4114,7 +4114,7 @@ function buildWaypointsParams(params, c) {
         altitudeText(point.altitude),
         point.heading !== null ? `mira al ${compass(point.heading)}` : null,
         point.gimbalPitch !== null ? `cámara ${num(point.gimbalPitch)}°` : null,
-        WaypointTexts.arrival(point),
+        WaypointTexts.arrival(c, i),
         ...WaypointTexts.card(c, i),
       ]
         .filter(Boolean)
@@ -5356,7 +5356,7 @@ async function openReport() {
   const layer = map.hasLayer(baseLayers.esri) ? baseLayers.esri : baseLayers.bing;
   const flight = comparison?.planId === plan.id && comparison.result ? comparison.log : null;
   try {
-    const { openReportView } = await import("./report-app.js?v=20261225v");
+    const { openReportView } = await import("./report-app.js?v=20261225w");
     if (current !== plan) return;
     await openReportView(plan, {
       terrain,
@@ -5690,7 +5690,7 @@ async function setPreviewView(view) {
   }
   if (preview.view3d) return preview.view3d.setMode(view);
   try {
-    const { createView3d } = await import("./view3d.js?v=20261225v");
+    const { createView3d } = await import("./view3d.js?v=20261225w");
     // Mientras cargaba se pudo cerrar la vista previa o volver al mapa.
     if (!preview.timeline || preview.view === "map" || preview.view3d) return;
     const layer = map.hasLayer(baseLayers.esri) ? baseLayers.esri : baseLayers.bing;
