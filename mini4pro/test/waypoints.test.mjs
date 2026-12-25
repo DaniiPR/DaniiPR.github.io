@@ -4,10 +4,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  FlightActions, FlightPreview, Geo, PlanPlanner, PlanTransform, Scene3d, TerrainFollow, WaypointRuns, WaypointTexts, componentSummary, copyComponent,
-  exportDronelink, exportGeoJson, exportKml, importKml, importLitchiCsv, newCommand, newCommandsComponent, newPlan, newWaypoint, newWaypointsComponent,
+  FlightActions, FlightPreview, Geo, Hyperlapse, PlanPlanner, PlanTransform, Scene3d, TerrainFollow, WaypointRuns, WaypointTexts, componentSummary, copyComponent,
+  exportDronelink, exportGeoJson, exportKml, importKml, importLitchiCsv, newCommand, newCommandsComponent, newPhotoComponent, newPlan, newWaypoint, newWaypointsComponent,
   normalizePlan, projection, serializePlan, waypointHeading, waypointsCaptureMode,
 } from "../planner.js";
+import { GroundControl } from "../ground-control.js";
+import { MissionReport } from "../report.js";
 
 const home = [18.18, -65.82];
 const pr = projection(home);
@@ -336,4 +338,44 @@ test("curvas: comando de zoom y los textos del editor", () => {
   assert.equal(WaypointTexts.curve(c, 2), "Vacía: la del recorrido (10 m). Aquí se detiene por lo que hace al llegar");
   assert.equal(WaypointTexts.curve(c, 3), "Vacía: la del recorrido (10 m). Aquí se detiene a girar a su rumbo. Con «Giro y cámara graduales» pasa sin detenerse");
   assert.equal(WaypointTexts.curves(c), "Empieza la curva 10 m antes de cada punto, por adentro. La altura va cambiando poco a poco en el camino. Pasa 1 punto sin detenerse y se detiene en los demás");
+});
+
+test("un punto dice lo que hace de verdad al llegar: con fotos mientras vuela no graba, y en video no toma fotos", () => {
+  const points = ["photo", "videoStart", "videoStop", "hover", "none"].map((action, i) => point(0, 30 * i, 30, { action }));
+  const c = route(points);
+  const arrivals = (c) => points.map((_, i) => WaypointTexts.arrival(c, i));
+  const hyperlapse = { ...c };
+  Hyperlapse.choose(hyperlapse, "hyperlapse");
+  assert.deepEqual(arrivals(c), ["foto", "empieza a grabar", "para de grabar", "espera 3 s", null]);
+  assert.deepEqual(arrivals({ ...c, captureMode: "photo" }), ["foto", null, null, "espera 3 s", null]);
+  assert.deepEqual(arrivals(hyperlapse), ["foto", null, null, "espera 3 s", null]);
+  assert.deepEqual(arrivals({ ...c, captureMode: "video" }), [null, "empieza a grabar", "para de grabar", "espera 3 s", null]);
+  // El informe dice lo mismo: en un hyperlapse no hay video.
+  const capture = (c) => /Video| y video/.test(JSON.stringify(MissionReport.of(planOf(c))));
+  assert.equal(capture(c), true);
+  assert.equal(capture(hyperlapse), false);
+});
+
+test("la vista previa lleva el zoom, y con zoom una foto cubre menos suelo", () => {
+  const plan = planOf(route([point(0, 0), point(0, 60, 30, { zoom: 2 }), point(60, 60)], { gimbalPitch: -90 }));
+  const timeline = FlightPreview.timeline(plan);
+  const zooms = (kind) => [...new Set(timeline.segments.filter((s) => s.kind === kind).map((s) => s.zoom))];
+  assert.deepEqual(zooms("route"), [1, 2]);
+  assert.deepEqual(zooms("transit"), [1]);
+  const close = timeline.segments.findLast((s) => s.kind === "route");
+  assert.match(FlightPreview.stats(timeline, FlightPreview.at(timeline, (close.t0 + close.t1) / 2)), /zoom 2x$/);
+  assert.doesNotMatch(FlightPreview.stats(timeline, FlightPreview.at(timeline, timeline.segments.find((s) => s.kind === "route").t0)), /zoom/);
+  // Hacia el punto 2 va sin zoom: lo pone al llegar.
+  assert.equal(timeline.segments.find((s) => s.kind === "route").zoom, 1);
+
+  // Lo que deja un comando sigue hasta que otro componente capture algo.
+  const command = newCommandsComponent(home, [newCommand("zoom", 3)]);
+  const after = (next) => FlightPreview.timeline(planOf(command, next)).segments.findLast((s) => s.component === next).zoom;
+  assert.equal(after(route([point(30, 0), point(60, 0)])), 3);
+  assert.equal(after(newPhotoComponent(geo(30, 0))), 1);
+
+  const target = geo(12, 0);
+  const seen = (zoom) => GroundControl.photos(planOf(route([point(0, 0, 30, { action: "photo" }), point(0, 5)], { gimbalPitch: -90, zoom })), target).seen;
+  assert.equal(seen(null), 1);
+  assert.equal(seen(2), 0);
 });

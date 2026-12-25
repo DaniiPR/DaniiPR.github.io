@@ -6,7 +6,7 @@
  * Se cuentan las fotos del plan (las mismas de la vista previa) con el rumbo y la inclinación de la
  * cámara, sobre un suelo al nivel del despegue.
  */
-import { CorridorPlanner, FlightPreview, Geo, PlanPlanner, ZonePlanner, cameraFor, compass, newControlPoint, num, projection } from "./planner.js?v=20261225v";
+import { CorridorPlanner, FlightPreview, Geo, PlanPlanner, ZonePlanner, cameraFor, compass, newControlPoint, num, projection } from "./planner.js?v=20261225w";
 
 const rad = (degrees) => (degrees * Math.PI) / 180;
 
@@ -174,8 +174,8 @@ function photosOf(plan) {
       forward: [Math.sin(yaw) * Math.cos(pitch), Math.cos(yaw) * Math.cos(pitch), Math.sin(pitch)],
       right: [Math.cos(yaw), -Math.sin(yaw)],
       up: [-Math.sin(yaw) * Math.sin(pitch), -Math.cos(yaw) * Math.sin(pitch), Math.cos(pitch)],
-      halfWidth: camera.sensorWidthMm / (2 * camera.focalLengthMm),
-      halfHeight: camera.sensorHeightMm / (2 * camera.focalLengthMm),
+      halfWidth: camera.sensorWidthMm / (2 * camera.focalLengthMm * state.zoom),
+      halfHeight: camera.sensorHeightMm / (2 * camera.focalLengthMm * state.zoom),
     });
   }
   known = { key, photos };

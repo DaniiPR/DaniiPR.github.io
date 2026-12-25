@@ -3,8 +3,8 @@
 // para imprimirlos. Sin pantalla: los cálculos se prueban en Node.
 // Los puntos son [latitud, longitud]; las distancias en metros; los píxeles cuentan desde la esquina
 // de arriba a la izquierda (el centro del primer píxel es 0.5, 0.5), sin el giro del EXIF.
-import { CODES, LIMITS, METASHAPE, SECTORS, codeOf, lookalike, mirrorTarget } from "./cct.js?v=20261225v";
-import { CoordinateFile } from "./coordinate-file.js?v=20261225v";
+import { CODES, LIMITS, METASHAPE, SECTORS, codeOf, lookalike, mirrorTarget } from "./cct.js?v=20261225w";
+import { CoordinateFile } from "./coordinate-file.js?v=20261225w";
 
 const rad = (d) => (d * Math.PI) / 180;
 const EARTH_RADIUS = 6371000;

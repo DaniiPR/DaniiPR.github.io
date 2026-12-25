@@ -1,9 +1,9 @@
 // Cálculos de misiones: los mismos que la app del teléfono (mission/Planner.kt y Geo.kt).
 // Los puntos son [latitud, longitud]; las distancias en metros, velocidades en m/s y ángulos en grados.
-import { CLEARANCE, cellsOf, centeredPhotos, coveredArea, freePieces, linker, minimumPiece, orderCells } from "./exclusions.js?v=20261225v";
-import { LAST_TIME, cleanFolder, folderMoveOf } from "./folders.js?v=20261225v";
-import { hyperlapseTools, slowestSpeed } from "./hyperlapse.js?v=20261225v";
-import { waypointTools } from "./waypoints.js?v=20261225v";
+import { CLEARANCE, cellsOf, centeredPhotos, coveredArea, freePieces, linker, minimumPiece, orderCells } from "./exclusions.js?v=20261225w";
+import { LAST_TIME, cleanFolder, folderMoveOf } from "./folders.js?v=20261225w";
+import { hyperlapseTools, slowestSpeed } from "./hyperlapse.js?v=20261225w";
+import { waypointTools } from "./waypoints.js?v=20261225w";
 
 const EARTH_RADIUS = 6371000;
 const METERS_PER_DEG = 111320;
@@ -1936,6 +1936,13 @@ export const Hyperlapse = hyperlapseTools({
 export function commandsCaptureMode(c) {
   const first = c.commands.find((command) => command.type === "photo" || command.type === "videoStart");
   return first?.type === "photo" ? "photo" : first?.type === "videoStart" ? "video" : "none";
+}
+
+/** En qué modo empieza la cámara en un componente; "none" si no toma nada. */
+function firstCapture(c) {
+  if (c.type === "waypoints") return waypointsCaptureMode(c);
+  if (c.type === "commands") return commandsCaptureMode(c);
+  return c.type === "photo" || c.type === "pano" ? "photo" : c.captureMode;
 }
 
 /** Las alturas por las que pasan unos comandos: la de llegada y la de cada «Cambiar de altura». */
@@ -5258,9 +5265,11 @@ export const FlightPreview = {
     let time = 0;
     // El ángulo de la cámara ahora: el piloto automático lo pone antes de ir hacia cada componente.
     let gimbal = 0;
+    // El zoom ahora: lo ponen unos waypoints o unos comandos, y sigue así hasta que otro componente capture algo.
+    let zoom = 1;
     const push = (from, to, seconds, info) => {
       if (!(seconds > 0)) return;
-      segments.push({ t0: time, t1: time + seconds, from, to, pitch: gimbal, ...info });
+      segments.push({ t0: time, t1: time + seconds, from, to, pitch: gimbal, zoom, ...info });
       time += seconds;
     };
     /** `count` fotos en `at`, repartidas en el tramo que acaba de terminar (desde `start`); la última al final. */
@@ -5295,6 +5304,8 @@ export const FlightPreview = {
       const label = `${item.number}. ${componentName(component)}`;
       const points = routePoints(component, route);
       gimbal = FlightPreview.initialGimbal(component);
+      const zooms = component.type === "waypoints" ? WaypointRuns.zooms(component) : [];
+      zoom = zooms[0] ?? (firstCapture(component) !== "none" ? 1 : zoom);
       if (here) transit(here, points[0], `Hacia ${label}`, item.approach?.via ?? []);
       const info = { label, kind: "route", component };
       const arrived = time;
@@ -5327,6 +5338,7 @@ export const FlightPreview = {
             recording = null;
           }
           gimbal = move.pitch;
+          zoom = move.zoom ?? zoom;
           const extra = { kind: shot ? "shot" : "route" };
           if (fly && move.heading !== null) extra.facing = move.heading;
           if (fly && move.cruise !== null) extra.cruise = move.cruise;
@@ -5336,6 +5348,7 @@ export const FlightPreview = {
           push(points[move.from], points[move.to], move.seconds, { ...info, ...extra });
         }
         if (recording !== null) record(recording);
+        zoom = zooms.at(-1) ?? zoom;
         for (const shot of WaypointPlanner.shots(component, route)) shots.push({ time: start + shot.time, position: shot.position });
       } else if (component.type === "commands") {
         // Uno tras otro, quieto en el punto: espera, fotos, giros y cambios de altura.
@@ -5356,6 +5369,7 @@ export const FlightPreview = {
           } else if (command.type === "videoStart") recording ??= time;
           else if (command.type === "videoStop") stop();
           else if (command.type === "gimbal") gimbal = Math.min(30, Math.max(-90, command.value));
+          else if (command.type === "zoom") zoom = Math.max(1, command.value);
           else if (command.type === "heading") push(at, at, TURN_SECONDS, { ...info, spinTo: command.value, note: `Gira al ${compass(command.value)}` });
           else if (command.type === "altitude") {
             const to = { ...at, altitude: command.value };
@@ -5453,6 +5467,8 @@ export const FlightPreview = {
       if (component.captureMode === "video" && !route.moves) record(arrived);
       here = points.at(-1);
     }
+    // Antes de volver, el piloto automático quita el zoom.
+    zoom = 1;
     if (here && result.home) {
       const info = { label: "Regreso al despegue", kind: "transit" };
       const start = time;
@@ -5571,6 +5587,8 @@ export const FlightPreview = {
       heading: ((heading % 360) + 360) % 360,
       // Inclinación de la cámara: 0 = al horizonte, −90 = hacia abajo.
       pitch,
+      // Con 2x se ve la mitad de ancho y de alto que con 1x.
+      zoom: segment.zoom,
       label: segment.label,
       kind: segment.kind,
       component: c ?? null,
@@ -5590,6 +5608,8 @@ export const FlightPreview = {
     const climbs = Math.abs(state.climb) >= 0.05;
     if (!climbs || state.speed >= 0.05) stats.push(speedText(state.speed));
     if (climbs) stats.push(`${state.climb > 0 ? "↑" : "↓"} ${speedText(Math.abs(state.climb))}`);
+    const zoom = Math.round(state.zoom * 10) / 10;
+    if (zoom !== 1) stats.push(`zoom ${zoom}x`);
     if (timeline.photoCount) stats.push(`${state.photos} de ${timeline.photoCount} fotos`);
     return stats.join(" · ");
   },
