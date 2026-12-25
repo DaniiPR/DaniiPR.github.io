@@ -2246,11 +2246,128 @@ body.preview3d .map-tools {
   font-variant-numeric: tabular-nums;
 }
 
-.preview-main input[type="range"] {
+/* La altura del dron a lo largo del vuelo, como en la app. --done: lo ya volado. */
+.preview-profile {
+  --done: 0%;
+  position: relative;
+  height: 46px;
+  margin: 4px 0 3px;
+  border-bottom: 1px solid var(--stroke);
+}
+
+.preview-profile svg {
+  position: absolute;
+  inset: 13px 0 0;
   display: block;
   width: 100%;
-  margin: 6px 0 2px;
-  accent-color: var(--accent-text);
+  height: calc(100% - 13px);
+  overflow: visible;
+}
+
+.preview-profile .line {
+  fill: none;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.preview-profile .rest {
+  clip-path: inset(-4px -4px -4px var(--done));
+}
+
+.preview-profile .rest .area {
+  fill: var(--text);
+  opacity: 0.12;
+}
+
+.preview-profile .rest .line {
+  stroke: var(--text-3);
+}
+
+.preview-profile .flown {
+  clip-path: inset(-4px calc(100% - var(--done)) -4px -4px);
+}
+
+.preview-profile .flown .area {
+  fill: url(#preview-fill);
+}
+
+.preview-profile .flown .line {
+  stroke: var(--accent-text);
+}
+
+.preview-profile stop {
+  stop-color: var(--route);
+  stop-opacity: 0.55;
+}
+
+.preview-profile stop:last-child {
+  stop-opacity: 0.1;
+}
+
+.preview-profile .highest {
+  position: absolute;
+  top: -1px;
+  left: 0;
+  font-size: 10px;
+  line-height: 13px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.preview-profile .cursor {
+  position: absolute;
+  top: 9px;
+  bottom: 0;
+  left: var(--done);
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--text);
+  pointer-events: none;
+}
+
+.preview-profile .cursor::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -5px;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  border-radius: 50%;
+  background: var(--text);
+}
+
+/* El control ocupa toda la gráfica y no se ve; sale 8 px a cada lado, la mitad de su botón, para que el toque caiga justo. */
+.preview-profile input[type="range"] {
+  position: absolute;
+  inset: 0 -8px -6px;
+  width: calc(100% + 16px);
+  height: calc(100% + 6px);
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+  appearance: none;
+}
+
+.preview-profile input::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 52px;
+}
+
+.preview-profile input::-moz-range-thumb {
+  width: 16px;
+  height: 52px;
+  border: none;
+}
+
+.preview-profile:has(input:focus-visible) {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 4px;
+  border-radius: 4px;
 }
 
 .preview-times {

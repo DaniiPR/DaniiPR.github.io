@@ -4406,6 +4406,7 @@ function openPreview(parts = null) {
   $("preview-views").hidden = false;
   document.body.classList.add("previewing");
   $("preview-total").textContent = clock(timeline.duration);
+  drawPreviewProfile(timeline);
   document.querySelectorAll("#preview-bar [data-speed]").forEach((b) => b.classList.toggle("selected", Number(b.dataset.speed) === preview.speed));
   fitTo(planPoints(current));
   showPreviewFrame();
@@ -4518,6 +4519,17 @@ function playPreview(on) {
 
 const togglePreview = () => playPreview(!preview.playing);
 
+/** La altura a lo largo del vuelo, como PreviewProfileView de la app: tenue lo que falta, en azul lo ya volado. */
+function drawPreviewProfile(timeline) {
+  const count = 300;
+  const heights = Array.from({ length: count + 1 }, (_, i) => FlightPreview.at(timeline, (timeline.duration * i) / count)?.altitude ?? 0);
+  const highest = Math.max(1, ...heights);
+  const line = heights.map((h, i) => `${i ? "L" : "M"}${((1000 * i) / count).toFixed(1)},${(100 - (100 * Math.max(0, h)) / highest).toFixed(1)}`).join("");
+  document.querySelectorAll("#preview-profile .line").forEach((path) => path.setAttribute("d", line));
+  document.querySelectorAll("#preview-profile .area").forEach((path) => path.setAttribute("d", `${line}L1000,100L0,100Z`));
+  $("preview-highest").textContent = `${Math.round(highest)} m`;
+}
+
 /** Pone el dron, su rastro y lo que ve en el momento `preview.time`. Con `follow`, mueve el mapa si se sale. */
 function showPreviewFrame(follow = false) {
   const { timeline } = preview;
@@ -4552,7 +4564,10 @@ function showPreviewFrame(follow = false) {
   $("preview-label").textContent = state.label;
   $("preview-stats").textContent = FlightPreview.stats(timeline, state);
   $("preview-time").textContent = clock(preview.time);
-  $("preview-scrub").value = String(Math.round((preview.time / timeline.duration) * 1000));
+  const share = preview.time / timeline.duration;
+  $("preview-scrub").value = String(Math.round(share * 1000));
+  $("preview-scrub").setAttribute("aria-valuetext", `${clock(preview.time)}, a ${Math.round(state.altitude)} m`);
+  $("preview-profile").style.setProperty("--done", `${(share * 100).toFixed(2)}%`);
   if (preview.view3d) preview.view3d.setState({ ...state, time: preview.time, playing: preview.playing });
   else if (follow) keepInView(state.position);
 }
