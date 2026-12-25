@@ -47,6 +47,8 @@ trabajo (`weighReadings` en `gcp-photos.js`): los números que se usan, la forma
 los demás y el sitio. Con 90 % o más se usa, con menos de 15 % se descarta y lo del medio se pregunta. Los números que se
 usan los escribe la persona en la página; sin escribirlos valen los 161. Cada sitio se juzga por su
 cuenta (`judgeWork`): si las coordenadas o parte de las fotos son de otro trabajo, se avisa una vez y no se mezclan.
+El sitio pesa poco: con el GPS y la brújula del dron, sin alinear las fotos, se equivoca por cientos de píxeles. Por eso no
+aprueba ni descarta solo, y la página no dice dónde «debería» verse un blanco que no encontró.
 
 `mini4pro/hyperlapse.html` arma un video acelerado con las fotos de una órbita o de unos waypoints de hyperlapse: las
 ordena, quita el temblor y los saltos de luz, y da un MP4 en 1080p o 4K. El video lo hace el propio navegador

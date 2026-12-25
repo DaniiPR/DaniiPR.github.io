@@ -1,7 +1,7 @@
 // Pinta cada foto del hyperlapse en su cuadro y la guarda en un MP4 con lo que trae el navegador
 // (WebCodecs). El archivo lo escribe mp4-muxer (vendor/). Las fotos no salen de la computadora.
 import { ArrayBufferTarget, Muxer } from "./vendor/mp4-muxer.js";
-import { CODECS, SIZES } from "./hyperlapse-video.js?v=20261225y";
+import { CODECS, SIZES } from "./hyperlapse-video.js?v=20261225z";
 
 export const canEncode = () => typeof VideoEncoder !== "undefined" && typeof VideoFrame !== "undefined";
 

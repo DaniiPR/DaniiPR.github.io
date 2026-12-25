@@ -2,7 +2,7 @@
 // altura máxima que aprueba al instante (LAANC) en el espacio aéreo controlado. Aquí va solo la
 // lógica, sin red ni pantalla: igual que FaaCeiling.kt de la app. Lo que falta o no se entiende nunca
 // cuenta como "todo bien": se dice que no se pudo comprobar.
-import { Geo, MotionTimes, TerrainFollow, num, projection } from "./planner.js?v=20261225y";
+import { Geo, MotionTimes, TerrainFollow, num, projection } from "./planner.js?v=20261225z";
 
 const FEET = 0.3048;
 const METERS_PER_DEG = 111320;

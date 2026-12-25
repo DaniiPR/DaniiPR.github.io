@@ -1,9 +1,9 @@
 // La pantalla de «Armar hyperlapse»: escoger las fotos, revisarlas, ver cómo queda y armar el video.
 // Los cálculos están en hyperlapse-video.js y el video se hace en hyperlapse-encode.js.
-import { jpegInfo, HEAD_BYTES } from "./gcp-photos.js?v=20261225y";
-import { canEncode, drawFrame, encodeVideo, pickCodec } from "./hyperlapse-encode.js?v=20261225y";
-import { SIZES, SMALL, compare, cropSize, flightsOf, framing, prepare, sortByName, sortByTime, videoMegabytes } from "./hyperlapse-video.js?v=20261225y";
-import { cameraSeconds, readExifTime } from "./ppk.js?v=20261225y";
+import { jpegInfo, HEAD_BYTES } from "./gcp-photos.js?v=20261225z";
+import { canEncode, drawFrame, encodeVideo, pickCodec } from "./hyperlapse-encode.js?v=20261225z";
+import { SIZES, SMALL, compare, cropSize, flightsOf, framing, prepare, sortByName, sortByTime, videoMegabytes } from "./hyperlapse-video.js?v=20261225z";
+import { cameraSeconds, readExifTime } from "./ppk.js?v=20261225z";
 
 const LOCALE = "es-PR";
 const $ = (id) => document.getElementById(id);

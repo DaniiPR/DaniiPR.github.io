@@ -3,8 +3,8 @@
 // para imprimirlos. Sin pantalla: los cálculos se prueban en Node.
 // Los puntos son [latitud, longitud]; las distancias en metros; los píxeles cuentan desde la esquina
 // de arriba a la izquierda (el centro del primer píxel es 0.5, 0.5), sin el giro del EXIF.
-import { CODES, LIMITS, METASHAPE, SECTORS, codeOf, lookalike, mirrorTarget } from "./cct.js?v=20261225y";
-import { CoordinateFile } from "./coordinate-file.js?v=20261225y";
+import { CODES, METASHAPE, SECTORS, codeOf, lookalike, mirrorTarget } from "./cct.js?v=20261225z";
+import { CoordinateFile } from "./coordinate-file.js?v=20261225z";
 
 const rad = (d) => (d * Math.PI) / 180;
 const EARTH_RADIUS = 6371000;
@@ -335,8 +335,6 @@ const median = (list) => {
 const tolerance = (camera) => Math.max(20, 0.4 * camera.altitude);
 /** Entre fotos de un mismo vuelo se equivoca mucho menos: hasta aquí es el mismo sitio (m). */
 const sameSpot = (camera) => Math.max(5, 0.35 * camera.altitude);
-/** Lo que se suele equivocar en una foto (m): más cerca del borde no se sabe si el blanco cabe en ella. */
-const GPS_ERROR = 3;
 /** Entre blancos iguales, lo que cambia el tamaño del círculo por la altura del terreno (en logaritmo: un 15 %). */
 const SAME_SIZE = 0.15;
 
@@ -386,8 +384,13 @@ export const SURE = 0.9;
 const UNLIKELY = 0.15;
 /** La evidencia (ver cct.js) con la que una lectura convence solo por cómo se ve. */
 const CLEAR = 3;
-/** Lo que recupera un número fácil de imitar si es de los que se usan, y otra vez si está en su sitio. */
+/** Lo que recupera un número fácil de imitar si es de los que se usan. */
 const EXPECTED = 3;
+/**
+ * Lo que suma caer cerca de su sitio. Es poco porque dice poco: con el GPS y la brújula del dron ese «cerca» es un círculo
+ * que ocupa como la quinta parte de la foto, y una mancha también puede caer ahí.
+ */
+const NEARBY = 1.5;
 
 /** Lo que aplastaría a un círculo del suelo para verse como el de la lectura: 0 si es justo como lo ve la cámara. */
 function squash(reading, camera) {
@@ -444,9 +447,9 @@ const contradicts = (seen, measured, camera) => Boolean(camera && measured && se
  * - si el círculo se ve como uno acostado en el suelo, según hacia dónde miraba la cámara;
  * - si mide lo mismo que los demás blancos;
  * - si está donde sus coordenadas, o donde sale en las otras fotos.
- * Los números que otra cosa puede imitar (ver lookalike) empiezan con menos evidencia, y recuperan casi toda si se usan y
- * están en su sitio. Los pesos no pasan de lo que cada cosa puede fallar: el GPS se corre, el techo está más alto y el
- * papel, inclinado.
+ * Los números que otra cosa puede imitar (ver lookalike) empiezan con menos evidencia, y recuperan parte si se usan. Los
+ * pesos no pasan de lo que cada cosa puede fallar: el GPS se corre, el techo está más alto y el papel, inclinado. El sitio
+ * pesa poco a favor (ver NEARBY), y nunca descarta sin preguntar algo que se ve claro.
  * `numbers`: los que se usan, o null si pueden ser todos. Las que se pusieron o confirmaron a mano valen 1.
  */
 export function weighReadings(points, readings, cameras, numbers = null) {
@@ -459,6 +462,7 @@ export function weighReadings(points, readings, cameras, numbers = null) {
 
   const weigh = (r, spots) => {
     const camera = cameras.get(r.photo);
+    const by = (sum) => 1 / (1 + Math.exp(-sum));
     let sum = r.evidence;
     if (used.includes(r.target)) sum += easy(r) ? Math.min(rare, EXPECTED) : rare;
     const flat = squash(r, camera);
@@ -469,9 +473,10 @@ export function weighReadings(points, readings, cameras, numbers = null) {
     const place = measured && !contradicts(seen, measured, camera) ? measured : seen?.ground;
     if (grounds.has(r.id) && place) {
       const off = metersBetween(grounds.get(r.id), place);
-      sum += off < sameSpot(camera) ? 2 + (easy(r) ? EXPECTED : 0) : off > tolerance(camera) ? -6 : 0;
+      if (off < sameSpot(camera)) sum += NEARBY;
+      else if (off > tolerance(camera)) return Math.max(by(sum - 6), by(sum) >= SURE ? UNLIKELY : 0);
     }
-    return 1 / (1 + Math.exp(-sum));
+    return by(sum);
   };
   const weighAll = (spots) => new Map(readings.map((r) => [r.id, byHand(r) ? 1 : weigh(r, spots)]));
   // Primero cada una por su cuenta, y después con el sitio donde salen las que convencen.
@@ -765,37 +770,15 @@ export function repeatedTargets(points) {
 }
 
 /**
- * Los blancos que deberían verse en una foto y no se encontraron: [{target, x, y}] con el píxel donde se
- * esperaban. Solo si caen lejos del borde, porque la posición del dron no es exacta.
+ * Cuántos blancos pueden caer en una foto, para buscar primero en las que más tienen. Solo sirve para ese orden: con el
+ * GPS y la brújula del dron el sitio exacto se equivoca por cientos de píxeles, y no se le puede enseñar a nadie.
  */
-export function missingTargets(points, camera, found, border = 0.12) {
-  if (!camera?.known) return [];
-  const list = [];
-  for (const [target, p] of pointsByTarget(points)) {
-    if (found.has(target) || !p.position) continue;
-    const at = expectedPixel(camera, p.position);
-    if (!at) continue;
-    const m = border * camera.width;
-    if (at[0] > m && at[1] > m && at[0] < camera.width - m && at[1] < camera.height - m) list.push({ target, x: at[0], y: at[1] });
-  }
-  return list;
-}
-
-/**
- * Los blancos que caen en una foto y no se encontraron, según por qué: {missing: deberían verse, small: salen muy
- * pequeños para leerlos, edge: están cerca del borde, y quizás cortados o fuera}. `size` es dotSize.
- */
-export function unseenTargets(points, camera, found, size = null) {
-  const out = { missing: [], small: [], edge: [] };
-  const placed = pointsByTarget(points);
-  for (const { target, x, y } of missingTargets(points, camera, found, 0)) {
-    const scale = pixelsPerMeter(camera, placed.get(target).position) ?? 0;
-    const m = Math.max(0.12 * camera.width, GPS_ERROR * scale);
-    if (size && size * scale < LIMITS.minDiameter) out.small.push(target);
-    else if (x > m && y > m && x < camera.width - m && y < camera.height - m) out.missing.push(target);
-    else out.edge.push(target);
-  }
-  return out;
+export function targetsAround(points, camera) {
+  if (!camera?.known) return 0;
+  return [...pointsByTarget(points).values()].filter((p) => {
+    const at = p.position && expectedPixel(camera, p.position);
+    return at && at[0] > 0 && at[1] > 0 && at[0] < camera.width && at[1] < camera.height;
+  }).length;
 }
 
 /**

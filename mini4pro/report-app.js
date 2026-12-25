@@ -1,10 +1,10 @@
 // El informe de la misión en la web: junta lo que la página sabe (terreno, FAA, pronóstico y el vuelo
 // comparado), enseña la vista previa de report-view.js encima de todo y la manda a imprimir o a
 // guardar como PDF con el navegador. Se carga al usarlo (app.js, «Informe en PDF»).
-import { FlightPreview, planPoints } from "./planner.js?v=20261225y";
-import { FaaTiles } from "./faa.js?v=20261225y";
-import { MissionReport } from "./report.js?v=20261225y";
-import { createReportView } from "./report-view.js?v=20261225y";
+import { FlightPreview, planPoints } from "./planner.js?v=20261225z";
+import { FaaTiles } from "./faa.js?v=20261225z";
+import { MissionReport } from "./report.js?v=20261225z";
+import { createReportView } from "./report-view.js?v=20261225z";
 
 /** «Preparado por» se recuerda en este navegador. */
 const BY_KEY = "mini4pro.reportBy";
@@ -17,7 +17,7 @@ let open = null;
 function addStyles() {
   const link = document.createElement("link");
   link.rel = "stylesheet";
-  link.href = "report.css?v=20261225y";
+  link.href = "report.css?v=20261225z";
   const ready = new Promise((resolve, reject) => {
     link.addEventListener("load", resolve);
     link.addEventListener("error", () => reject(new Error("report.css")));

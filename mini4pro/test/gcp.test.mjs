@@ -15,7 +15,6 @@ import {
   linkTargets,
   looksMirrored,
   dotSize,
-  missingTargets,
   missionsWithPoints,
   otherTargets,
   pageWarnings,
@@ -28,9 +27,9 @@ import {
   sameObject,
   targetFromName,
   targetPath,
+  targetsAround,
   toOdmList,
   toReadingsCsv,
-  unseenTargets,
   unrotatedHead,
   weighReadings,
 } from "../gcp-photos.js";
@@ -212,12 +211,11 @@ test("sabe en qué píxel debería salir un punto, y de vuelta", () => {
   assert.equal(pixelGround(camera({ pitch: 0 }), 2016, 100), null);
 });
 
-test("dice qué blanco debería verse y no se encontró, solo si cae lejos del borde", () => {
+test("cuenta cuántos blancos pueden caer en una foto, solo para saber en cuáles buscar primero", () => {
   const points = [point(1), point(2, { position: at(8, 4) }), point(3, { position: at(27, 0) }), point(4, { position: at(300, 0) })];
-  assert.deepEqual(missingTargets(points, camera(), new Set([1])).map((m) => m.target), [2]);
-  assert.deepEqual(missingTargets(points, camera(), new Set([1]), 0).map((m) => m.target), [2, 3]);
-  assert.deepEqual(missingTargets(points, camera({ known: false }), new Set()), []);
-  assert.deepEqual(missingTargets(points, null, new Set()), []);
+  assert.equal(targetsAround(points, camera()), 3);
+  assert.equal(targetsAround(points, camera({ known: false })), 0);
+  assert.equal(targetsAround(points, null), 0);
 });
 
 // ---------- Comprobaciones ----------
@@ -320,8 +318,9 @@ test("el tamaño de los demás blancos y el sitio también cuentan", () => {
   const { a, b, angle } = there.center;
   assert.ok(confidence(there) >= SURE);
   assert.ok(confidence(seen(20, "e", cam, at(5, 5), 0, { center: { a: 2.5 * a, b: 2.5 * b, angle } })) < 0.5);
-  // Lejos de donde sale en las otras fotos, o de sus coordenadas.
-  assert.ok(confidence(seen(20, "e", cam, at(-19, -15), 0)) < 0.1);
+  // Lejos de donde sale en las otras fotos, o de sus coordenadas: la que no convence se descarta, y la clara se pregunta.
+  assert.ok(confidence(seen(20, "e", cam, at(-19, -15), -3)) < 0.05);
+  assert.equal(confidence(seen(20, "e", cam, at(-19, -15), 0)), 0.15);
   const placed = (position) => [point(20, { position }), ...NUMBERS.map((t) => point(t))];
   assert.ok(confidence(there, placed(at(5, 5))) >= SURE);
   // Sola contra sus coordenadas pierde; con otras cuatro fotos de acuerdo, lo que está mal es la lista.
@@ -447,15 +446,27 @@ test("si los sectores se cuentan al revés, avisa eso en vez de ofrecer números
   assert.deepEqual(pageWarnings({ points: [], readings, numbers, problems }).map((w) => w.kind), ["espejo"]);
 });
 
-test("los que salen muy pequeños o cerca del borde no se dan por perdidos", () => {
+test("el tamaño de los blancos sale de tres lecturas o más", () => {
   const cams = new Map(["a", "b", "c"].map((p) => [p, camera()]));
-  const size = dotSize(["a", "b", "c"].map((p) => reading(5, p, { center: { a: 5, b: 5, angle: 0 } })), cams);
-  assert.equal(dotSize([reading(5, "a", { center: { a: 5, b: 5, angle: 0 } })], cams), null);
-  const points = [point(1), point(2, { position: at(8, 4) }), point(3, { position: at(27, 0) }), point(4, { position: at(300, 0) })];
-  assert.deepEqual(unseenTargets(points, camera(), new Set([1]), size), { missing: [2], small: [], edge: [3] });
-  // Al doble de altura el círculo sale de la mitad: 5 píxeles no alcanzan.
-  assert.deepEqual(unseenTargets(points, camera({ altitude: 2 * camera().altitude }), new Set([1]), size), { missing: [], small: [2, 3], edge: [] });
-  assert.deepEqual(unseenTargets(points, null, new Set(), size), { missing: [], small: [], edge: [] });
+  const small = (p) => reading(5, p, { center: { a: 5, b: 5, angle: 0 } });
+  assert.ok(dotSize(["a", "b", "c"].map(small), cams) > 0);
+  assert.equal(dotSize([small("a")], cams), null);
+});
+
+test("la posición del dron ni aprueba una mancha ni descarta sola un blanco claro", () => {
+  // Un número fácil de imitar que se ve dudoso: caer cerca de sus coordenadas no basta para usarlo sin preguntar.
+  const cams = new Map([["a", camera()]]);
+  const near = reading(31, "a", { evidence: -4.5 });
+  const [x, y] = expectedPixel(camera(), at(3, 0));
+  const there = [point(31, { position: at(3, 0) })];
+  const doubt = { ...near, x, y };
+  assert.equal(judgeReadings(there, [doubt], cams, new Set(), { numbers: [31] }).get(doubt.id), "dudoso");
+  // Uno que se ve claro y cae muy lejos de sus coordenadas se pregunta: el GPS solo no lo descarta.
+  const far = [point(5, { position: at(60, 0) })];
+  for (const evidence of [0, 3, 12]) {
+    const clear = reading(5, "a", { evidence });
+    assert.equal(judgeReadings(far, [clear], cams, new Set(), { numbers: [5] }).get(clear.id), "lejos", `${evidence}`);
+  }
 });
 
 test("un número sin coordenadas que sale lejos de las otras fotos tampoco convence", () => {
