@@ -9,21 +9,21 @@
   --stroke: rgba(255, 255, 255, 0.1);
   --text: #ffffff;
   --text-2: rgba(255, 255, 255, 0.68);
-  --text-3: rgba(255, 255, 255, 0.42);
-  /* Morado de Dronelink para la interfaz; la ruta en el mapa sigue azul para verse sobre la foto. */
-  --accent: #6d5cf0;
-  --accent-hover: #7f70f5;
-  --accent-text: #a99dff;
-  --accent-soft: rgba(124, 108, 246, 0.2);
-  --accent-line: rgba(140, 126, 255, 0.55);
-  --accent-gradient: linear-gradient(135deg, #8b7bff, #5b45e0);
+  --text-3: rgba(255, 255, 255, 0.5);
+  /* Azul de la interfaz, el mismo que la app del teléfono (colors.xml). La ruta en el mapa usa --route, más claro. */
+  --accent: #2f80ed;
+  --accent-hover: #4a92f2;
+  --accent-text: #6cb4ff;
+  --accent-soft: rgba(47, 128, 237, 0.2);
+  --accent-line: rgba(90, 160, 255, 0.55);
+  --accent-gradient: linear-gradient(135deg, #5aa8ff, #1f6fe0);
   --route: #2f9bff;
   --ok: #3ddc84;
   --warn: #ffc107;
   --danger: #ff453a;
   --error-text: #ffb4ae;
   --off-icon: #5d666e;
-  --seg-selected: rgba(255, 255, 255, 0.18);
+  --seg-selected: rgba(255, 255, 255, 0.24);
   --seg-shadow: none;
   --shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
   --shadow-menu: 0 10px 30px rgba(0, 0, 0, 0.45);
@@ -56,11 +56,11 @@
   --text: #0f172a;
   --text-2: #475569;
   --text-3: #64748b;
-  --accent: #5b45e0;
-  --accent-hover: #4c37d1;
-  --accent-text: #5b45e0;
-  --accent-soft: rgba(91, 69, 224, 0.14);
-  --accent-line: rgba(91, 69, 224, 0.45);
+  --accent: #1f6fe0;
+  --accent-hover: #1a5fc4;
+  --accent-text: #1d64d0;
+  --accent-soft: rgba(31, 111, 224, 0.12);
+  --accent-line: rgba(31, 111, 224, 0.45);
   --ok: #15803d;
   --warn: #b45309;
   --danger: #dc2626;
@@ -278,7 +278,7 @@ button {
   fill: #fff;
 }
 
-/* Pines: azul con el número del componente donde empieza; morado con H en el despegue. */
+/* Pines: azul con el número del componente donde empieza; azul oscuro con H en el despegue. */
 .pin {
   position: relative;
   width: 28px;
@@ -298,7 +298,7 @@ button {
 }
 
 .pin.takeoff svg {
-  fill: #7c3aed;
+  fill: #1e40af;
 }
 
 .pin.off svg {
@@ -340,7 +340,7 @@ button {
 }
 
 .pin.takeoff .pin-halo {
-  background: radial-gradient(circle, #a78bfa 0 4px, rgba(124, 58, 237, 0.3) 5px);
+  background: radial-gradient(circle, #93c5fd 0 4px, rgba(30, 64, 175, 0.35) 5px);
 }
 
 .pin-label,
@@ -895,6 +895,7 @@ a.button {
 }
 
 .mission-card .meta {
+  text-wrap: pretty;
   color: var(--text-2);
   font-size: 12px;
   display: -webkit-box;
@@ -962,6 +963,11 @@ a.button {
   text-overflow: ellipsis;
 }
 
+.name-input::placeholder {
+  /* Sin nombre propio se ve el del tipo ("Mapa"), en gris claro como en la app. */
+  color: var(--text-2);
+}
+
 .name-input:hover {
   border-color: var(--stroke);
 }
@@ -1024,14 +1030,31 @@ a.button {
 
 /* Se pliega con un toque; lo plegado se recuerda en este navegador. */
 .section-title.foldable {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 14px -8px 0;
+  margin: 20px -8px 0;
   padding: 8px 8px 6px;
   border-radius: 8px;
   cursor: pointer;
   user-select: none;
+}
+
+/* Una línea fina separa cada sección de la anterior, como en Dronelink. */
+.section-title.foldable::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: -10px;
+  height: 1px;
+  background: var(--stroke);
+  pointer-events: none;
+}
+
+.params > .section-title.foldable:first-child::before {
+  display: none;
 }
 
 .section-title.foldable:hover {
@@ -1311,7 +1334,7 @@ a.button {
 /* ---------- Componentes del plan ---------- */
 
 .type-icon.plan {
-  color: #a78bfa;
+  color: var(--accent-text);
 }
 
 .component-card {

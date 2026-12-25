@@ -331,7 +331,7 @@ function arrow(at, bearing) {
 const PIN_PATH = "M14 1C6.8 1 1 6.7 1 13.9 1 23.6 14 35 14 35s13-11.4 13-21.1C27 6.7 21.2 1 14 1z";
 const altitudeText = (meters) => `${num(meters)} m`;
 
-/** Pin como los de Dronelink: azul con el número del componente, o morado (H) para el despegue. */
+/** Pin como los de Dronelink: azul con el número del componente, o azul oscuro (H) para el despegue. */
 function pinIcon(kind, text, label) {
   return L.divIcon({
     className: "",
@@ -623,7 +623,7 @@ function renderList() {
       <div class="body"><div class="name"></div><div class="meta"></div><div class="when"></div></div>
       <button class="icon-button card-action" type="button" title="Duplicar" aria-label="Duplicar"><svg><use href="#i-copy" /></svg></button>`;
     card.querySelector(".name").textContent = plan.name;
-    card.querySelector(".meta").textContent = summary(plan);
+    card.querySelector(".meta").textContent = keepTogether(summary(plan));
     card.querySelector(".when").textContent = whenText(plan.updatedAt);
     card.addEventListener("click", () => openPlan(plan.id));
     card.querySelector(".card-action").addEventListener("click", (event) => {
@@ -935,7 +935,7 @@ function updateHint() {
   const component = selected();
   if (!component) {
     hint.textContent = current.components.length
-      ? "Haz clic en un componente para editarlo · arrastra la H morada para mover el despegue"
+      ? "Haz clic en un componente para editarlo · arrastra la H para mover el despegue"
       : "Añade un componente a la misión: un mapa, un corredor, una órbita, waypoints, una foto, una panorámica, una fachada o comandos";
   } else if (component.type === "map") {
     const n = component.boundary.length;
@@ -1140,7 +1140,7 @@ function drawHandles() {
   else if (component?.type === "zone") drawZoneHandles(component);
 }
 
-/** La H morada: dónde despega el dron. Sin marcarla, va en el centro del primer componente. */
+/** La H: dónde despega el dron. Sin marcarla, va en el centro del primer componente. */
 function drawTakeoffHandle() {
   const at = () => takeoffOf(current);
   if (!at()) return;
@@ -1704,6 +1704,11 @@ const folded = new Set(
 );
 
 /** Junta lo que sigue a cada título de sección en un bloque que se pliega al tocar el título. */
+/** Número y unidad juntos ("75 %", "196 fotos" no se parten) y el punto separador al final de la línea, no al principio. */
+function keepTogether(text) {
+  return text.replace(/(\d) (?=\S)/g, "$1\u00a0").replace(/ · /g, "\u00a0· ");
+}
+
 function foldSections(container) {
   for (const title of [...container.children].filter((el) => el.classList.contains("section-title"))) {
     const body = document.createElement("div");
@@ -2064,8 +2069,7 @@ function buildPlanBody(body) {
     const meta = card.querySelector(".meta");
     const refreshCard = () => {
       card.querySelector(".name").textContent = componentName(component);
-      // Número y unidad juntos ("75 %" no se parte) y el punto separador al final de la línea, no al principio.
-      meta.textContent = (componentSummary(component) + (component.enabled || component.type === "zone" ? "" : " · no se vuela")).replace(/(\d) (?=\S)/g, "$1\u00a0").replace(/ · /g, "\u00a0· ");
+      meta.textContent = keepTogether(componentSummary(component) + (component.enabled || component.type === "zone" ? "" : " · no se vuela"));
     };
     refreshCard();
     helpUpdaters.push(refreshCard);
@@ -2125,7 +2129,7 @@ function buildPlanBody(body) {
     decimals: 1,
     help: () => "Al ir del despegue al primero, de uno al siguiente y al volver",
   });
-  note(body, "La H morada es el despegue: arrástrala a donde vas a despegar. Cada componente empieza en el punto más cerca de donde viene el dron, salvo que muevas su pin.");
+  note(body, "La H es el despegue: arrástrala a donde vas a despegar. Cada componente empieza en el punto más cerca de donde viene el dron, salvo que muevas su pin.");
   if (current.takeoff) {
     buttonParam(body, "Volver al despegue automático", () => {
       editGeometry(() => (current.takeoff = null));
