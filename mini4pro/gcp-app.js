@@ -1,9 +1,10 @@
 // La pantalla de la página de blancos: escoger las fotos y las coordenadas, buscar los blancos en otros hilos,
 // revisar lo leído y descargarlo. La lectura está en cct.js, los cálculos en gcp-photos.js, la ventana de
 // la foto en gcp-viewer.js y las hojas para imprimir en gcp-print.js.
-import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261225w";
-import { codeOf, mirrorTarget } from "./cct.js?v=20261225w";
+import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261225x";
+import { codeOf, mirrorTarget } from "./cct.js?v=20261225x";
 import {
+  DROPPED,
   GEOGRAPHIC,
   HEAD_BYTES,
   MIN_PHOTOS,
@@ -14,19 +15,23 @@ import {
   linkTargets,
   missingTargets,
   missionsWithPoints,
+  otherTargets,
   pageWarnings,
+  parseNumbers,
   parsePoints,
   photoCamera,
   pointsByTarget,
   sameObject,
+  skippedNumbers,
   targetPath,
   toOdmList,
   toReadingsCsv,
   unseenTargets,
-} from "./gcp-photos.js?v=20261225w";
-import { CoordinateFile } from "./coordinate-file.js?v=20261225w";
-import { setupPrint } from "./gcp-print.js?v=20261225w";
-import { createViewer } from "./gcp-viewer.js?v=20261225w";
+  weighReadings,
+} from "./gcp-photos.js?v=20261225x";
+import { CoordinateFile } from "./coordinate-file.js?v=20261225x";
+import { setupPrint } from "./gcp-print.js?v=20261225x";
+import { createViewer } from "./gcp-viewer.js?v=20261225x";
 
 const LOCALE = "es-PR";
 const $ = (id) => document.getElementById(id);
@@ -39,10 +44,13 @@ const LENS = MINI_4_PRO.focalLengthMm / MINI_4_PRO.sensorWidthMm;
 const state = {
   /** [{id, name, file, info, camera, status: nueva | lista | error, error, megapixels}] */
   photos: [],
-  /** [{id, photoId, photo, target, x, y, center, ring, axes, crop, confirmed, auto}] */
+  /**
+   * Todo lo que parece un blanco: [{id, photoId, photo, target, x, y, center, ring, axes, evidence, reason, crop, confirmed,
+   * auto}]. Qué se usa, qué se pregunta y qué se descarta lo dice judge() cada vez.
+   */
   readings: [],
-  /** Lo que parece un blanco pero no es seguro: {id, photoId, photo, guess, reason, x, y, …}. */
-  doubts: [],
+  /** Los números que se usan, como los escribió la persona. Vacío: pueden ser todos. */
+  numbers: "",
   points: [],
   projected: false,
   crs: "",
@@ -245,8 +253,6 @@ function startSearch(photos) {
   // Al buscar otra vez se cambia lo que leyó la página, no lo que se corrigió a mano.
   state.readings.filter((r) => ids.has(r.photoId) && r.auto && !r.confirmed).forEach(dropCrop);
   state.readings = state.readings.filter((r) => !ids.has(r.photoId) || !r.auto || r.confirmed);
-  state.doubts.filter((d) => ids.has(d.photoId)).forEach(dropCrop);
-  state.doubts = state.doubts.filter((d) => !ids.has(d.photoId));
   for (const p of photos) Object.assign(p, { status: "nueva", error: "" });
   // Primero las que deberían tener blancos, para ver resultados pronto.
   const none = new Set();
@@ -262,7 +268,7 @@ function startSearch(photos) {
 }
 
 function startWorker(search) {
-  const worker = new Worker(new URL("./cct-worker.js?v=20261225w", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./cct-worker.js?v=20261225x", import.meta.url), { type: "module" });
   let photo = null;
   const finish = (result) => {
     if (state.search !== search) return;
@@ -277,7 +283,8 @@ function startWorker(search) {
     else worker.terminate();
     if (search.done === search.total) {
       stopSearch();
-      const read = new Set(state.readings.map((r) => r.target)).size;
+      const { problems } = judge();
+      const read = new Set(state.readings.filter((r) => !DROPPED.has(problems.get(r.id)) && !TO_REVIEW.has(problems.get(r.id))).map((r) => r.target)).size;
       toast(read ? `Listo: ${plural(read, "blanco leído", "blancos leídos")}.` : "Listo: no se leyó ningún blanco.");
     } else scheduleUpdate();
   };
@@ -312,9 +319,9 @@ function takeResult(photo, result) {
   }
   const kept = state.readings.filter((r) => r.photoId === photo.id);
   const near = (r) => kept.some((k) => Math.hypot(k.x - r.x, k.y - r.y) < 3 * (r.center?.a ?? 8));
-  const base = (r) => ({ ...r, id: nextId++, photoId: photo.id, photo: photo.name, crop: withUrl(r.crop) });
-  for (const r of result.found) if (!near(r)) state.readings.push({ ...base(r), confirmed: false, auto: true });
-  for (const d of result.doubts) if (!near(d)) state.doubts.push(base(d));
+  for (const r of result.readings) {
+    if (!near(r)) state.readings.push({ ...r, id: nextId++, photoId: photo.id, photo: photo.name, crop: withUrl(r.crop), confirmed: false, auto: true });
+  }
 }
 
 const withUrl = (crop) => ({ ...crop, url: URL.createObjectURL(crop.blob) });
@@ -352,6 +359,51 @@ function updateSearch() {
   else setStep("step-search", failed ? `Listo. ${plural(failed, "foto no se pudo abrir", "fotos no se pudieron abrir")}.` : "Listo.", failed === state.photos.length ? "error" : "done");
 }
 
+// ---------- Números que se usan ----------
+
+/** Los escritos y los de las coordenadas, que también se usan; null si pueden ser todos. */
+function usedNumbers() {
+  const typed = parseNumbers(state.numbers);
+  if (!typed.length) return null;
+  return [...new Set([...typed, ...state.points.map((p) => p.target).filter((t) => t !== null)])].sort((a, b) => a - b);
+}
+
+function setNumbers(text) {
+  state.numbers = text;
+  $("numbers").value = text;
+  saveSetup();
+  update();
+}
+$("numbers").addEventListener("input", (event) => {
+  state.numbers = event.target.value;
+  saveSetup();
+  scheduleUpdate();
+});
+$("numbers-fill").addEventListener("click", (event) => setNumbers(event.currentTarget.dataset.numbers));
+
+function updateNumbers({ points, problems, numbers: used }) {
+  const typed = parseNumbers(state.numbers);
+  const fromPoints = [...pointsByTarget(points).keys()].sort((a, b) => a - b);
+  const read = [...new Set(state.readings.filter((r) => [null, "sin coordenadas"].includes(problems.get(r.id))).map((r) => r.target))].sort((a, b) => a - b);
+  // Lo que se puede proponer: los de las coordenadas o, sin ellas, los que ya se leyeron.
+  const offer = typed.length || state.search ? [] : fromPoints.length ? fromPoints : read;
+  $("numbers-fill").hidden = !offer.length;
+  $("numbers-fill").dataset.numbers = offer.join(", ");
+  $("numbers-fill").textContent = `Usar ${offer.length === 1 ? "solo el" : "solo los"} ${offer.length > 8 ? plural(offer.length, "número", "números") : offer.join(", ")}${fromPoints.length ? "" : " (leídos)"}`;
+  const others = otherTargets(state.readings, problems);
+  const extra = (used ?? []).filter((t) => !typed.includes(t));
+  let text = "Escribe los que usas y se descarta lo que parezca otro. Puedes cambiarlos o añadir más cuando quieras.";
+  if (used) {
+    text = used.length === 1 ? "Solo se usa ese." : `Solo se usan esos ${number(used.length)}.`;
+    if (extra.length) text = `Se usan esos y ${extra.length === 1 ? "el" : "los"} ${extra.join(", ")} de tus coordenadas.`;
+    if (others.length) text += ` No se cuentan los demás que se leyeron: ${others.slice(0, 6).map((o) => `${o.target} (${plural(o.photos, "foto", "fotos")})`).join(", ")}${others.length > 6 ? " y otros" : ""}.`;
+  }
+  $("numbers-note").textContent = text;
+  const skipped = skippedNumbers(state.numbers);
+  $("numbers-skipped").hidden = !skipped.length;
+  $("numbers-skipped").textContent = `No se usa ${skipped.map((t) => `«${t}»`).join(", ")}: los blancos van del 1 al 161.`;
+}
+
 // ---------- Tipo de blanco ----------
 
 segmented("ink", (value) => {
@@ -381,10 +433,6 @@ function setClockwise(clockwise) {
     r.target = mirrorTarget(r.target);
     r.axes = null;
   }
-  for (const d of state.doubts) {
-    d.guess = mirrorTarget(d.guess);
-    d.axes = null;
-  }
   update();
 }
 
@@ -401,17 +449,19 @@ const COLUMNS = [
   { key: "check", label: "Comprobación", type: "checkbox" },
 ];
 
-function savePoints() {
+/** Las coordenadas y los números que se usan quedan guardados para la próxima vez. */
+function saveSetup() {
   try {
-    localStorage.setItem(STORE_KEY, JSON.stringify({ points: state.points, projected: state.projected, crs: state.crs, from: state.pointsFrom, height: state.height }));
+    localStorage.setItem(STORE_KEY, JSON.stringify({ numbers: state.numbers, points: state.points, projected: state.projected, crs: state.crs, from: state.pointsFrom, height: state.height }));
   } catch {
     // Sin permiso para guardar, la lista vale solo mientras la página está abierta.
   }
 }
 
-function loadSavedPoints() {
+function loadSetup() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORE_KEY));
+    if (typeof saved?.numbers === "string") state.numbers = $("numbers").value = saved.numbers;
     if (!Array.isArray(saved?.points)) return;
     const numeric = (v) => (Number.isFinite(v) ? v : null);
     state.projected = saved.projected === true;
@@ -494,7 +544,7 @@ function setPoints(points, projected, from, height = null) {
 }
 
 function pointsChanged() {
-  savePoints();
+  saveSetup();
   update();
 }
 
@@ -621,6 +671,8 @@ function updatePointsStep() {
 // ---------- Resultado ----------
 
 let updateTimer = null;
+/** Los problemas de la última vez que se puso al día la pantalla. */
+let lastProblems = new Map();
 /** Mientras se busca, la pantalla se pone al día como mucho dos veces por segundo. */
 function scheduleUpdate() {
   updateTimer ??= setTimeout(update, 500);
@@ -631,10 +683,12 @@ function judge() {
   const cameras = new Map(state.photos.filter((p) => p.camera).map((p) => [p.name, p.camera]));
   const twins = twinNames();
   const points = placedPoints();
-  const problems = judgeReadings(points, state.readings, cameras, twins);
+  const numbers = usedNumbers();
+  const confidence = weighReadings(points, state.readings, cameras, numbers);
+  const problems = judgeReadings(points, state.readings, cameras, twins, { numbers, confidence });
   // Hasta que no se miran todas las fotos no se sabe bien dónde cae cada blanco.
-  const clear = state.search ? [] : state.readings.filter((r) => !["gemelas", "repetido", "dibujo"].includes(problems.get(r.id)));
-  return { points, twins, cameras, problems, links: linkTargets(points, clear, cameras) };
+  const clear = state.search ? [] : state.readings.filter((r) => !DROPPED.has(problems.get(r.id)) && !["gemelas", "repetido", "dibujo", "dudoso"].includes(problems.get(r.id)));
+  return { points, twins, cameras, numbers, confidence, problems, links: linkTargets(points, clear, cameras) };
 }
 
 function update() {
@@ -642,9 +696,11 @@ function update() {
   updateTimer = null;
   const checked = judge();
   checked.items = reviewItems(checked);
+  lastProblems = checked.problems;
   updatePhotosStep();
   updatePointsStep();
   updateSearch();
+  updateNumbers(checked);
   updateWarnings(checked);
   updateReview(checked);
   updateTargets(checked);
@@ -664,10 +720,11 @@ function updatePhotosStep() {
   setStep("step-photos", parts.join(" · "), "done");
 }
 
-function updateWarnings({ points, problems, twins, links }) {
+function updateWarnings({ points, numbers, problems, twins, links }) {
   const list = pageWarnings({
     points,
     readings: state.readings,
+    numbers,
     problems,
     links,
     twins,
@@ -675,12 +732,17 @@ function updateWarnings({ points, problems, twins, links }) {
     searched: !state.search && state.photos.some((p) => p.status === "lista"),
   });
   $("warnings").innerHTML = list
-    .map((w) => `<div class="ppk-warning gcp-warning"><svg><use href="#i-warn" /></svg><span>${escape(w.text)}</span>${w.kind === "espejo" ? `<button class="button outline small" type="button" data-flip>Cambiar el sentido</button>` : ["enlazar", "cambiados"].includes(w.kind) ? `<button class="button outline small" type="button" data-link>${w.kind === "enlazar" ? "Ponerles su número" : "Corregir los números"}</button>` : ""}</div>`)
+    .map((w) => `<div class="ppk-warning gcp-warning"><svg><use href="#i-warn" /></svg><span>${escape(w.text)}</span>${w.kind === "espejo" ? `<button class="button outline small" type="button" data-flip>Cambiar el sentido</button>` : ["enlazar", "cambiados"].includes(w.kind) ? `<button class="button outline small" type="button" data-link>${w.kind === "enlazar" ? "Ponerles su número" : "Corregir los números"}</button>` : w.kind === "otros" ? `<button class="button outline small" type="button" data-add-numbers>${w.targets.length === 1 ? `Añadir el ${w.targets[0]}` : "Añadirlos"}</button>` : ""}</div>`)
     .join("");
 }
 $("warnings").addEventListener("click", (event) => {
   if (event.target.closest("[data-flip]")) setClockwise(!state.clockwise);
   if (event.target.closest("[data-link]")) linkPoints();
+  if (event.target.closest("[data-add-numbers]")) {
+    const { problems } = judge();
+    const more = otherTargets(state.readings, problems).filter((o) => o.photos > 1).map((o) => o.target);
+    setNumbers([state.numbers.replace(/[\s,;]+$/, ""), ...more].join(", "));
+  }
 });
 
 /** Le pone a cada punto el número del blanco que salió ahí en las fotos. */
@@ -736,24 +798,23 @@ const REASONS = {
 };
 
 /** Lo que falta decidir: lecturas que no cuadran y, después, lo que se parece a un blanco. */
-function reviewItems({ points, cameras, problems }) {
-  const known = pointsByTarget(points);
+function reviewItems({ cameras, confidence, problems }) {
   const toReview = state.readings.filter((r) => TO_REVIEW.has(problems.get(r.id)));
   // Los números que otra cosa puede imitar se preguntan una vez por sitio, no en cada foto.
   const groups = sameObject(toReview.filter((r) => problems.get(r.id) === "común"), cameras);
   const items = [
-    ...groups.map((all) => ({ r: all[0], target: all[0].target, reason: "común", reading: true, all })),
-    ...toReview.filter((r) => problems.get(r.id) !== "común").map((r) => ({ r, target: r.target, reason: problems.get(r.id), reading: true })),
+    ...groups.map((all) => ({ r: all[0], reason: "común", all })),
+    ...toReview.filter((r) => !["común", "dudoso"].includes(problems.get(r.id))).map((r) => ({ r, reason: problems.get(r.id), all: [r] })),
   ];
-  const missing = new Map();
-  for (const p of state.photos) missing.set(p.id, new Set(missingTargets(points, p.camera, new Set()).map((m) => m.target)));
-  const doubts = state.doubts
-    // Si ese blanco ya se leyó en esta foto, lo dudoso no es ese.
-    .filter((d) => !state.readings.some((r) => r.photoId === d.photoId && r.target === d.guess))
-    .map((d) => ({ r: d, target: d.guess, reason: d.reason, reading: false, rank: (known.has(d.guess) ? 1 : 0) + (missing.get(d.photoId)?.has(d.guess) ? 1 : 0) + d.fit }))
-    .sort((a, b) => b.rank - a.rank);
+  const doubts = toReview
+    .filter((r) => problems.get(r.id) === "dudoso")
+    .sort((a, b) => confidence.get(b.id) - confidence.get(a.id))
+    .map((r) => ({ r, reason: r.reason ?? "forma", all: [r] }));
   return [...items, ...doubts];
 }
+
+/** La confianza en palabras: nunca 100 %, porque siempre la decide una foto. */
+const percent = (confidence) => `${Math.min(99, Math.round(100 * confidence))} %`;
 
 function updateReview(checked) {
   const { items } = checked;
@@ -765,18 +826,18 @@ function updateReview(checked) {
   const names = pointsByTarget(checked.points);
   setCards(
     $("review-grid"),
-    shown.map(({ r, target, reason, reading, all = [r] }) => ({
+    shown.map(({ r, reason, all }) => ({
       key: `${r.id}`,
-      html: `<article class="gcp-review" data-id="${r.id}" data-target="${target}">
+      html: `<article class="gcp-review" data-id="${r.id}" data-target="${r.target}">
         <button class="gcp-crop-button" type="button" data-open aria-label="Abrir la foto ${escape(r.photo)}">${cropHtml(r)}</button>
-        ${drawingHtml(target, r)}
+        ${drawingHtml(r.target, r)}
         <div class="gcp-review-text">
-          <b>¿Es el ${target}?</b>${names.has(target) ? ` <span>${escape(names.get(target).name)}</span>` : ""}
-          <p>${escape((REASONS[reason] ?? REASONS.forma)(target))}${all.length > 1 ? ` Está en ${number(all.length)} fotos: contesta una vez para todas.` : ""}</p>
+          <b>¿Es el ${r.target}?</b>${names.has(r.target) ? ` <span>${escape(names.get(r.target).name)}</span>` : ""}
+          <p>${escape((REASONS[reason] ?? REASONS.forma)(r.target))}${checked.problems.get(r.id) === "dudoso" ? ` Confianza: ${percent(checked.confidence.get(r.id))}.` : ""}${all.length > 1 ? ` Está en ${number(all.length)} fotos: contesta una vez para todas.` : ""}</p>
           <p class="photo" title="${escape(r.photo)}">${escape(shortName(r.photo))}${all.length > 1 ? ` y ${number(all.length - 1)} más` : ""}</p>
           <div class="gcp-step-buttons">
-            ${reason === "repetido" ? "" : `<button class="button primary small" type="button" data-yes aria-label="Sí, es el ${target}">Sí</button>`}
-            <button class="button outline small" type="button" data-no>${reading ? "Quitar" : "No"}</button>
+            ${reason === "repetido" ? "" : `<button class="button primary small" type="button" data-yes aria-label="Sí, es el ${r.target}">Sí</button>`}
+            <button class="button outline small" type="button" data-no>${reason === "repetido" ? "Quitar" : "No"}</button>
           </div>
         </div>
       </article>`,
@@ -792,26 +853,13 @@ $("review-grid").addEventListener("click", (event) => {
   if (!card) return;
   const id = Number(card.dataset.id);
   const reading = state.readings.find((r) => r.id === id);
-  const doubt = state.doubts.find((d) => d.id === id);
-  if (event.target.closest("[data-open]")) openPhotoAt(reading ?? doubt, reading ? null : doubt);
+  if (event.target.closest("[data-open]")) openPhotoAt(reading);
   else if (event.target.closest("[data-yes]")) {
-    if (reading) reading.confirmed = true;
-    else acceptDoubt(doubt, doubt.guess);
+    reading.confirmed = true;
     state.unsaved = true;
     update();
-  } else if (event.target.closest("[data-no]")) {
-    if (reading) removeReadings(reviewItems(judge()).find((item) => item.r.id === id)?.all ?? [reading]);
-    else {
-      state.doubts = state.doubts.filter((d) => d !== doubt);
-      update();
-    }
-  }
+  } else if (event.target.closest("[data-no]")) removeReadings(reviewItems(judge()).find((item) => item.r.id === id)?.all ?? [reading]);
 });
-
-function acceptDoubt(doubt, target) {
-  state.doubts = state.doubts.filter((d) => d !== doubt);
-  state.readings.push({ ...doubt, target, ring: doubt.ring, confirmed: true, auto: true });
-}
 
 /** Cambia solo las tarjetas que cambiaron: con cientos de recortes, dibujarlas todas cada vez trabaría la página. */
 function setCards(box, cards) {
@@ -835,11 +883,11 @@ function setCards(box, cards) {
   for (const el of old.values()) el.remove();
 }
 
-function updateTargets({ points, problems, items }) {
+function updateTargets({ points, problems, confidence, items }) {
   const names = pointsByTarget(points);
   const byTarget = new Map();
   for (const r of state.readings) {
-    if (TO_REVIEW.has(problems.get(r.id))) continue;
+    if (TO_REVIEW.has(problems.get(r.id)) || DROPPED.has(problems.get(r.id))) continue;
     if (!byTarget.has(r.target)) byTarget.set(r.target, []);
     byTarget.get(r.target).push(r);
   }
@@ -867,7 +915,7 @@ function updateTargets({ points, problems, items }) {
               (r) => `<figure data-id="${r.id}">
                 <button class="gcp-crop-button" type="button" data-open aria-label="Corregir en ${escape(r.photo)}">${cropHtml(r)}</button>
                 <button class="gcp-remove" type="button" data-remove aria-label="Quitar esta lectura" title="Quitar esta lectura"><svg><use href="#i-close" /></svg></button>
-                <figcaption title="${escape(r.photo)}">${r.confirmed ? `<i title="Revisada a mano"></i>` : ""}${escape(shortName(r.photo))}</figcaption>
+                <figcaption title="${escape(r.photo)}${r.confirmed ? "" : `. Confianza: ${percent(confidence.get(r.id))}`}">${r.confirmed ? `<i title="Revisada a mano"></i>` : ""}${escape(shortName(r.photo))}${r.confirmed ? "" : `<span>${percent(confidence.get(r.id))}</span>`}</figcaption>
               </figure>`,
             )
             .join("")}</div>
@@ -876,10 +924,11 @@ function updateTargets({ points, problems, items }) {
     }),
   );
 
-  $("results").hidden = !state.readings.length && !points.length;
+  const used = [...byTarget.values()].reduce((sum, list) => sum + list.length, 0);
+  $("results").hidden = !used && !items.length && !points.length;
   $("stats").innerHTML = [
     ["Blancos", number(targets.length), ""],
-    ["Lecturas", number(state.readings.length), ""],
+    ["Lecturas", number(used), ""],
     ["Por revisar", number(items.length), items.length ? "warn" : "ok"],
   ]
     .map(([k, v, kind]) => `<div class="stat"><div class="k">${k}</div><div class="v ${kind}">${v}</div></div>`)
@@ -923,16 +972,17 @@ const removeReading = (id) => removeReadings(state.readings.filter((r) => r.id =
 function updatePhotoList({ points, cameras, problems, items }) {
   $("photos").hidden = !state.photos.length;
   $("photos-count").textContent = number(state.photos.length);
-  const size = dotSize(state.readings.filter((r) => !TO_REVIEW.has(problems.get(r.id))), cameras);
+  const good = state.readings.filter((r) => !TO_REVIEW.has(problems.get(r.id)) && !DROPPED.has(problems.get(r.id)));
+  const size = dotSize(good, cameras);
   /** Lo que falta por revisar en cada foto. */
   const pending = new Map(state.photos.map((p) => [p.id, new Set()]));
-  for (const { r, target, all = [r] } of items) for (const one of all) pending.get(one.photoId)?.add(target);
+  for (const { r, all } of items) for (const one of all) pending.get(one.photoId)?.add(r.target);
   const numbers = (set) => [...set].sort((a, b) => a - b);
   setCards(
     $("photo-list"),
     state.photos.map((p) => {
       const review = pending.get(p.id);
-      const found = numbers(new Set(state.readings.filter((r) => r.photoId === p.id && !TO_REVIEW.has(problems.get(r.id))).map((r) => r.target)));
+      const found = numbers(new Set(good.filter((r) => r.photoId === p.id).map((r) => r.target)));
       const { missing, small, edge } = p.status === "lista" ? unseenTargets(points, p.camera, new Set([...found, ...review]), size) : { missing: [], small: [], edge: [] };
       let text = "";
       if (p.status === "error") text = `<span class="bad">No se pudo abrir</span>`;
@@ -953,15 +1003,18 @@ $("photo-list").addEventListener("click", (event) => {
 
 // ---------- Ventana de la foto ----------
 
+/** Lo que se marca al abrir una foto: todo menos lo descartado. Se pide con cada movimiento: usa lo último que se juzgó. */
+const marksOf = (photo) => state.readings.filter((r) => r.photoId === photo.id && !DROPPED.has(lastProblems.get(r.id)));
+
 const viewer = createViewer({
   photos: () => state.photos,
-  readingsOf: (photo) => state.readings.filter((r) => r.photoId === photo.id),
+  readingsOf: marksOf,
   nameOf: (target) => pointsByTarget(state.points).get(target)?.name ?? null,
-  missingOf: (photo) => missingTargets(placedPoints(), photo.camera, new Set(state.readings.filter((r) => r.photoId === photo.id).map((r) => r.target)), 0),
+  missingOf: (photo) => missingTargets(placedPoints(), photo.camera, new Set(marksOf(photo).map((r) => r.target)), 0),
   options: () => ({ inverted: state.inverted, clockwise: state.clockwise }),
   remove: removeReading,
   /** Lo que se guardó a mano: una lectura corregida o una nueva. */
-  save(photo, { id, doubt, ...draft }) {
+  save(photo, { id, ...draft }) {
     const crop = withUrl(draft.crop);
     const reading = state.readings.find((r) => r.id === id);
     if (reading) {
@@ -969,7 +1022,6 @@ const viewer = createViewer({
       // Si el número se escribió a mano, ya no cambia con el sentido del código.
       Object.assign(reading, draft, { crop, confirmed: true, auto: reading.auto && reading.target === draft.target });
     } else state.readings.push({ ring: null, ...draft, crop, id: nextId++, photoId: photo.id, photo: photo.name, confirmed: true, auto: false });
-    if (doubt) state.doubts = state.doubts.filter((d) => d !== doubt);
     state.unsaved = true;
     update();
     toast(`Guardado: el ${draft.target} en ${photo.name}.`);
@@ -977,8 +1029,8 @@ const viewer = createViewer({
   toast,
 });
 
-function openPhotoAt(r, doubt = null) {
-  if (r) viewer.open(photoById(r.photoId), doubt ? { ...r, id: null, target: r.guess, doubt } : r);
+function openPhotoAt(r) {
+  if (r) viewer.open(photoById(r.photoId), r);
 }
 
 // ---------- Descargar ----------
@@ -1025,5 +1077,5 @@ segmented("mode", (mode) => {
   $("work").scrollTop = 0;
 });
 setupPrint({ segmented, pick, number, plural, escape, toast });
-loadSavedPoints();
+loadSetup();
 update();

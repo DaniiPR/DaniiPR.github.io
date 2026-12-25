@@ -101,8 +101,10 @@ export const LIMITS = {
   /** Y su anillo tiene que empezar donde en los dos dibujos conocidos, con esta holgura y más si es pequeño. */
   knownRings: [2, 2.5],
   ringSlack: 0.08,
-  /** Con menos de esto ni siquiera se propone para revisar. */
-  minDoubt: 0.93,
+  /** Con menos evidencia que esto (ver evidence) ni siquiera se propone: lo que se sabe del trabajo no la salvaría. */
+  minEvidence: -6,
+  /** Con un sector más cerca del gris que esto no se propone ningún número. */
+  minGuess: 0.2,
   /** Cuánto mejor que un aro parejo tiene que ser el dibujo con sus sectores. */
   minPattern: 0.89,
   /** Lo lejos que queda el sector más dudoso del gris del medio (1 = negro o blanco perfecto). */
@@ -1567,14 +1569,14 @@ function refineCenter(img, p) {
 
 /**
  * Los blancos de una foto en gris (Uint8Array de w × h). Da
- * [{x, y, code, target, bits, center: {a, b, angle}, quality, exact, fit, margin, contrast, ring, axes}]
+ * [{x, y, code, target, bits, center: {a, b, angle}, evidence, exact, fit, margin, contrast, ring, axes}]
  * con el centro en píxeles (el centro del primer píxel es 0.5, 0.5), los semiejes del círculo central como se ve,
  * dónde empieza y acaba el anillo (en radios del círculo), cómo cayó el dibujo en la foto (codeAxes) y si se
  * leyó con las medidas exactas de Metashape (`exact`).
  * Opciones: `inverted` (blanco sobre negro), `clockwise` (los sectores se cuentan en sentido
  * horario: otros programas), `doubtful` (una lista donde dejar lo que parece un blanco pero no se
  * pudo leer con seguridad, de más a menos parecido: {x, y, center, reason, guess (el número que
- * parece, o null), fit, ring, axes}) y `stats` (un objeto donde contar el trabajo, para medir).
+ * parece, o null), evidence, fit, ring, axes}) y `stats` (un objeto donde contar el trabajo, para medir).
  */
 export function detectTargets(gray, width, height, { inverted = false, clockwise = false, doubtful = null, stats = null } = {}) {
   if (inverted) flip(gray);
@@ -1691,24 +1693,15 @@ function detect(photo, clockwise, doubtful, stats) {
     const odd = (k) => k.zoom < r.zoom && k.size >= 8 && k.fit > 0.9 && !(k.almost && k.target === r.target);
     const doubt = unsure.find((k) => odd(k) && Math.hypot(k.p[0] - r.p[0], k.p[1] - r.p[1]) < r.el.a * r.zoom);
     if (doubt) continue;
-    const p = r.el.a * r.zoom >= 5.5 && !r.shaded ? refineCenter(photo, r.p) : r.p;
-    // El centro afinado no puede irse lejos del de todo el dibujo.
-    const ok = Math.hypot(p[0] - r.p[0], p[1] - r.p[1]) < 0.12 * r.el.a * r.zoom + 0.5;
-    const q = ok ? p : r.p;
-    const el = ellipseOf(q);
-    // El círculo como se ve: el dibujo exacto lo mide como se imprimió, y el sol le come la orilla.
-    const seen = 1 - (q[13] || 0);
     const bits = clockwise ? mirrorBits(r.bits) : r.bits;
     const item = {
-      x: q[0],
-      y: q[1],
+      ...finalDot(photo, r),
       code: minRotation(bits),
       target: targetOf(bits),
       bits,
-      center: { a: el.a * seen, b: el.b * seen, angle: el.angle },
       ring: [r.p[6], r.p[6] + r.p[7]],
       axes: codeAxes(r, clockwise),
-      quality: quality(r),
+      evidence: evidence(r),
       exact: Boolean(r.exact),
       fit: r.fit,
       margin: r.margin,
@@ -1718,16 +1711,16 @@ function detect(photo, clockwise, doubtful, stats) {
     else result.push(item);
   }
   if (doubtful) {
-    unsure.sort((a, b) => b.fit - a.fit);
+    unsure.sort((a, b) => evidence(b) - evidence(a));
     for (const r of unsure) {
-      if (r.fit < LIMITS.minDoubt || r.size < LIMITS.minDiameter || r.reason === "contraste") continue;
+      if (evidence(r) < LIMITS.minEvidence || r.size < LIMITS.minDiameter || r.reason === "contraste") continue;
       // Un número que no existe con todo lo demás perfecto es otro tipo de blanco o un dibujo: tampoco.
       const [x, y] = r.p;
       const a = r.el.a * r.zoom;
       if (result.some((k) => Math.hypot(k.x - x, k.y - y) < 4 * Math.max(a, k.center.a))) continue;
       if (doubtful.some((k) => Math.hypot(k.x - x, k.y - y) < 4 * Math.max(a, k.center.a))) continue;
-      const guess = r.reason === "código" || r.margin < 0.4 ? null : clockwise ? targetOf(mirrorBits(r.bits)) : r.target;
-      doubtful.push({ x, y, center: { a, b: r.el.b * r.zoom, angle: r.el.angle }, ring: [r.p[6], r.p[6] + r.p[7]], axes: codeAxes(r, clockwise), reason: r.reason, guess, fit: r.fit });
+      const guess = r.reason === "código" || r.margin < LIMITS.minGuess ? null : clockwise ? targetOf(mirrorBits(r.bits)) : r.target;
+      doubtful.push({ ...finalDot(photo, r), ring: [r.p[6], r.p[6] + r.p[7]], axes: codeAxes(r, clockwise), evidence: evidence(r), reason: r.reason, guess, fit: r.fit });
     }
   }
   return result.sort((a, b) => a.target - b.target || a.x - b.x);
@@ -1747,11 +1740,39 @@ function codeAxes({ p, bits }, clockwise) {
   return [c * p[2] + s * p[4], c * p[3] + s * p[5], c * p[4] - s * p[2], c * p[5] - s * p[3]];
 }
 
-/** De 0 a 1: qué tan segura es la lectura (lo parecido al dibujo y lo claro del peor sector). */
-function quality(r) {
-  const shape = Math.min(1, Math.max(0, (r.fit - 0.95) / 0.045));
-  const sectors = Math.min(1, Math.max(0, r.margin));
-  return Math.round(Math.min(shape, sectors) * 100) / 100;
+/** El círculo central como se ve en la foto original: {x, y, center: {a, b, angle}}. */
+function finalDot(photo, r) {
+  const p = r.el.a * r.zoom >= 5.5 && !r.shaded ? refineCenter(photo, r.p) : r.p;
+  // El centro afinado no puede irse lejos del de todo el dibujo.
+  const q = Math.hypot(p[0] - r.p[0], p[1] - r.p[1]) < 0.12 * r.el.a * r.zoom + 0.5 ? p : r.p;
+  const el = ellipseOf(q);
+  // El dibujo exacto lo mide como se imprimió, y el sol le come la orilla.
+  const seen = 1 - (q[13] || 0);
+  return { x: q[0], y: q[1], center: { a: el.a * seen, b: el.b * seen, angle: el.angle } };
+}
+
+/**
+ * Cuánto pesa cada cosa en la evidencia. Salen de comparar 261 blancos de verdad en fotos de un Mini 4 Pro y 5 700
+ * sintéticos con 5 000 cosas que se les parecen: grava, tableros de damas, tapas, hojas y otras de esas mismas fotos.
+ * Lo que más los separa es el papel blanco alrededor y lo bien que calza el dibujo.
+ */
+const EVIDENCE = { base: -30, fit: 5, pattern: 0.6, side: 1.33, common: 7, passed: 3 };
+
+/**
+ * Cuánto dice la foto a favor de que esto sea un blanco, en logaritmo de la ventaja: 0 es mitad y mitad; 3, 20 a 1; −3,
+ * 1 a 20. Es solo por cómo se ve: lo que se sabe del trabajo (los números que se usan, la cámara, los demás blancos) lo
+ * suma gcp-photos.js.
+ */
+function evidence(r) {
+  const nines = (v) => -Math.log(Math.max(1e-4, 1 - v));
+  return (
+    EVIDENCE.base +
+    EVIDENCE.fit * nines(r.fit) +
+    EVIDENCE.pattern * nines(r.pattern) +
+    EVIDENCE.side * r.sides -
+    (lookalike(r.bits) ? EVIDENCE.common : 0) +
+    (r.reason ? 0 : EVIDENCE.passed)
+  );
 }
 
 // ---------- A mano ----------

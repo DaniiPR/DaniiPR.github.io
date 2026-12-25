@@ -19,9 +19,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="styles.css?v=20261225w" />
-    <link rel="stylesheet" href="ppk.css?v=20261225w" />
-    <link rel="stylesheet" href="gcp.css?v=20261225w" />
+    <link rel="stylesheet" href="styles.css?v=20261225x" />
+    <link rel="stylesheet" href="ppk.css?v=20261225x" />
+    <link rel="stylesheet" href="gcp.css?v=20261225x" />
   </head>
   <body class="ppk-page gcp-page">
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -97,6 +97,15 @@
               </div>
             </div>
           </div>
+
+          <div class="section-title">NÚMEROS QUE USAS</div>
+          <label class="field">
+            <span>Números (del 1 al 161)</span>
+            <input id="numbers" type="text" inputmode="numeric" placeholder="Todos" autocomplete="off" aria-describedby="numbers-note" />
+          </label>
+          <button id="numbers-fill" class="button outline small gcp-suggest" type="button" hidden></button>
+          <p id="numbers-skipped" class="section-note warn" role="status" hidden></p>
+          <p id="numbers-note" class="section-note"></p>
 
           <div class="section-title">TIPO DE BLANCO</div>
           <div id="ink" class="segmented">
@@ -268,6 +277,6 @@
     <div id="toast" class="toast gcp-toast" hidden><span id="toast-text"></span><button id="toast-undo" class="button text small" type="button" hidden>Deshacer</button></div>
     <div id="drop-veil" class="gcp-veil" hidden>Suelta las fotos</div>
 
-    <script type="module" src="gcp-app.js?v=20261225w"></script>
+    <script type="module" src="gcp-app.js?v=20261225x"></script>
   </body>
 </html>
