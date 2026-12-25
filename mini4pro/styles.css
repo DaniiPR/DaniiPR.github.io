@@ -2408,7 +2408,7 @@ body.preview3d .map-tools {
   width: auto;
   flex-wrap: wrap;
   gap: 10px 12px;
-  padding: 10px 12px 12px;
+  padding: 10px 12px 6px;
 }
 
 .preview-bar.actions .preview-profile {
@@ -2535,7 +2535,8 @@ body.previewing .leaflet-right .leaflet-control-zoom {
 .tl-scroll {
   flex: 1;
   min-width: 0;
-  overflow: auto hidden;
+  /* La barra de desplazamiento siempre tiene su sitio: al acercar, los botones no se mueven del ratón. */
+  overflow: scroll hidden;
   border-radius: 6px;
 }
 
@@ -2648,8 +2649,13 @@ body.previewing .leaflet-right .leaflet-control-zoom {
 /* Donde no cabe el texto queda el color; el detalle sale al pasar el ratón. */
 @container (max-width: 64px) {
   .tl-label svg + span,
-  .tl-label small {
+  .tl-label small,
+  .tl-label i + b {
     display: none;
+  }
+
+  .tl-label i {
+    display: block;
   }
 }
 
@@ -2658,10 +2664,6 @@ body.previewing .leaflet-right .leaflet-control-zoom {
     justify-content: center;
     width: 100%;
     padding: 0;
-  }
-
-  .tl-label i {
-    display: block;
   }
 
   .tl-label b,
