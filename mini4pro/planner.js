@@ -3847,7 +3847,7 @@ export const PlanTransform = {
           c.boundary = c.boundary.map((p) => move(p));
           c.start = move(c.start ?? null);
           // Las zonas excluidas se mueven con su mapa.
-          if (c.exclusions?.length) c.exclusions = c.exclusions.map((polygon) => polygon.map(move));
+          if (c.exclusions?.length) c.exclusions = c.exclusions.map((polygon) => polygon.map((p) => move(p)));
           c.direction = turn(c.direction);
           if (c.heading === "custom" && c.headingReference !== "path") c.headingAngle = turn(c.headingAngle);
           break;
