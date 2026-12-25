@@ -1,7 +1,7 @@
 // Plantillas: los ajustes de un componente guardados con un nombre, para usarlos en otros o en los
 // nuevos. No guardan nada propio de un sitio (ni el área, ni los puntos, ni el nombre). Igual que
 // Templates.kt en el teléfono; se sincronizan en un solo archivo aparte de las misiones.
-import { LAST_TIME, cleanFolder, compareNames, plain } from "./folders.js?v=20261225x";
+import { LAST_TIME, cleanFolder, compareNames, plain } from "./folders.js?v=20261225y";
 import {
   CAPTURE_MODES,
   DEFAULT_DRONE,
@@ -16,7 +16,7 @@ import {
   serializePlan,
   switchedInterval,
   uuid,
-} from "./planner.js?v=20261225x";
+} from "./planner.js?v=20261225y";
 
 export const VERSION = 1;
 /** Lo que dura la marca de una plantilla borrada, para que el otro aparato también la borre. */

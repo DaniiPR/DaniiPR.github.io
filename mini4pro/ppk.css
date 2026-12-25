@@ -61,7 +61,7 @@
 }
 
 .ppk-step.error .ppk-step-status {
-  color: #ffb4ae;
+  color: var(--error-text);
 }
 
 .ppk-check {

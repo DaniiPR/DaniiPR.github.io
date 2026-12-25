@@ -45,7 +45,8 @@ que pide la altura de vuelo. Las fotos no salen del navegador.
 Cada lectura lleva una confianza: lo bien que se ve el blanco en la foto (`evidence` en `cct.js`) más lo que se sabe del
 trabajo (`weighReadings` en `gcp-photos.js`): los números que se usan, la forma según el ángulo de la cámara, el tamaño de
 los demás y el sitio. Con 90 % o más se usa, con menos de 15 % se descarta y lo del medio se pregunta. Los números que se
-usan los escribe la persona en la página; sin escribirlos valen los 161.
+usan los escribe la persona en la página; sin escribirlos valen los 161. Cada sitio se juzga por su
+cuenta (`judgeWork`): si las coordenadas o parte de las fotos son de otro trabajo, se avisa una vez y no se mezclan.
 
 `mini4pro/hyperlapse.html` arma un video acelerado con las fotos de una órbita o de unos waypoints de hyperlapse: las
 ordena, quita el temblor y los saltos de luz, y da un MP4 en 1080p o 4K. El video lo hace el propio navegador

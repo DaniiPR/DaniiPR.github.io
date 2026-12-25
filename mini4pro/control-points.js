@@ -6,10 +6,10 @@
  * `editor` son las piezas del editor (app.js) que usa: el mapa, los puntos que se arrastran y los
  * campos del panel.
  */
-import { Geo, compass, componentPoints, neverFlies, newControlPoint, nextControlName, num } from "./planner.js?v=20261225x";
-import { CoordinateFile, MAX_BYTES, MAX_TARGET, trimmed } from "./coordinate-file.js?v=20261225x";
-import { COORDINATE_SYSTEMS, Geodesy, coordinateSystem } from "./geodesy.js?v=20261225x";
-import { GroundControl } from "./ground-control.js?v=20261225x";
+import { Geo, compass, componentPoints, neverFlies, newControlPoint, nextControlName, num } from "./planner.js?v=20261225y";
+import { CoordinateFile, MAX_BYTES, MAX_TARGET, trimmed } from "./coordinate-file.js?v=20261225y";
+import { COORDINATE_SYSTEMS, Geodesy, coordinateSystem } from "./geodesy.js?v=20261225y";
+import { GroundControl } from "./ground-control.js?v=20261225y";
 
 /** Más lejos que esto, los nombres se encimarían: se quitan, y más lejos todavía el blanco se encoge. */
 const NAMES_ZOOM = 16;

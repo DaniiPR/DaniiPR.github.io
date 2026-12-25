@@ -1,18 +1,18 @@
 // La pantalla de la página de blancos: escoger las fotos y las coordenadas, buscar los blancos en otros hilos,
 // revisar lo leído y descargarlo. La lectura está en cct.js, los cálculos en gcp-photos.js, la ventana de
 // la foto en gcp-viewer.js y las hojas para imprimir en gcp-print.js.
-import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261225x";
-import { codeOf, mirrorTarget } from "./cct.js?v=20261225x";
+import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261225y";
+import { codeOf, mirrorTarget } from "./cct.js?v=20261225y";
 import {
   DROPPED,
   GEOGRAPHIC,
   HEAD_BYTES,
   MIN_PHOTOS,
+  READ,
   TO_REVIEW,
   dotSize,
   jpegInfo,
-  judgeReadings,
-  linkTargets,
+  judgeWork,
   missingTargets,
   missionsWithPoints,
   otherTargets,
@@ -27,11 +27,10 @@ import {
   toOdmList,
   toReadingsCsv,
   unseenTargets,
-  weighReadings,
-} from "./gcp-photos.js?v=20261225x";
-import { CoordinateFile } from "./coordinate-file.js?v=20261225x";
-import { setupPrint } from "./gcp-print.js?v=20261225x";
-import { createViewer } from "./gcp-viewer.js?v=20261225x";
+} from "./gcp-photos.js?v=20261225y";
+import { CoordinateFile } from "./coordinate-file.js?v=20261225y";
+import { setupPrint } from "./gcp-print.js?v=20261225y";
+import { createViewer } from "./gcp-viewer.js?v=20261225y";
 
 const LOCALE = "es-PR";
 const $ = (id) => document.getElementById(id);
@@ -52,6 +51,8 @@ const state = {
   /** Los números que se usan, como los escribió la persona. Vacío: pueden ser todos. */
   numbers: "",
   points: [],
+  /** Si a los puntos sin número se les pone solo: no, después de deshacerlo o de cambiar uno a mano. */
+  autoLink: true,
   projected: false,
   crs: "",
   pointsFrom: "",
@@ -268,7 +269,7 @@ function startSearch(photos) {
 }
 
 function startWorker(search) {
-  const worker = new Worker(new URL("./cct-worker.js?v=20261225x", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./cct-worker.js?v=20261225y", import.meta.url), { type: "module" });
   let photo = null;
   const finish = (result) => {
     if (state.search !== search) return;
@@ -283,9 +284,10 @@ function startWorker(search) {
     else worker.terminate();
     if (search.done === search.total) {
       stopSearch();
-      const { problems } = judge();
+      const { problems, numbered } = latest;
       const read = new Set(state.readings.filter((r) => !DROPPED.has(problems.get(r.id)) && !TO_REVIEW.has(problems.get(r.id))).map((r) => r.target)).size;
-      toast(read ? `Listo: ${plural(read, "blanco leído", "blancos leídos")}.` : "Listo: no se leyó ningún blanco.");
+      // Si además se les puso número a los puntos, ese aviso dice más y se puede deshacer.
+      if (!numbered) toast(read ? `Listo: ${plural(read, "blanco leído", "blancos leídos")}.` : "Listo: no se leyó ningún blanco.");
     } else scheduleUpdate();
   };
   worker.addEventListener("message", ({ data }) => finish(data));
@@ -384,7 +386,7 @@ $("numbers-fill").addEventListener("click", (event) => setNumbers(event.currentT
 function updateNumbers({ points, problems, numbers: used }) {
   const typed = parseNumbers(state.numbers);
   const fromPoints = [...pointsByTarget(points).keys()].sort((a, b) => a - b);
-  const read = [...new Set(state.readings.filter((r) => [null, "sin coordenadas"].includes(problems.get(r.id))).map((r) => r.target))].sort((a, b) => a - b);
+  const read = [...new Set(state.readings.filter((r) => READ.has(problems.get(r.id))).map((r) => r.target))].sort((a, b) => a - b);
   // Lo que se puede proponer: los de las coordenadas o, sin ellas, los que ya se leyeron.
   const offer = typed.length || state.search ? [] : fromPoints.length ? fromPoints : read;
   $("numbers-fill").hidden = !offer.length;
@@ -493,7 +495,9 @@ function savedMissions() {
   }
 }
 
-$("points-button").addEventListener("click", () => {
+$("points-button").addEventListener("click", openPoints);
+
+function openPoints() {
   const missions = savedMissions();
   $("mission-box").hidden = !missions.length;
   $("mission-select").innerHTML =
@@ -501,7 +505,7 @@ $("points-button").addEventListener("click", () => {
   message("");
   renderPoints();
   $("points-dialog").showModal();
-});
+}
 
 function message(text, error = false) {
   $("points-message").hidden = !text;
@@ -523,7 +527,7 @@ $("points-file").addEventListener("change", (event) => {
 });
 
 async function loadCsv(file) {
-  if (!$("points-dialog").open) $("points-button").click();
+  if (!$("points-dialog").open) openPoints();
   try {
     const text = CoordinateFile.decode(new Uint8Array(await file.arrayBuffer()));
     const { points, projected, problems, height } = parsePoints(text, state.photos.find((p) => p.camera)?.camera.position ?? null);
@@ -536,6 +540,7 @@ async function loadCsv(file) {
 
 function setPoints(points, projected, from, height = null) {
   state.points = points;
+  state.autoLink = true;
   state.height = height;
   state.projected = projected;
   state.pointsFrom = from;
@@ -622,6 +627,7 @@ $("points-body").addEventListener("change", (event) => {
   if (key === "check") p.check = input.checked;
   else if (key === "name") p.name = input.value.trim() || "GCP";
   else if (key === "target") {
+    state.autoLink = false;
     p.target = value === null || codeOf(value) === null ? null : value;
     if (value !== null && p.target === null) bad = "Los blancos van del 1 al 161.";
   } else if (key === "lat" || key === "lon") {
@@ -651,11 +657,15 @@ for (const dialog of document.querySelectorAll("dialog")) {
 /** Los puntos que sí tienen dónde: a los que se están escribiendo les puede faltar. */
 const placedPoints = () => state.points.filter((p) => (state.projected ? p.x !== null && p.y !== null : p.position));
 
-function updatePointsStep() {
+function updatePointsStep({ here, away }) {
   const n = state.points.length;
   $("points-button").textContent = n ? "Ver o cambiar" : "Poner coordenadas";
   if (!n) {
     setStep("step-points", "De una misión, de un CSV o a mano. El número de blanco las une con las fotos.");
+    return;
+  }
+  if (away.size && !here.some((p) => p.position)) {
+    setStep("step-points", `Son de otro sitio, lejos de las fotos: no se usan.${state.pointsFrom ? ` ${state.pointsFrom}` : ""}`, "error");
     return;
   }
   const placed = placedPoints();
@@ -671,34 +681,37 @@ function updatePointsStep() {
 // ---------- Resultado ----------
 
 let updateTimer = null;
-/** Los problemas de la última vez que se puso al día la pantalla. */
-let lastProblems = new Map();
+/** Lo que se pensaba de cada lectura la última vez que se puso al día la pantalla: lo de judge(). */
+let latest = null;
 /** Mientras se busca, la pantalla se pone al día como mucho dos veces por segundo. */
 function scheduleUpdate() {
   updateTimer ??= setTimeout(update, 500);
 }
 
-/** Lo que piensa la página de cada lectura; se calcula de nuevo con cada cambio. */
+/**
+ * Lo que piensa la página de cada lectura; se calcula de nuevo con cada cambio. Es lo de judgeWork y además `points`,
+ * todos los puntos con coordenadas, y `here`, los que son de donde se tomaron las fotos.
+ */
 function judge() {
   const cameras = new Map(state.photos.filter((p) => p.camera).map((p) => [p.name, p.camera]));
   const twins = twinNames();
   const points = placedPoints();
   const numbers = usedNumbers();
-  const confidence = weighReadings(points, state.readings, cameras, numbers);
-  const problems = judgeReadings(points, state.readings, cameras, twins, { numbers, confidence });
-  // Hasta que no se miran todas las fotos no se sabe bien dónde cae cada blanco.
-  const clear = state.search ? [] : state.readings.filter((r) => !DROPPED.has(problems.get(r.id)) && !["gemelas", "repetido", "dibujo", "dudoso"].includes(problems.get(r.id)));
-  return { points, twins, cameras, numbers, confidence, problems, links: linkTargets(points, clear, cameras) };
+  const checked = judgeWork({ points, readings: state.readings, cameras, twins, numbers, searching: Boolean(state.search) });
+  return { ...checked, points, here: points.filter((_, i) => !checked.away.has(i)), twins, cameras, numbers };
 }
 
 function update() {
   clearTimeout(updateTimer);
   updateTimer = null;
-  const checked = judge();
+  let checked = judge();
+  const numbered = state.autoLink && numberPoints(checked);
+  if (numbered) checked = judge();
+  checked.numbered = numbered;
   checked.items = reviewItems(checked);
-  lastProblems = checked.problems;
+  latest = checked;
   updatePhotosStep();
-  updatePointsStep();
+  updatePointsStep(checked);
   updateSearch();
   updateNumbers(checked);
   updateWarnings(checked);
@@ -720,42 +733,122 @@ function updatePhotosStep() {
   setStep("step-photos", parts.join(" · "), "done");
 }
 
-function updateWarnings({ points, numbers, problems, twins, links }) {
+/** Un botón de un aviso: lo que hace al tocarlo está en su lugar de `actions`. */
+let actions = [];
+
+/** Lo que se puede hacer con cada aviso: [{label, run}]. */
+function warningActions(warning, { sites }) {
+  const { kind, targets } = warning;
+  if (kind === "espejo") return [{ label: "Cambiar el sentido", run: () => setClockwise(!state.clockwise) }];
+  if (kind === "enlazar") return [{ label: "Ponerles su número", run: linkPoints }];
+  if (kind === "cambiados") return [{ label: "Corregir los números", run: linkPoints }];
+  if (kind === "otros") return [{ label: targets.length === 1 ? `Añadir el ${targets[0]}` : "Añadirlos", run: () => setNumbers([state.numbers.replace(/[\s,;]+$/, ""), ...targets].join(", ")) }];
+  if (kind === "otro trabajo" || kind === "puntos lejos") return [{ label: "Cambiar las coordenadas", run: openPoints }];
+  if (kind === "no coincide") {
+    return [
+      { label: "Cambiar las coordenadas", run: openPoints },
+      { label: "Usarlas igual", run: () => trustPoints(targets) },
+    ];
+  }
+  if (kind === "varios sitios") {
+    const own = sites.filter((s) => s.points);
+    return (own.length === 1 ? own : sites).map((s) => ({ label: `Dejar solo ${s.photos.size === 1 ? "la" : `las ${number(s.photos.size)}`}${siteName(s)}`, run: () => keepSite(s) }));
+  }
+  return [];
+}
+
+/** De qué trabajo son las fotos de un sitio: su carpeta o, si no se sabe, su fecha. */
+function siteName(site) {
+  const photos = state.photos.filter((p) => site.photos.has(p.name));
+  const folders = new Set(photos.map((p) => p.file.webkitRelativePath?.split("/").at(-2) ?? ""));
+  const [folder] = folders;
+  if (folders.size === 1 && folder) return ` de «${folder}»`;
+  const days = new Set(photos.map((p) => /^DJI_(\d{4})(\d\d)(\d\d)\d{6}_/.exec(p.name)?.slice(1).join("-") ?? ""));
+  const [day] = days;
+  return days.size === 1 && day ? ` del ${new Date(`${day}T12:00:00`).toLocaleDateString(LOCALE, { day: "numeric", month: "long", year: "numeric" })}` : "";
+}
+
+/** Quita las fotos de los demás sitios, con sus lecturas. Las que no traen posición se quedan. */
+function keepSite(site) {
+  if (state.search) {
+    toast("Espera a que termine la búsqueda para quitar fotos.", { error: true });
+    return;
+  }
+  const before = { photos: state.photos, readings: state.readings };
+  const gone = new Set(state.photos.filter((p) => p.camera && !site.photos.has(p.name)).map((p) => p.id));
+  state.photos = state.photos.filter((p) => !gone.has(p.id));
+  state.readings = state.readings.filter((r) => !gone.has(r.photoId));
+  update();
+  toast(`Se ${gone.size === 1 ? "quitó" : "quitaron"} ${plural(gone.size, "foto", "fotos")} de otro sitio.`, {
+    undo: () => {
+      Object.assign(state, before);
+      update();
+    },
+  });
+}
+
+/** Da por buenas unas coordenadas aunque las fotos pongan el blanco en otro lugar. */
+function trustPoints(targets) {
+  const { problems } = judge();
+  const trusted = state.readings.filter((r) => targets.includes(r.target) && problems.get(r.id) === "no coincide");
+  for (const r of trusted) r.confirmed = true;
+  state.unsaved = true;
+  update();
+  toast(`Se ${trusted.length === 1 ? "usa" : "usan"} ${plural(trusted.length, "lectura", "lecturas")} con sus coordenadas.`, {
+    undo: () => {
+      for (const r of trusted) r.confirmed = false;
+      update();
+    },
+  });
+}
+
+function updateWarnings(checked) {
   const list = pageWarnings({
-    points,
+    ...checked,
     readings: state.readings,
-    numbers,
-    problems,
-    links,
-    twins,
+    from: state.pointsFrom === "A mano" ? "" : state.pointsFrom,
     turned: state.photos.filter((p) => (p.info?.orientation ?? 1) !== 1).length,
     searched: !state.search && state.photos.some((p) => p.status === "lista"),
   });
+  actions = [];
   $("warnings").innerHTML = list
-    .map((w) => `<div class="ppk-warning gcp-warning"><svg><use href="#i-warn" /></svg><span>${escape(w.text)}</span>${w.kind === "espejo" ? `<button class="button outline small" type="button" data-flip>Cambiar el sentido</button>` : ["enlazar", "cambiados"].includes(w.kind) ? `<button class="button outline small" type="button" data-link>${w.kind === "enlazar" ? "Ponerles su número" : "Corregir los números"}</button>` : w.kind === "otros" ? `<button class="button outline small" type="button" data-add-numbers>${w.targets.length === 1 ? `Añadir el ${w.targets[0]}` : "Añadirlos"}</button>` : ""}</div>`)
+    .map((w) => {
+      const buttons = warningActions(w, checked).map(({ label, run }) => `<button class="button outline small" type="button" data-action="${actions.push(run) - 1}">${escape(label)}</button>`);
+      return `<div class="ppk-warning gcp-warning"><svg><use href="#i-warn" /></svg><span>${escape(w.text)}</span>${buttons.length ? `<div class="gcp-step-buttons">${buttons.join("")}</div>` : ""}</div>`;
+    })
     .join("");
 }
 $("warnings").addEventListener("click", (event) => {
-  if (event.target.closest("[data-flip]")) setClockwise(!state.clockwise);
-  if (event.target.closest("[data-link]")) linkPoints();
-  if (event.target.closest("[data-add-numbers]")) {
-    const { problems } = judge();
-    const more = otherTargets(state.readings, problems).filter((o) => o.photos > 1).map((o) => o.target);
-    setNumbers([state.numbers.replace(/[\s,;]+$/, ""), ...more].join(", "));
-  }
+  const button = event.target.closest("[data-action]");
+  if (button) actions[Number(button.dataset.action)]();
 });
 
 /** Le pone a cada punto el número del blanco que salió ahí en las fotos. */
 function linkPoints() {
-  const { points, links } = judge();
-  const before = state.points.map((p) => p.target);
-  const numbers = new Set(links.map((l) => l.target));
-  for (const p of state.points) if (numbers.has(p.target)) p.target = null;
-  for (const { point, target } of links) points[point].target = target;
+  setTargets(judge());
   pointsChanged();
-  toast(`${plural(links.length, "punto enlazado", "puntos enlazados")} con su blanco.`, {
+}
+
+/** Los puntos sin número lo reciben solos si las fotos lo dejan claro; cambiar uno escrito se pregunta. Dice si puso alguno. */
+function numberPoints({ points, links }) {
+  const fresh = links.filter((l) => points[l.point].target !== l.target);
+  const taken = new Set(points.map((p) => p.target));
+  if (!fresh.length || fresh.some((l) => points[l.point].target !== null || taken.has(l.target))) return false;
+  setTargets({ points, links });
+  saveSetup();
+  if ($("points-dialog").open) renderPoints();
+  return true;
+}
+
+function setTargets({ points, links }) {
+  const [list, before] = [state.points, state.points.map((p) => p.target)];
+  const numbers = new Set(links.map((l) => l.target));
+  for (const p of list) if (numbers.has(p.target)) p.target = null;
+  for (const { point, target } of links) points[point].target = target;
+  toast(`${links.length === 1 ? "Un punto ya tiene" : `${number(links.length)} puntos ya tienen`} el número de su blanco, por dónde ${links.length === 1 ? "sale" : "salen"} en las fotos.`, {
     undo: () => {
-      state.points.forEach((p, i) => (p.target = before[i] ?? null));
+      state.autoLink = false;
+      list.forEach((p, i) => (p.target = before[i]));
       pointsChanged();
     },
   });
@@ -797,20 +890,18 @@ const REASONS = {
   forma: () => "El dibujo no calza del todo.",
 };
 
-/** Lo que falta decidir: lecturas que no cuadran y, después, lo que se parece a un blanco. */
+/**
+ * Lo que falta decidir: [{r, reason, all}], primero lo que no cuadra y después lo que se parece a un blanco. Se pregunta
+ * una vez por cada cosa del suelo, no en cada foto (`all`). Lo repetido, una por una, porque una de las dos sobra.
+ */
 function reviewItems({ cameras, confidence, problems }) {
   const toReview = state.readings.filter((r) => TO_REVIEW.has(problems.get(r.id)));
-  // Los números que otra cosa puede imitar se preguntan una vez por sitio, no en cada foto.
-  const groups = sameObject(toReview.filter((r) => problems.get(r.id) === "común"), cameras);
-  const items = [
-    ...groups.map((all) => ({ r: all[0], reason: "común", all })),
-    ...toReview.filter((r) => !["común", "dudoso"].includes(problems.get(r.id))).map((r) => ({ r, reason: problems.get(r.id), all: [r] })),
-  ];
-  const doubts = toReview
-    .filter((r) => problems.get(r.id) === "dudoso")
-    .sort((a, b) => confidence.get(b.id) - confidence.get(a.id))
-    .map((r) => ({ r, reason: r.reason ?? "forma", all: [r] }));
-  return [...items, ...doubts];
+  const twice = toReview.filter((r) => problems.get(r.id) === "repetido");
+  const groups = sameObject(toReview.filter((r) => !twice.includes(r)), cameras);
+  const doubtful = ([r]) => (problems.get(r.id) === "dudoso" ? 1 : 0);
+  return [...twice.map((r) => [r]), ...groups]
+    .sort((a, b) => doubtful(a) - doubtful(b) || (doubtful(a) && confidence.get(b[0].id) - confidence.get(a[0].id)))
+    .map((all) => ({ r: all[0], reason: doubtful(all) ? (all[0].reason ?? "forma") : problems.get(all[0].id), all }));
 }
 
 /** La confianza en palabras: nunca 100 %, porque siempre la decide una foto. */
@@ -823,7 +914,7 @@ function updateReview(checked) {
   $("review-count").textContent = number(items.length);
   $("review-more").hidden = items.length <= shown.length;
   $("review-more").textContent = `Ver ${number(Math.min(REVIEW_PAGE * 2, items.length - shown.length))} más`;
-  const names = pointsByTarget(checked.points);
+  const names = pointsByTarget(checked.here);
   setCards(
     $("review-grid"),
     shown.map(({ r, reason, all }) => ({
@@ -883,8 +974,8 @@ function setCards(box, cards) {
   for (const el of old.values()) el.remove();
 }
 
-function updateTargets({ points, problems, confidence, items }) {
-  const names = pointsByTarget(points);
+function updateTargets({ here, problems, confidence, items }) {
+  const names = pointsByTarget(here);
   const byTarget = new Map();
   for (const r of state.readings) {
     if (TO_REVIEW.has(problems.get(r.id)) || DROPPED.has(problems.get(r.id))) continue;
@@ -925,7 +1016,7 @@ function updateTargets({ points, problems, confidence, items }) {
   );
 
   const used = [...byTarget.values()].reduce((sum, list) => sum + list.length, 0);
-  $("results").hidden = !used && !items.length && !points.length;
+  $("results").hidden = !used && !items.length && !here.length;
   $("stats").innerHTML = [
     ["Blancos", number(targets.length), ""],
     ["Lecturas", number(used), ""],
@@ -969,7 +1060,7 @@ function removeReadings(gone) {
 }
 const removeReading = (id) => removeReadings(state.readings.filter((r) => r.id === id));
 
-function updatePhotoList({ points, cameras, problems, items }) {
+function updatePhotoList({ here, cameras, problems, items }) {
   $("photos").hidden = !state.photos.length;
   $("photos-count").textContent = number(state.photos.length);
   const good = state.readings.filter((r) => !TO_REVIEW.has(problems.get(r.id)) && !DROPPED.has(problems.get(r.id)));
@@ -983,7 +1074,7 @@ function updatePhotoList({ points, cameras, problems, items }) {
     state.photos.map((p) => {
       const review = pending.get(p.id);
       const found = numbers(new Set(good.filter((r) => r.photoId === p.id).map((r) => r.target)));
-      const { missing, small, edge } = p.status === "lista" ? unseenTargets(points, p.camera, new Set([...found, ...review]), size) : { missing: [], small: [], edge: [] };
+      const { missing, small, edge } = p.status === "lista" ? unseenTargets(here, p.camera, new Set([...found, ...review]), size) : { missing: [], small: [], edge: [] };
       let text = "";
       if (p.status === "error") text = `<span class="bad">No se pudo abrir</span>`;
       else if (p.status === "nueva") text = `<span>${state.search ? "En espera" : "Sin mirar"}</span>`;
@@ -1004,13 +1095,13 @@ $("photo-list").addEventListener("click", (event) => {
 // ---------- Ventana de la foto ----------
 
 /** Lo que se marca al abrir una foto: todo menos lo descartado. Se pide con cada movimiento: usa lo último que se juzgó. */
-const marksOf = (photo) => state.readings.filter((r) => r.photoId === photo.id && !DROPPED.has(lastProblems.get(r.id)));
+const marksOf = (photo) => state.readings.filter((r) => r.photoId === photo.id && !DROPPED.has(latest.problems.get(r.id)));
 
 const viewer = createViewer({
   photos: () => state.photos,
   readingsOf: marksOf,
-  nameOf: (target) => pointsByTarget(state.points).get(target)?.name ?? null,
-  missingOf: (photo) => missingTargets(placedPoints(), photo.camera, new Set(marksOf(photo).map((r) => r.target)), 0),
+  nameOf: (target) => pointsByTarget(latest.here).get(target)?.name ?? null,
+  missingOf: (photo) => missingTargets(latest.here, photo.camera, new Set(marksOf(photo).map((r) => r.target)), 0),
   options: () => ({ inverted: state.inverted, clockwise: state.clockwise }),
   remove: removeReading,
   /** Lo que se guardó a mano: una lectura corregida o una nueva. */
@@ -1043,7 +1134,7 @@ function updateDownloads({ points, problems }) {
     odm: crs && toOdmList(points, state.readings, problems, { crs }),
     checks: crs && toOdmList(points, state.readings, problems, { crs, checks: true }),
   };
-  const good = state.readings.some((r) => [null, "sin coordenadas"].includes(problems.get(r.id)));
+  const good = state.readings.some((r) => READ.has(problems.get(r.id)));
   $("download-odm").disabled = !files.odm;
   $("download-csv").disabled = !good;
   $("download-checks").hidden = !files.checks;

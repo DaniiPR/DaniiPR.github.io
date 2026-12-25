@@ -186,6 +186,28 @@
   flex: 1;
 }
 
+.gcp-warning .gcp-step-buttons {
+  margin-top: 0;
+}
+
+/* En el teléfono los botones van debajo del texto. */
+@media (max-width: 700px) {
+  .gcp-warning {
+    flex-wrap: wrap;
+  }
+
+  .gcp-warning .gcp-step-buttons {
+    flex-basis: 100%;
+  }
+
+  .gcp-warning .button {
+    height: auto;
+    min-height: 34px;
+    white-space: normal;
+    text-align: left;
+  }
+}
+
 :root[data-theme="light"] .gcp-warning {
   color: #7a4a00;
   background: rgba(217, 154, 0, 0.12);
