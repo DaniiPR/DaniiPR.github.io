@@ -881,6 +881,32 @@ test("waypoints: empieza a la altura del primer punto y termina a la del último
   assert.equal(waypointHeading(waypoints, 0, 200), 200);
 });
 
+test("waypoints de lado: mira a 90° de hacia donde vuela, con los mismos números que en el teléfono", () => {
+  const plan = normalizePlan(structuredClone(pointsFixture));
+  const left = { ...plan.components[0], heading: "left" };
+  near(waypointHeading(left, 0), 313.534, 0.01);
+  // De lado no importa de dónde viene: se acomoda antes de empezar.
+  near(waypointHeading(left, 0, 200), 313.534, 0.01);
+  assert.equal(waypointHeading(left, 1), 90);
+  near(waypointHeading(left, 2), 32.273, 0.01);
+  near(PointsPlanner.waypoints(left).durationSeconds, 60.8391, 0.001);
+  assert.match(componentSummary(left), /de lado/);
+  // Se guarda y se lee; lo que no se conoce vuela hacia adelante.
+  assert.equal(normalizePlan(JSON.parse(serializePlan({ ...plan, components: [left] }))).components[0].heading, "left");
+  assert.equal(normalizePlan({ ...structuredClone(pointsFixture), components: [{ ...pointsFixture.components[0], heading: "custom" }] }).components[0].heading, "forward");
+  assert.equal(plan.components[0].heading, "forward");
+});
+
+test("waypoints de lado: van a Dronelink y vuelven de lado", () => {
+  for (const heading of ["forward", "left", "right"]) {
+    const route = { ...newWaypointsComponent([newWaypoint(origin, 20), newWaypoint(pr.toGeo({ x: 40, y: 0 }), 20)]), heading };
+    const plan = { ...newPlan("Lado", [route]), takeoff: origin };
+    const back = importDronelink(exportDronelink(plan, origin).text).plan.components[0];
+    assert.equal(back.heading, heading);
+    assert.deepEqual(back.points.map((p) => p.heading), [null, null]);
+  }
+});
+
 test("panorámicas: las mismas fotos que en Panorama.kt", () => {
   assert.equal(PanoPlan.shots("sphere", 30, -10).length, 23);
   assert.equal(PanoPlan.shots("180", 0, 0).length, 15);
@@ -1602,10 +1628,10 @@ test("vista previa: igual que FlightPreviewTest.kt (rumbo, giros quietos, veloci
     assert.equal(s.label, label);
   }
   const stats = (f) => FlightPreview.stats(timeline, FlightPreview.at(timeline, timeline.duration * f));
-  assert.equal(stats(0), "0 m · 0.0 m/s · ↑ 0.3 m/s · 0 de 208 fotos");
+  assert.equal(stats(0), "0 m · ↑ 0.3 m/s · 0 de 208 fotos");
   assert.equal(stats(0.1), "40 m · 3.5 m/s · 18 de 208 fotos");
-  assert.equal(stats(0.8), "25 m · 0.0 m/s · ↓ 1.9 m/s · 172 de 208 fotos");
-  assert.equal(stats(1), "0 m · 0.0 m/s · ↓ 1.0 m/s · 208 de 208 fotos");
+  assert.equal(stats(0.8), "25 m · ↓ 1.9 m/s · 172 de 208 fotos");
+  assert.equal(stats(1), "0 m · ↓ 1.0 m/s · 208 de 208 fotos");
 });
 
 test("vista previa: de lado mantiene el rumbo; adelante se detiene a girar en cada línea", () => {
