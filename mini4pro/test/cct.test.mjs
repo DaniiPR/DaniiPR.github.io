@@ -1,10 +1,11 @@
 // El lector de blancos de 12 bits: los números de Metashape, cuánto lee según el tamaño y que no lea lo que no es.
-// Las fotos son sintéticas (cct-synth.mjs): no hay fotos reales con blancos de Metashape para probar.
+// Las fotos son sintéticas (cct-synth.mjs): las reales no pueden ir en el repositorio. REAL_SCENE las imita, con las
+// medidas y la luz de unos blancos de Metashape fotografiados con un Mini 4 Pro a 10 y 15 m.
 // Correr con: node --test mini4pro/test/cct.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CODES, SECTORS, centerNear, codeOf, detectTargets, lookalike, minRotation, mirrorTarget, popcount, suggestTargets, targetOf } from "../cct.js";
-import { BACKGROUNDS, drawTarget, image, random, randomScene, shadow, shoot } from "./cct-synth.mjs";
+import { CODES, METASHAPE, SECTORS, centerNear, codeOf, detectTargets, lookalike, minRotation, mirrorTarget, popcount, suggestTargets, targetOf } from "../cct.js";
+import { BACKGROUNDS, REAL_SCENE, drawTarget, image, random, randomScene, shadow, shoot } from "./cct-synth.mjs";
 
 /** Los códigos de los blancos de 12 bits de Metashape en su orden, de la tabla publicada. */
 const PUBLISHED = [
@@ -145,6 +146,58 @@ test("con la nitidez de la cámara muy fuerte y mucho sol se siguen leyendo", ()
     }
   }
   assert.ok(right >= 21, `solo se leyeron ${right} de 24`);
+});
+
+test("los de Metashape con el papel quemado por el sol se leen casi todos desde 7 píxeles, y ninguno mal", () => {
+  const rnd = random(1015);
+  for (const [dot, least] of [[7, 0.75], [8, 0.9], [11, 0.95], [20, 0.9]]) {
+    const errors = [];
+    const total = 24;
+    for (let i = 0; i < total; i++) {
+      const s = randomScene(rnd, { dot, maxTilt: 25, ...REAL_SCENE });
+      for (const r of detectTargets(s.gray, s.w, s.h)) {
+        assert.equal(r.target, s.truth.target, `${dot} px, ${s.truth.kind}`);
+        errors.push(Math.hypot(r.x - s.truth.x, r.y - s.truth.y));
+      }
+    }
+    assert.ok(errors.length >= least * total, `a ${dot} px leyó ${errors.length} de ${total}`);
+    errors.sort((a, b) => a - b);
+    assert.ok(errors[errors.length >> 1] < 0.05 && errors[errors.length - 1] < 0.3, `a ${dot} px, error del centro hasta ${errors[errors.length - 1]} px`);
+  }
+});
+
+test("aunque el sol se coma la orilla, da las medidas del dibujo impreso y el círculo como se ve", () => {
+  const im = image(120, 120, 235);
+  drawTarget(im, { x: 60, y: 60, code: codeOf(5), dot: 12, ring: METASHAPE, margin: 2, black: 40, white: 250 });
+  const [r] = detectTargets(shoot(random(3), im, { real: true, sigma: 1, exposure: 1.8, noise: 1, quality: 95 }), 120, 120);
+  assert.equal(r.target, 5);
+  assert.equal(r.exact, true);
+  assert.deepEqual(r.ring, METASHAPE);
+  assert.ok(2 * r.center.a > 9.8 && 2 * r.center.a < 11.5, `el círculo se ve de ${(2 * r.center.a).toFixed(2)} px`);
+  assert.ok(Math.abs(2 * Math.hypot(r.axes[0], r.axes[1]) - 12) < 0.25, `y se imprimió de ${(2 * Math.hypot(r.axes[0], r.axes[1])).toFixed(2)}`);
+});
+
+test("con mucho sol tampoco lee lo que no es: ni los fondos ni las ruedas de otros sectores", () => {
+  const rnd = random(516);
+  for (let i = 0; i < 36; i++) {
+    const kind = Object.keys(BACKGROUNDS)[i % 9];
+    assert.deepEqual(detectTargets(shoot(rnd, BACKGROUNDS[kind](rnd, 256, 256), REAL_SCENE.camera(rnd)), 256, 256), [], `${kind} ${i}`);
+  }
+  for (const [sectors, code] of [[8, 0b10101010], [8, 0b01010100], [8, 0b11010010], [10, 0b1100010011], [10, 0b0101110100], [10, 0b1011000110], [14, 0b00101111111100], [14, 0b10110011100101], [16, 0b1010110011110001]]) {
+    for (const dot of [7, 10, 14]) {
+      const im = BACKGROUNDS.concrete(rnd, 160, 160);
+      drawTarget(im, { x: 80, y: 80, code, sectors, dot, turn: rnd.range(0, 360), ring: METASHAPE, margin: 2 });
+      assert.deepEqual(detectTargets(shoot(rnd, im, REAL_SCENE.camera(rnd)), 160, 160), [], `${sectors} sectores a ${dot} px`);
+    }
+  }
+});
+
+test("un aro con un solo corte (el 45 y el 145), quemado por el sol y pequeño, se propone pero no se da por leído", () => {
+  const im = image(120, 120, 235);
+  drawTarget(im, { x: 60, y: 60, code: codeOf(45), dot: 8, ring: METASHAPE, margin: 2 });
+  const doubtful = [];
+  assert.deepEqual(detectTargets(shoot(random(3), im, { real: true, sigma: 1, exposure: 1.8, noise: 1, quality: 95 }), 120, 120, { doubtful }), []);
+  assert.deepEqual(doubtful.map((d) => [d.guess, d.reason]), [[45, "común"]]);
 });
 
 test("con la orilla de una sombra encima lee bastantes y ninguno mal", () => {

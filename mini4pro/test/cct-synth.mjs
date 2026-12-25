@@ -1,6 +1,6 @@
 // Ayudante de las pruebas de blancos: dibuja fotos inventadas (fondos difíciles, blancos inclinados,
 // desenfoque, ruido, compresión JPEG) para medir el detector de cct.js. No se publica en la página.
-import { CODES, SECTORS } from "../cct.js";
+import { CODES, METASHAPE, SECTORS } from "../cct.js";
 
 /** Números al azar que se repiten con la misma semilla. */
 export function random(seed) {
@@ -381,22 +381,41 @@ export function sharpen(im, amount, radius = 1.2) {
   return im;
 }
 
-/** De la escena a la foto: movimiento, lente, exposición, ruido, nitidez y JPEG. Da el gris (Uint8Array). */
-export function shoot(rnd, im, { sigma = 0.7, noise = 3, quality = 92, move = 0, moveAngle = 0, exposure = 1, sharp = 0, sharpRadius = 1.2 } = {}) {
+/**
+ * De la escena a la foto: movimiento, lente, exposición, ruido, nitidez y JPEG. Da el gris (Uint8Array).
+ * Con [real], como una cámara de verdad: el desenfoque mezcla luz, no grises. Lo que pasa del tope se quema y
+ * después la curva de la cámara aclara los tonos medios. Por las dos cosas el papel se come la orilla de la tinta.
+ */
+export function shoot(rnd, im, { sigma = 0.7, noise = 3, quality = 92, move = 0, moveAngle = 0, exposure = 1, sharp = 0, sharpRadius = 1.2, real = false } = {}) {
+  if (real) for (let i = 0; i < im.data.length; i++) im.data[i] = 255 * (Math.max(0, im.data[i]) / 255) ** 2.2;
   motion(im, move, moveAngle);
   blur(im, sigma);
   if (exposure !== 1) for (let i = 0; i < im.data.length; i++) im.data[i] *= exposure;
+  if (real) for (let i = 0; i < im.data.length; i++) im.data[i] = 255 * Math.min(1, im.data[i] / 255) ** (1 / 2.2);
   sharpen(im, sharp, sharpRadius);
   const out = new Uint8Array(im.w * im.h);
   for (let i = 0; i < out.length; i++) out[i] = Math.min(255, Math.max(0, Math.round(im.data[i] + (noise ? rnd.gauss() * noise : 0))));
   return quality < 100 ? jpeg(out, im.w, im.h, quality) : out;
 }
 
-/** Los dos dibujos publicados del anillo: 1:2:3 y el de diámetro total 3.5 veces el del círculo. */
-export const RINGS = [[2, 3], [2.5, 3.5]];
+/**
+ * Los dibujos del anillo: 1:2:3, el de diámetro total 3.5 veces el del círculo, y el de Metashape, medido en fotos reales
+ * de blancos impresos.
+ */
+export const RINGS = [[2, 3], [2.5, 3.5], METASHAPE];
+
+/**
+ * Como salen los blancos de Metashape en un techo blanco al sol, con el dron a 10 o 15 m: papel casi quemado, tinta
+ * gris, la orilla comida y la foto algo movida. Se usa con randomScene.
+ */
+export const REAL_SCENE = {
+  ring: METASHAPE,
+  margin: [1.2, 2.5],
+  camera: (rnd) => ({ real: true, sigma: rnd.range(0.6, 1.2), exposure: rnd.range(0.9, 2), noise: rnd.range(0.5, 2.5), sharp: rnd.range(0, 0.8), sharpRadius: rnd.range(1, 2), move: rnd.range(0, 1.5), moveAngle: rnd.range(0, 3.14) }),
+};
 
 /** Un blanco al azar en un fondo al azar, como saldría en un mapa. */
-export function randomScene(rnd, { dot, maxTilt = 30, sigma = [0.5, 1], noise = [1, 5], quality = [85, 97], margin = null, background = null, camera: extra = () => ({}), dirty = null }) {
+export function randomScene(rnd, { dot, maxTilt = 30, sigma = [0.5, 1], noise = [1, 5], quality = [85, 97], margin = null, ring = null, background = null, camera: extra = () => ({}), dirty = null }) {
   const size = Math.max(120, Math.ceil(dot * 8));
   const kind = background ?? rnd.pick(Object.keys(BACKGROUNDS));
   const im = BACKGROUNDS[kind](rnd, size, size);
@@ -410,8 +429,8 @@ export function randomScene(rnd, { dot, maxTilt = 30, sigma = [0.5, 1], noise = 
     tilt: rnd.range(0, maxTilt),
     azimuth: rnd.range(0, 360),
     turn: rnd.range(0, 360),
-    ring: rnd.pick(RINGS),
-    margin: margin ?? rnd.range(0.35, 1.2),
+    ring: ring ?? rnd.pick(RINGS),
+    margin: Array.isArray(margin) ? rnd.range(...margin) : margin ?? rnd.range(0.35, 1.2),
     black: rnd.range(25, 70),
     white: rnd.range(195, 252),
     mark: rnd() < 0.3,

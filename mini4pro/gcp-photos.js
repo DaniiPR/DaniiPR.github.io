@@ -3,7 +3,7 @@
 // para imprimirlos. Sin pantalla: los cálculos se prueban en Node.
 // Los puntos son [latitud, longitud]; las distancias en metros; los píxeles cuentan desde la esquina
 // de arriba a la izquierda (el centro del primer píxel es 0.5, 0.5), sin el giro del EXIF.
-import { CODES, SECTORS, codeOf, lookalike, mirrorTarget } from "./cct.js";
+import { CODES, LIMITS, METASHAPE, SECTORS, codeOf, lookalike, mirrorTarget } from "./cct.js";
 
 const rad = (d) => (d * Math.PI) / 180;
 const EARTH_RADIUS = 6371000;
@@ -282,6 +282,15 @@ function metersBetween(a, b) {
   return Math.hypot(x, rad(b[0] - a[0])) * EARTH_RADIUS;
 }
 
+/** Cuántos píxeles mide en la foto un metro del suelo en ese sitio (entre lo largo y lo ancho), o null si no se ve. */
+function pixelsPerMeter(camera, [lat, lon]) {
+  // Diez centímetros al este y diez al norte.
+  const step = (0.1 / EARTH_RADIUS) * (180 / Math.PI);
+  const [at, east, north] = [[lat, lon], [lat, lon + step / Math.cos(rad(lat))], [lat + step, lon]].map((p) => expectedPixel(camera, p));
+  if (!at || !east || !north) return null;
+  return 10 * Math.sqrt(Math.abs((east[0] - at[0]) * (north[1] - at[1]) - (east[1] - at[1]) * (north[0] - at[0])));
+}
+
 const median = (list) => {
   const s = [...list].sort((a, b) => a - b);
   return s.length % 2 ? s[s.length >> 1] : (s[(s.length >> 1) - 1] + s[s.length >> 1]) / 2;
@@ -291,6 +300,50 @@ const median = (list) => {
 
 /** El GPS del dron, la altura sobre el terreno y la inclinación no son exactos: hasta aquí es normal (m). */
 const tolerance = (camera) => Math.max(20, 0.4 * camera.altitude);
+/** Entre fotos de un mismo vuelo se equivoca mucho menos: hasta aquí es el mismo sitio (m). */
+const sameSpot = (camera) => Math.max(5, 0.35 * camera.altitude);
+/** Lo que se suele equivocar en una foto (m): más cerca del borde no se sabe si el blanco cabe en ella. */
+const GPS_ERROR = 3;
+
+/** El diámetro del círculo central de una lectura en el suelo (m), o null si no se sabe. */
+function dotOnGround(reading, camera) {
+  if (!reading.center || !camera?.known) return null;
+  const ground = pixelGround(camera, reading.x, reading.y);
+  const scale = ground && pixelsPerMeter(camera, ground);
+  return scale ? (2 * Math.sqrt(reading.center.a * reading.center.b)) / scale : null;
+}
+
+/** El diámetro del círculo de los blancos de este trabajo en el suelo (m): todos son iguales. null con menos de 3 lecturas. */
+export function dotSize(readings, cameras) {
+  const sizes = readings.map((r) => dotOnGround(r, cameras.get(r.photo))).filter(Boolean);
+  return sizes.length >= 3 ? median(sizes) : null;
+}
+
+/**
+ * Junta las lecturas del mismo número que están en el mismo sitio del suelo y miden lo mismo: son el mismo objeto, y
+ * basta con mirar una. Da los grupos, cada uno con la que se ve más grande primero. Las de una foto que no se sabe
+ * dónde se tomó quedan solas.
+ */
+export function sameObject(readings, cameras) {
+  const width = (r) => r.center?.a ?? 0;
+  const groups = [];
+  for (const r of [...readings].sort((a, b) => width(b) - width(a))) {
+    const camera = cameras.get(r.photo);
+    const spot = { target: r.target, ground: camera?.known ? pixelGround(camera, r.x, r.y) : null, dot: dotOnGround(r, camera) };
+    const group =
+      spot.ground &&
+      groups.find(
+        (g) =>
+          g.target === spot.target &&
+          g.ground &&
+          metersBetween(g.ground, spot.ground) < sameSpot(camera) &&
+          (!g.dot || !spot.dot || Math.abs(Math.log(g.dot / spot.dot)) < 0.35),
+      );
+    if (group) group.readings.push(r);
+    else groups.push({ ...spot, readings: [r] });
+  }
+  return groups.map((g) => g.readings);
+}
 
 /**
  * Revisa cada lectura. `readings`: [{id, photo, target, x, y, ring, confirmed}] (`photo` es el nombre del
@@ -301,7 +354,7 @@ const tolerance = (camera) => Math.max(20, 0.4 * camera.altitude);
  * - «dibujo»: su anillo tiene otras medidas que los demás;
  * - «lejos»: sale donde no puede estar ese blanco;
  * - «común»: es de los números que una tapa, una rejilla o una rueda pueden imitar (ver lookalike), y no hay
- *   coordenadas ni posición del dron que digan que ahí está ese blanco;
+ *   coordenadas ni posición del dron que digan que ahí está ese blanco, ni se confirmó en otra foto;
  * - «dos puntos»: dos puntos medidos tienen ese número;
  * - «sin coordenadas»: ningún punto lo tiene.
  * Las que se confirmaron, movieron o pusieron a mano no se dudan por lejos, por común ni por dibujo.
@@ -321,6 +374,9 @@ export function judgeReadings(points, readings, cameras, twins = new Set()) {
     const ground = camera?.known && !twins.has(r.photo) ? pixelGround(camera, r.x, r.y) : null;
     if (ground) grounds.set(r.id, { ground, limit: tolerance(camera) });
   }
+  // Con mirar uno de esos números en una foto basta: en las demás es el mismo objeto.
+  const easy = readings.filter((r) => lookalike(codeOf(r.target)));
+  const vouched = new Set(sameObject(easy, cameras).filter((g) => g.some((r) => r.confirmed)).flatMap((g) => g.map((r) => r.id)));
   // Todos los blancos salen de la misma impresora: las medidas de su anillo deben ser iguales.
   const rings = readings.filter((r) => r.ring).map((r) => r.ring[0]);
   const ring = rings.length >= 5 ? median(rings) : null;
@@ -341,7 +397,7 @@ export function judgeReadings(points, readings, cameras, twins = new Set()) {
       }
     }
     const placed = g && byTarget.get(r.target)?.position;
-    if (!problem && !r.confirmed && !placed && lookalike(codeOf(r.target))) problem = "común";
+    if (!problem && !vouched.has(r.id) && !placed && lookalike(codeOf(r.target))) problem = "común";
     if (!problem && twice.has(r.target)) problem = "dos puntos";
     if (!problem && !byTarget.has(r.target)) problem = "sin coordenadas";
     result.set(r.id, problem);
@@ -385,6 +441,23 @@ export function missingTargets(points, camera, found, border = 0.12) {
     if (at[0] > m && at[1] > m && at[0] < camera.width - m && at[1] < camera.height - m) list.push({ target, x: at[0], y: at[1] });
   }
   return list;
+}
+
+/**
+ * Los blancos que caen en una foto y no se encontraron, según por qué: {missing: deberían verse, small: salen muy
+ * pequeños para leerlos, edge: están cerca del borde, y quizás cortados o fuera}. `size` es dotSize.
+ */
+export function unseenTargets(points, camera, found, size = null) {
+  const out = { missing: [], small: [], edge: [] };
+  const placed = pointsByTarget(points);
+  for (const { target, x, y } of missingTargets(points, camera, found, 0)) {
+    const scale = pixelsPerMeter(camera, placed.get(target).position) ?? 0;
+    const m = Math.max(0.12 * camera.width, GPS_ERROR * scale);
+    if (size && size * scale < LIMITS.minDiameter) out.small.push(target);
+    else if (x > m && y > m && x < camera.width - m && y < camera.height - m) out.missing.push(target);
+    else out.edge.push(target);
+  }
+  return out;
 }
 
 /**
@@ -497,8 +570,11 @@ export function toReadingsCsv(points, readings, problems) {
 
 // ---------- Imprimir ----------
 
-/** El dibujo que se imprime, en radios del círculo central: diámetro total 3.5 veces el del círculo. */
-export const PRINT_RING = [2.5, 3.5];
+/**
+ * El dibujo que se imprime, en radios del círculo central: diámetro total 3.5 veces el del círculo. Es el mismo de
+ * Metashape, que es el que mejor se lee cuando el sol quema el papel.
+ */
+export const PRINT_RING = METASHAPE;
 /** Papel blanco por fuera del anillo, en radios. */
 export const PRINT_MARGIN = 0.5;
 /** Píxeles de diámetro que debe tener el círculo central en la foto. */

@@ -9,6 +9,7 @@ import {
   jpegInfo,
   judgeReadings,
   looksMirrored,
+  dotSize,
   missingTargets,
   missionsWithPoints,
   pageWarnings,
@@ -17,10 +18,12 @@ import {
   photoCamera,
   pixelGround,
   printSheets,
+  sameObject,
   targetFromName,
   targetPath,
   toOdmList,
   toReadingsCsv,
+  unseenTargets,
   unrotatedHead,
 } from "../gcp-photos.js";
 import { sheetSvg } from "../gcp-print.js";
@@ -184,6 +187,31 @@ test("los números que una tapa o una rejilla pueden imitar solo valen si el dro
   assert.deepEqual(judge([], [reading(45, "a.jpg", { ...center, confirmed: true })], cams), ["sin coordenadas"]);
 });
 
+test("de un número fácil de imitar se pregunta una vez por sitio, y confirmarlo en una foto vale para las demás", () => {
+  // Tres fotos del mismo blanco desde otros sitios, otra cosa más grande a 15 m y una foto sin posición.
+  const cams = new Map([["a", camera()], ["b", camera({ position: at(4, 0) })], ["c", camera({ position: at(0, 4) })]]);
+  const seen = (photo, position, a) => {
+    const [x, y] = expectedPixel(cams.get(photo), position);
+    return reading(31, photo, { x, y, center: { a, b: a, angle: 0 } });
+  };
+  const list = [seen("a", at(1, 1), 5), seen("b", at(1.5, 1), 5.5), seen("c", at(1, 0.5), 4.8), seen("a", at(-14, 1), 5), seen("b", at(1, 1), 20), reading(31, "x", { center: { a: 6, b: 6, angle: 0 } })];
+  assert.deepEqual(sameObject(list, cams).map((g) => g.map((r) => list.indexOf(r))), [[4], [5], [1, 0, 2], [3]]);
+  assert.deepEqual(judge([], [list[0], list[1], list[2]], cams), ["común", "común", "común"]);
+  assert.deepEqual(judge([], [list[0], { ...list[1], confirmed: true }, list[2], list[3], list[5]], cams), ["repetido", "sin coordenadas", "sin coordenadas", "repetido", "común"]);
+  assert.deepEqual(judge([], [list[0], { ...list[1], confirmed: true }, list[2]], cams), ["sin coordenadas", "sin coordenadas", "sin coordenadas"]);
+});
+
+test("los que salen muy pequeños o cerca del borde no se dan por perdidos", () => {
+  const cams = new Map(["a", "b", "c"].map((p) => [p, camera()]));
+  const size = dotSize(["a", "b", "c"].map((p) => reading(5, p, { center: { a: 5, b: 5, angle: 0 } })), cams);
+  assert.equal(dotSize([reading(5, "a", { center: { a: 5, b: 5, angle: 0 } })], cams), null);
+  const points = [point(1), point(2, { position: at(8, 4) }), point(3, { position: at(27, 0) }), point(4, { position: at(300, 0) })];
+  assert.deepEqual(unseenTargets(points, camera(), new Set([1]), size), { missing: [2], small: [], edge: [3] });
+  // Al doble de altura el círculo sale de la mitad: 5 píxeles no alcanzan.
+  assert.deepEqual(unseenTargets(points, camera({ altitude: 2 * camera().altitude }), new Set([1]), size), { missing: [], small: [2, 3], edge: [] });
+  assert.deepEqual(unseenTargets(points, null, new Set(), size), { missing: [], small: [], edge: [] });
+});
+
 test("un número sin coordenadas que sale lejos de las otras fotos tampoco convence", () => {
   const cams = new Map([["a", camera()], ["b", camera()], ["c", camera({ position: at(300, 0) })]]);
   const center = { x: 2016, y: 1512 };
@@ -264,7 +292,7 @@ test("el dibujo tiene un arco por cada grupo de sectores negros, y las hojas par
   assert.equal(targetPath(161, 10).match(/M/g).length, 3);
   assert.equal(targetPath(0, 10), "");
   // El primer sector empieza a las 3 en punto y sube: en el SVG, la y negativa.
-  assert.match(targetPath(1, 10), /ZM35 0A35 35 0 0 0 0 -35L0 -25/);
+  assert.match(targetPath(1, 10), /ZM35 0A35 35 0 0 0 0 -35L0 -22.5/);
   assert.match(sheetSvg(1, 45, 0, 0), /Círculo de 45 mm/);
   const shifts = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([c, r]) => /<g transform="translate\((\S+) (\S+)\)">/.exec(sheetSvg(1, 90, c, r)).slice(1).map(Number));
   assert.deepEqual(shifts.map((s) => s.map((v) => Math.round(v * 10) / 10)), [[10, 10], [-185.9, 10], [10, -249.4], [-185.9, -249.4]]);
