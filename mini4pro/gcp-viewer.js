@@ -1,8 +1,8 @@
 // La ventana de una foto en la página de blancos: acercarse, marcar un blanco a mano o mover el centro de uno
 // leído. Los píxeles que se guardan son los de la foto original, no los de la pantalla.
-import { centerNear, codeOf, detectTargets } from "./cct.js?v=20261225y";
-import { targetPath } from "./gcp-photos.js?v=20261225y";
-import { cropAround, openPhoto } from "./photo-pixels.js?v=20261225y";
+import { centerNear, codeOf, detectTargets } from "./cct.js?v=20261225z";
+import { targetPath } from "./gcp-photos.js?v=20261225z";
+import { cropAround, openPhoto } from "./photo-pixels.js?v=20261225z";
 
 const $ = (id) => document.getElementById(id);
 /** Ancho de la copia pequeña con que se dibuja la foto entera: mover 48 MP en cada cuadro es lento. */
@@ -13,7 +13,7 @@ const MARK = "#ffd60a";
 
 /**
  * `page`: lo que la ventana necesita de la página: photos(), readingsOf(foto), nameOf(número),
- * missingOf(foto), options(), save(foto, lectura), remove(id) y toast(texto).
+ * options(), save(foto, lectura), remove(id) y toast(texto).
  */
 export function createViewer(page) {
   const dialog = $("viewer");
@@ -127,7 +127,6 @@ export function createViewer(page) {
       const [x, y] = toScreen(x0, y0);
       if (x1 > x0 && y1 > y0) ctx.drawImage(pixels.source, x0, y0, x1 - x0, y1 - y0, x, y, (x1 - x0) * view.scale, (y1 - y0) * view.scale);
     }
-    for (const m of page.missingOf(shown.photo)) circle(m.x, m.y, 26, `${m.target}: debería estar cerca`, true);
     for (const r of page.readingsOf(shown.photo)) if (r.id !== draft?.id) mark(r, r.target, "#ffffff");
     if (draft) mark(draft, draft.target, MARK);
   }
@@ -168,16 +167,6 @@ export function createViewer(page) {
     }
     stroke(color);
     if (target) label(String(target), sx + a + 6, sy - 6, color);
-  }
-
-  function circle(x, y, radius, text, dashed) {
-    const [sx, sy] = toScreen(x, y);
-    ctx.beginPath();
-    ctx.setLineDash(dashed ? [6, 5] : []);
-    ctx.arc(sx, sy, radius, 0, Math.PI * 2);
-    stroke("#6cb4ff");
-    ctx.setLineDash([]);
-    label(text, sx + radius + 6, sy + 4, "#6cb4ff");
   }
 
   new ResizeObserver(() => dialog.open && draw()).observe(canvas);

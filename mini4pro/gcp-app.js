@@ -1,8 +1,8 @@
 // La pantalla de la página de blancos: escoger las fotos y las coordenadas, buscar los blancos en otros hilos,
 // revisar lo leído y descargarlo. La lectura está en cct.js, los cálculos en gcp-photos.js, la ventana de
 // la foto en gcp-viewer.js y las hojas para imprimir en gcp-print.js.
-import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261225y";
-import { codeOf, mirrorTarget } from "./cct.js?v=20261225y";
+import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261225z";
+import { codeOf, mirrorTarget } from "./cct.js?v=20261225z";
 import {
   DROPPED,
   GEOGRAPHIC,
@@ -10,10 +10,8 @@ import {
   MIN_PHOTOS,
   READ,
   TO_REVIEW,
-  dotSize,
   jpegInfo,
   judgeWork,
-  missingTargets,
   missionsWithPoints,
   otherTargets,
   pageWarnings,
@@ -24,13 +22,13 @@ import {
   sameObject,
   skippedNumbers,
   targetPath,
+  targetsAround,
   toOdmList,
   toReadingsCsv,
-  unseenTargets,
-} from "./gcp-photos.js?v=20261225y";
-import { CoordinateFile } from "./coordinate-file.js?v=20261225y";
-import { setupPrint } from "./gcp-print.js?v=20261225y";
-import { createViewer } from "./gcp-viewer.js?v=20261225y";
+} from "./gcp-photos.js?v=20261225z";
+import { CoordinateFile } from "./coordinate-file.js?v=20261225z";
+import { setupPrint } from "./gcp-print.js?v=20261225z";
+import { createViewer } from "./gcp-viewer.js?v=20261225z";
 
 const LOCALE = "es-PR";
 const $ = (id) => document.getElementById(id);
@@ -206,7 +204,7 @@ async function readPhoto(file) {
     photo.pose = photo.info ? PhotoCoverage.fromXmp(photo.info.xmp) : null;
     photo.camera = photoCamera(photo.info, photo.pose, LENS);
   } catch {
-    // Sin sus datos la foto se lee igual: solo no se sabe qué blancos deberían verse.
+    // Sin sus datos la foto se lee igual: solo no se sabe dónde se tomó.
   }
   return photo;
 }
@@ -256,8 +254,7 @@ function startSearch(photos) {
   state.readings = state.readings.filter((r) => !ids.has(r.photoId) || !r.auto || r.confirmed);
   for (const p of photos) Object.assign(p, { status: "nueva", error: "" });
   // Primero las que deberían tener blancos, para ver resultados pronto.
-  const none = new Set();
-  const expected = new Map(photos.map((p) => [p.id, missingTargets(state.points, p.camera, none).length]));
+  const expected = new Map(photos.map((p) => [p.id, targetsAround(state.points, p.camera)]));
   const queue = [...photos].sort((a, b) => expected.get(b.id) - expected.get(a.id));
   const search = { queue, total: photos.length, done: 0, work: photos.reduce((s, p) => s + megapixels(p), 0), worked: 0, since: performance.now(), workers: [], timer: 0 };
   state.search = search;
@@ -269,7 +266,7 @@ function startSearch(photos) {
 }
 
 function startWorker(search) {
-  const worker = new Worker(new URL("./cct-worker.js?v=20261225y", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./cct-worker.js?v=20261225z", import.meta.url), { type: "module" });
   let photo = null;
   const finish = (result) => {
     if (state.search !== search) return;
@@ -1060,11 +1057,10 @@ function removeReadings(gone) {
 }
 const removeReading = (id) => removeReadings(state.readings.filter((r) => r.id === id));
 
-function updatePhotoList({ here, cameras, problems, items }) {
+function updatePhotoList({ problems, items }) {
   $("photos").hidden = !state.photos.length;
   $("photos-count").textContent = number(state.photos.length);
   const good = state.readings.filter((r) => !TO_REVIEW.has(problems.get(r.id)) && !DROPPED.has(problems.get(r.id)));
-  const size = dotSize(good, cameras);
   /** Lo que falta por revisar en cada foto. */
   const pending = new Map(state.photos.map((p) => [p.id, new Set()]));
   for (const { r, all } of items) for (const one of all) pending.get(one.photoId)?.add(r.target);
@@ -1074,15 +1070,11 @@ function updatePhotoList({ here, cameras, problems, items }) {
     state.photos.map((p) => {
       const review = pending.get(p.id);
       const found = numbers(new Set(good.filter((r) => r.photoId === p.id).map((r) => r.target)));
-      const { missing, small, edge } = p.status === "lista" ? unseenTargets(here, p.camera, new Set([...found, ...review]), size) : { missing: [], small: [], edge: [] };
       let text = "";
       if (p.status === "error") text = `<span class="bad">No se pudo abrir</span>`;
       else if (p.status === "nueva") text = `<span>${state.search ? "En espera" : "Sin mirar"}</span>`;
       else text = found.length ? `<span class="found">${found.join(", ")}</span>` : review.size ? "" : `<span>Ninguno</span>`;
       if (review.size) text += `<span class="missing">Por revisar: ${numbers(review).join(", ")}</span>`;
-      if (missing.length) text += `<span class="missing">Debería verse y no se encontró: ${missing.join(", ")}</span>`;
-      if (small.length) text += `<span>Muy lejos para leerse: ${small.join(", ")}</span>`;
-      if (edge.length) text += `<span>Quizás en la orilla: ${edge.join(", ")}</span>`;
       return { key: `${p.id}`, html: `<button class="gcp-photo" type="button" data-id="${p.id}"><b>${escape(p.name)}</b>${text}</button>` };
     }),
   );
@@ -1101,7 +1093,6 @@ const viewer = createViewer({
   photos: () => state.photos,
   readingsOf: marksOf,
   nameOf: (target) => pointsByTarget(latest.here).get(target)?.name ?? null,
-  missingOf: (photo) => missingTargets(latest.here, photo.camera, new Set(marksOf(photo).map((r) => r.target)), 0),
   options: () => ({ inverted: state.inverted, clockwise: state.clockwise }),
   remove: removeReading,
   /** Lo que se guardó a mano: una lectura corregida o una nueva. */
