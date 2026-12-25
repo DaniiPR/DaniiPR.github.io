@@ -1051,7 +1051,7 @@ function showHint() {
   if (!component) {
     hint.textContent = current.components.length
       ? "Haz clic en un componente para editarlo · arrastra la H para mover el despegue"
-      : "Añade un componente a la misión: un mapa, un corredor, una órbita, waypoints, una foto, una panorámica, una fachada o comandos";
+      : "Añade un componente a la misión: un mapa, un corredor, una órbita, waypoints, una foto, una panorámica, una fachada, comandos, una zona restringida o puntos de control";
   } else if (component.type === "map") {
     const n = component.boundary.length;
     hint.textContent =

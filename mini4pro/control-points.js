@@ -226,7 +226,8 @@ export function createControlPoints(editor) {
       editor.drawHandles();
     };
     input.addEventListener("focus", () => (before = { plan: structuredClone(plan()), name: point.name }));
-    input.addEventListener("input", () => input.value.trim() && show(input.value.trim()));
+    // Borrado letra por letra también vuelve al que tenía, no a la última letra.
+    input.addEventListener("input", () => show(input.value.trim() || (before?.name ?? point.name)));
     input.addEventListener("blur", () => {
       if (!before) return;
       const changed = before.name !== point.name;

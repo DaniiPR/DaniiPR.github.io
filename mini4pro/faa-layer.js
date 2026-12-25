@@ -108,9 +108,9 @@ export function createFaaLayer({ map, source, storage, insets, canTap, L = windo
     // Si solo se ve una orilla de la celda, mejor sin número que cortado.
     if (big && (right - left < width + 20 || bottom - top < height + 16)) return;
     // Media celda debajo de un panel: el número va en lo que se ve. Cortado, "300 ft" parecería "0 ft".
-    if (right - left < Math.min(b.w, width + 6)) return;
+    if (right - left < Math.min(b.w, width + 6) || bottom - top < Math.min(b.h, height + 4)) return;
     const x = big ? left + 10 : (left + right) / 2;
-    const y = big ? top + 10 + px / 2 : b.y + b.h / 2 - ((lines.length - 1) * px * 1.2) / 2;
+    const y = big ? top + 10 + px / 2 : (top + bottom) / 2 - ((lines.length - 1) * px * 1.2) / 2;
     ctx.lineJoin = "round";
     ctx.lineWidth = 3;
     ctx.strokeStyle = "rgba(0, 0, 0, 0.75)";
