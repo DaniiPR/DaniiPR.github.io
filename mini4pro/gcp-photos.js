@@ -1,0 +1,563 @@
+// Lo que rodea a la lectura de los blancos (cct.js): las coordenadas medidas, los datos de cada foto
+// (tamaño, posición, hacia dónde miraba), las comprobaciones, los archivos que se descargan y el tamaño
+// para imprimirlos. Sin pantalla: los cálculos se prueban en Node.
+// Los puntos son [latitud, longitud]; las distancias en metros; los píxeles cuentan desde la esquina
+// de arriba a la izquierda (el centro del primer píxel es 0.5, 0.5), sin el giro del EXIF.
+import { CODES, SECTORS, codeOf, lookalike, mirrorTarget } from "./cct.js";
+
+const rad = (d) => (d * Math.PI) / 180;
+const EARTH_RADIUS = 6371000;
+/** Fotos en que debe salir un punto para ubicarlo bien. */
+export const MIN_PHOTOS = 3;
+export const GEOGRAPHIC = "EPSG:4326";
+
+// ---------- Coordenadas de los blancos ----------
+
+const plain = (text) => String(text ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+
+const COLUMNS = {
+  name: ["name", "nombre", "label", "punto", "point", "id", "gcp", "marker"],
+  lat: ["lat", "latitude", "latitud"],
+  lon: ["lon", "lng", "long", "longitude", "longitud"],
+  x: ["x", "east", "easting", "este"],
+  y: ["y", "north", "northing", "norte"],
+  elevation: ["elevation", "elevacion", "elev", "z", "alt", "altitude", "altura", "cota", "height"],
+  check: ["check", "checkpoint", "comprobacion", "comprobar"],
+  target: ["target", "blanco", "numero", "codigo", "target number"],
+};
+
+const YES = new Set(["1", "true", "si", "yes", "x", "y", "s", "check", "checkpoint", "comprobacion"]);
+
+/** El número de blanco de un nombre como «target 12», «Blanco 12» o «12»; null si no lo dice. */
+export function targetFromName(name) {
+  const m = /^(?:target|blanco|marker|t)?[\s_#-]*0*(\d{1,3})$/.exec(plain(name));
+  const n = m ? Number(m[1]) : NaN;
+  return codeOf(n) === null || !Number.isInteger(n) ? null : n;
+}
+
+/** Parte una línea de CSV, con comillas. */
+function splitLine(line, separator) {
+  if (separator === " ") return line.trim().split(/\s+/);
+  const out = [];
+  let cell = "";
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quoted) {
+      if (c !== '"') cell += c;
+      else if (line[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === separator) {
+      out.push(cell.trim());
+      cell = "";
+    } else cell += c;
+  }
+  out.push(cell.trim());
+  return out;
+}
+
+/**
+ * Las coordenadas de un CSV `name,lat,lon,elevation,check,target` (o con este y norte en vez de latitud y
+ * longitud, si están en un sistema proyectado). Los encabezados pueden estar en español o en
+ * inglés y en cualquier orden; sin encabezado, se toman en ese orden. Da {points, projected, problems}.
+ */
+export function parsePoints(text) {
+  const lines = String(text).replace(/^\uFEFF/, "").split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith("#"));
+  if (!lines.length) throw new Error("El archivo está vacío.");
+  const separator = [";", "\t", ","].find((s) => lines[0].includes(s)) ?? " ";
+  const number = (value) => {
+    if (value === undefined || value === "") return null;
+    const v = Number(separator === "," ? value : value.replace(",", "."));
+    return Number.isFinite(v) ? v : null;
+  };
+  const head = splitLine(lines[0], separator).map(plain);
+  const at = {};
+  for (const [key, names] of Object.entries(COLUMNS)) at[key] = head.findIndex((h) => names.includes(h));
+  const titled = (at.lat >= 0 && at.lon >= 0) || (at.x >= 0 && at.y >= 0);
+  if (!titled) {
+    if (head.filter((h) => /[a-z]/.test(h)).length > 2) throw new Error("No encuentro las columnas de latitud y longitud (o este y norte).");
+    Object.assign(at, { name: 0, lat: 1, lon: 2, elevation: 3, check: 4, target: 5, x: -1, y: -1 });
+  }
+  const projected = at.lat < 0 || at.lon < 0;
+  const points = [];
+  const problems = [];
+  lines.slice(titled ? 1 : 0).forEach((line, i) => {
+    const v = splitLine(line, separator);
+    const name = (at.name >= 0 && v[at.name]) || `GCP${points.length + 1}`;
+    const a = number(v[projected ? at.y : at.lat]);
+    const b = number(v[projected ? at.x : at.lon]);
+    if (a === null || b === null) {
+      problems.push(`Línea ${i + 1 + (titled ? 1 : 0)}: sin coordenadas, se saltó.`);
+      return;
+    }
+    if (!projected && (Math.abs(a) > 90 || Math.abs(b) > 180)) {
+      throw new Error("Esas coordenadas no son latitud y longitud. Pon los encabezados «este» y «norte» y escribe el sistema (EPSG), o impórtalas en los Puntos de control de una misión, que las convierte.");
+    }
+    const n = at.target >= 0 ? number(v[at.target]) : null;
+    if (n !== null && codeOf(n) === null) problems.push(`«${name}»: el blanco ${n} no existe (van del 1 al ${CODES.length}).`);
+    points.push({
+      name,
+      position: projected ? null : [a, b],
+      x: projected ? b : null,
+      y: projected ? a : null,
+      elevation: number(v[at.elevation]),
+      check: YES.has(plain(v[at.check])),
+      target: n !== null ? (codeOf(n) === null ? null : n) : targetFromName(name),
+    });
+  });
+  if (!points.length) throw new Error("El archivo no trae puntos con coordenadas.");
+  return { points, projected, problems };
+}
+
+/** Un punto leído de una misión guardada, tolerando datos raros; null si no tiene posición. */
+function missionPoint(p, i) {
+  if (!p || !Array.isArray(p.position) || !p.position.slice(0, 2).every(Number.isFinite)) return null;
+  return {
+    name: typeof p.name === "string" && p.name.trim() ? p.name.trim() : `GCP${i + 1}`,
+    position: [p.position[0], p.position[1]],
+    x: null,
+    y: null,
+    elevation: Number.isFinite(p.elevation) ? p.elevation : null,
+    check: p.check === true,
+    target: codeOf(p.target) === null ? null : p.target,
+  };
+}
+
+/**
+ * Las misiones guardadas en este navegador que tienen puntos de control (componente `gcp`), de la más
+ * nueva a la más vieja: [{id, name, points}]. `saved`: el texto guardado por el planificador.
+ */
+export function missionsWithPoints(saved) {
+  let missions;
+  try {
+    missions = Object.values(JSON.parse(saved)?.missions ?? {});
+  } catch {
+    return [];
+  }
+  return missions
+    .map((m) => ({
+      id: m?.id,
+      name: m?.name || "Misión",
+      updatedAt: Number(m?.updatedAt) || 0,
+      points: (Array.isArray(m?.components) ? m.components : [])
+        .filter((c) => c?.type === "gcp" && c.enabled !== false && Array.isArray(c.points))
+        .flatMap((c) => c.points)
+        .map(missionPoint)
+        .filter(Boolean),
+    }))
+    .filter((m) => m.points.length)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .map(({ id, name, points }) => ({ id, name, points }));
+}
+
+// ---------- Datos de cada foto ----------
+
+/** Cuánto del comienzo de una foto hace falta para sus datos. */
+export const HEAD_BYTES = 256 * 1024;
+
+/**
+ * Lo que dice el comienzo de un JPEG: tamaño, giro del EXIF (1 = derecha) y en qué byte está, largo focal
+ * equivalente y el texto del XMP. null si no es un JPEG.
+ */
+export function jpegInfo(buffer) {
+  const v = new DataView(buffer);
+  if (v.byteLength < 4 || v.getUint16(0) !== 0xffd8) return null;
+  const info = { width: null, height: null, orientation: 1, orientationAt: null, focal35: null, xmp: "" };
+  let p = 2;
+  while (p + 4 <= v.byteLength) {
+    if (v.getUint8(p) !== 0xff) break;
+    const marker = v.getUint8(p + 1);
+    if (marker === 0xff) {
+      p++;
+      continue;
+    }
+    if (marker === 0xda || marker === 0xd9) break;
+    const length = v.getUint16(p + 2);
+    const start = p + 4;
+    const end = Math.min(v.byteLength, p + 2 + length);
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker) && start + 5 <= v.byteLength) {
+      info.height = v.getUint16(start + 1);
+      info.width = v.getUint16(start + 3);
+    } else if (marker === 0xe1) {
+      if (start + 14 <= end && v.getUint32(start) === 0x45786966 && v.getUint16(start + 4) === 0) readExif(v, start + 6, end, info);
+      else {
+        const text = new TextDecoder("latin1").decode(new Uint8Array(buffer, start, Math.max(0, end - start)));
+        if (text.includes("drone-dji") || text.includes("xmpmeta")) info.xmp += text;
+      }
+    }
+    p += 2 + length;
+  }
+  return info;
+}
+
+function readExif(v, tiff, end, info) {
+  const order = v.getUint16(tiff);
+  if (order !== 0x4949 && order !== 0x4d4d) return;
+  const little = order === 0x4949;
+  const inside = (o, n) => tiff + o + n <= end;
+  const u16 = (o) => v.getUint16(tiff + o, little);
+  const u32 = (o) => v.getUint32(tiff + o, little);
+  const each = (offset, use) => {
+    if (!inside(offset, 2)) return;
+    const n = u16(offset);
+    for (let i = 0; i < n && inside(offset + 2 + i * 12, 12); i++) use(u16(offset + 2 + i * 12), offset + 2 + i * 12 + 8);
+  };
+  let exif = null;
+  each(u32(4), (tag, at) => {
+    if (tag === 0x0112) {
+      const value = u16(at);
+      if (value >= 1 && value <= 8) info.orientation = value;
+      info.orientationAt = { byte: tiff + at, little };
+    } else if (tag === 0x8769) exif = u32(at);
+  });
+  if (exif !== null) {
+    each(exif, (tag, at) => {
+      if (tag === 0xa405) info.focal35 = u16(at) || null;
+    });
+  }
+}
+
+/**
+ * El comienzo del archivo con el giro del EXIF puesto en «derecha», para que ningún navegador gire la foto: los
+ * píxeles se cuentan como los guardó la cámara, que es como los cuenta WebODM.
+ */
+export function unrotatedHead(buffer, info) {
+  if (!info?.orientationAt || info.orientation === 1) return null;
+  const copy = buffer.slice(0);
+  new DataView(copy).setUint16(info.orientationAt.byte, 1, info.orientationAt.little);
+  return copy;
+}
+
+/**
+ * La cámara de una foto para saber qué suelo ve: {position, altitude, yaw, pitch, width, height, focal (en
+ * anchos de foto)} o null si no se sabe dónde estaba o a qué altura. `pose`: PhotoCoverage.fromXmp.
+ */
+export function photoCamera(info, pose, fallbackFocal) {
+  if (!pose?.position || !(pose.altitude > 1) || !info?.width || !info?.height) return null;
+  const { width, height } = info;
+  // El equivalente de 35 mm compara las diagonales (43.27 mm).
+  const wide = info.focal35 ? info.focal35 / 43.267 / (width / Math.hypot(width, height)) : fallbackFocal;
+  return { position: pose.position, altitude: pose.altitude, yaw: pose.yaw ?? 0, pitch: pose.pitch ?? -90, width, height, focal: wide * width, known: pose.yaw !== null };
+}
+
+function cameraAxes({ yaw, pitch }) {
+  const [sy, cy, sp, cp] = [Math.sin(rad(yaw)), Math.cos(rad(yaw)), Math.sin(rad(pitch)), Math.cos(rad(pitch))];
+  // Este, norte, arriba.
+  return { forward: [cp * sy, cp * cy, sp], right: [cy, -sy, 0], up: [-sp * sy, -sp * cy, cp] };
+}
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+/** En qué píxel debería salir un punto del suelo (a la altura del despegue), o null si queda detrás. */
+export function expectedPixel(camera, position) {
+  const { forward, right, up } = cameraAxes(camera);
+  const d = [
+    rad(position[1] - camera.position[1]) * EARTH_RADIUS * Math.cos(rad(camera.position[0])),
+    rad(position[0] - camera.position[0]) * EARTH_RADIUS,
+    -camera.altitude,
+  ];
+  const depth = dot(d, forward);
+  if (!(depth > 0.5)) return null;
+  return [camera.width / 2 + (dot(d, right) / depth) * camera.focal, camera.height / 2 - (dot(d, up) / depth) * camera.focal];
+}
+
+/** Dónde queda en el suelo un píxel de la foto: [lat, lon], o null si mira al cielo o muy lejos. */
+export function pixelGround(camera, x, y) {
+  const { forward, right, up } = cameraAxes(camera);
+  const a = (x - camera.width / 2) / camera.focal;
+  const b = (camera.height / 2 - y) / camera.focal;
+  const ray = [0, 1, 2].map((i) => forward[i] + a * right[i] + b * up[i]);
+  if (!(ray[2] < -0.05)) return null;
+  const k = camera.altitude / -ray[2];
+  return [
+    camera.position[0] + ((ray[1] * k) / EARTH_RADIUS) * (180 / Math.PI),
+    camera.position[1] + ((ray[0] * k) / EARTH_RADIUS / Math.cos(rad(camera.position[0]))) * (180 / Math.PI),
+  ];
+}
+
+function metersBetween(a, b) {
+  const x = rad(b[1] - a[1]) * Math.cos(rad((a[0] + b[0]) / 2));
+  return Math.hypot(x, rad(b[0] - a[0])) * EARTH_RADIUS;
+}
+
+const median = (list) => {
+  const s = [...list].sort((a, b) => a - b);
+  return s.length % 2 ? s[s.length >> 1] : (s[(s.length >> 1) - 1] + s[s.length >> 1]) / 2;
+};
+
+// ---------- Comprobaciones ----------
+
+/** El GPS del dron, la altura sobre el terreno y la inclinación no son exactos: hasta aquí es normal (m). */
+const tolerance = (camera) => Math.max(20, 0.4 * camera.altitude);
+
+/**
+ * Revisa cada lectura. `readings`: [{id, photo, target, x, y, ring, confirmed}] (`photo` es el nombre del
+ * archivo); `cameras`: Map de nombre a photoCamera; `twins`: los nombres que tienen dos fotos distintas.
+ * Da un Map de id a por qué no se usa, o null si está bien:
+ * - «gemelas»: hay otra foto con el mismo nombre y no se sabría de cuál es;
+ * - «repetido»: el mismo número dos veces en una foto;
+ * - «dibujo»: su anillo tiene otras medidas que los demás;
+ * - «lejos»: sale donde no puede estar ese blanco;
+ * - «común»: es de los números que una tapa, una rejilla o una rueda pueden imitar (ver lookalike), y no hay
+ *   coordenadas ni posición del dron que digan que ahí está ese blanco;
+ * - «dos puntos»: dos puntos medidos tienen ese número;
+ * - «sin coordenadas»: ningún punto lo tiene.
+ * Las que se confirmaron, movieron o pusieron a mano no se dudan por lejos, por común ni por dibujo.
+ */
+export function judgeReadings(points, readings, cameras, twins = new Set()) {
+  const byTarget = pointsByTarget(points);
+  const twice = new Set(repeatedTargets(points));
+  const result = new Map();
+  const count = new Map();
+  for (const r of readings) {
+    const key = `${r.photo}\n${r.target}`;
+    count.set(key, (count.get(key) || 0) + 1);
+  }
+  const grounds = new Map();
+  for (const r of readings) {
+    const camera = cameras.get(r.photo);
+    const ground = camera?.known && !twins.has(r.photo) ? pixelGround(camera, r.x, r.y) : null;
+    if (ground) grounds.set(r.id, { ground, limit: tolerance(camera) });
+  }
+  // Todos los blancos salen de la misma impresora: las medidas de su anillo deben ser iguales.
+  const rings = readings.filter((r) => r.ring).map((r) => r.ring[0]);
+  const ring = rings.length >= 5 ? median(rings) : null;
+  for (const r of readings) {
+    let problem = null;
+    const g = grounds.get(r.id);
+    if (twins.has(r.photo)) problem = "gemelas";
+    else if (count.get(`${r.photo}\n${r.target}`) > 1) problem = "repetido";
+    else if (!r.confirmed && ring !== null && r.ring && Math.abs(r.ring[0] - ring) > 0.3) problem = "dibujo";
+    else if (!r.confirmed && g) {
+      const known = byTarget.get(r.target)?.position;
+      if (known) {
+        if (metersBetween(g.ground, known) > g.limit) problem = "lejos";
+      } else {
+        // Sin coordenadas, se compara con el medio de donde sale en las demás fotos.
+        const all = readings.filter((o) => o.target === r.target && grounds.has(o.id)).map((o) => grounds.get(o.id).ground);
+        if (all.length >= 3 && metersBetween(g.ground, [median(all.map((o) => o[0])), median(all.map((o) => o[1]))]) > g.limit) problem = "lejos";
+      }
+    }
+    const placed = g && byTarget.get(r.target)?.position;
+    if (!problem && !r.confirmed && !placed && lookalike(codeOf(r.target))) problem = "común";
+    if (!problem && twice.has(r.target)) problem = "dos puntos";
+    if (!problem && !byTarget.has(r.target)) problem = "sin coordenadas";
+    result.set(r.id, problem);
+  }
+  return result;
+}
+
+/** Problemas que se arreglan mirando la foto: esas lecturas van a «Por revisar». */
+export const TO_REVIEW = new Set(["repetido", "dibujo", "lejos", "común"]);
+
+/** Los puntos por su número de blanco. Si dos traen el mismo, ninguno: no se sabe cuál es. */
+export function pointsByTarget(points) {
+  const twice = new Set(repeatedTargets(points));
+  return new Map(points.filter((p) => p.target !== null && !twice.has(p.target)).map((p) => [p.target, p]));
+}
+
+/** Los números que tienen dos puntos o más. */
+export function repeatedTargets(points) {
+  const seen = new Set();
+  const twice = new Set();
+  for (const p of points) {
+    if (p.target === null) continue;
+    if (seen.has(p.target)) twice.add(p.target);
+    seen.add(p.target);
+  }
+  return [...twice].sort((a, b) => a - b);
+}
+
+/**
+ * Los blancos que deberían verse en una foto y no se encontraron: [{target, x, y}] con el píxel donde se
+ * esperaban. Solo si caen lejos del borde, porque la posición del dron no es exacta.
+ */
+export function missingTargets(points, camera, found, border = 0.12) {
+  if (!camera?.known) return [];
+  const list = [];
+  for (const [target, p] of pointsByTarget(points)) {
+    if (found.has(target) || !p.position) continue;
+    const at = expectedPixel(camera, p.position);
+    if (!at) continue;
+    const m = border * camera.width;
+    if (at[0] > m && at[1] > m && at[0] < camera.width - m && at[1] < camera.height - m) list.push({ target, x: at[0], y: at[1] });
+  }
+  return list;
+}
+
+/**
+ * Si los sectores parecen contados al revés: casi ningún número leído está en la lista de coordenadas, pero sus
+ * espejos sí. Pasa con blancos hechos con otro programa, y daría cada blanco con el número de otro.
+ */
+export function looksMirrored(points, targets) {
+  const known = pointsByTarget(points);
+  const read = [...new Set(targets)];
+  // Los simétricos dan igual en los dos sentidos: no dicen nada.
+  const telling = read.filter((t) => mirrorTarget(t) !== t);
+  const direct = telling.filter((t) => known.has(t)).length;
+  const mirrored = telling.filter((t) => known.has(mirrorTarget(t))).length;
+  return mirrored > 0 && mirrored > 2 * direct;
+}
+
+const list = (items) => (items.length > 1 ? `${items.slice(0, -1).join(", ")} y ${items[items.length - 1]}` : String(items[0]));
+const several = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const few = (names, max = 4) => (names.length > max ? `${names.slice(0, max).join(", ")} y ${names.length - max} más` : list(names));
+
+/**
+ * Lo que hay que saber antes de descargar: [{kind, text}], lo más grave primero. `problems` es lo de
+ * judgeReadings; `turned`, cuántas fotos traen un giro en el EXIF; `searched`, si ya se buscó en todas.
+ */
+export function pageWarnings({ points, readings, problems, twins = new Set(), turned = 0, searched = true }) {
+  const out = [];
+  const add = (kind, text) => out.push({ kind, text });
+  const byTarget = pointsByTarget(points);
+  const label = (p) => `${p.target} (${p.name})`;
+  if (points.length && readings.length && looksMirrored(points, readings.map((r) => r.target))) {
+    add("espejo", "Los números leídos no están en tu lista, pero sí los que salen contando los sectores al revés. Compara un blanco con el número de su hoja y, si no es el mismo, cambia el sentido del código.");
+  }
+  for (const t of repeatedTargets(points)) {
+    const names = points.filter((p) => p.target === t).map((p) => p.name);
+    add("dos puntos", `${list(names)} tienen el mismo blanco, el ${t}. No se usa hasta que cada uno tenga su número.`);
+  }
+  if (twins.size) add("gemelas", `Hay fotos distintas con el mismo nombre: ${few([...twins])}. Sus lecturas no se usan, porque no se sabría de cuál son: cámbiales el nombre y vuelve a cargarlas.`);
+  if (!points.length) {
+    if (readings.length) add("puntos", "Faltan las coordenadas de los blancos: sin ellas solo se puede descargar el CSV de lecturas.");
+  } else {
+    const missing = [...new Set(readings.filter((r) => problems.get(r.id) === "sin coordenadas").map((r) => r.target))].sort((a, b) => a - b);
+    if (missing.length) add("sin coordenadas", `${missing.length === 1 ? "El blanco" : "Los blancos"} ${list(missing)} no ${missing.length === 1 ? "tiene" : "tienen"} coordenadas en tu lista: no ${missing.length === 1 ? "va" : "van"} en el archivo de WebODM.`);
+    const unnumbered = points.filter((p) => p.target === null).map((p) => p.name);
+    if (unnumbered.length) add("sin número", `Sin número de blanco: ${few(unnumbered)}. Escríbelo en las coordenadas para poder unirlos con las fotos.`);
+    const flat = points.filter((p) => p.target !== null && p.elevation === null).map((p) => p.name);
+    if (flat.length) add("sin elevación", `Sin elevación: ${few(flat)}. No ${flat.length === 1 ? "va" : "van"} en el archivo de WebODM, que la necesita.`);
+  }
+  if (searched && readings.length) {
+    const photos = new Map();
+    for (const r of readings) if (!problems.get(r.id)) photos.set(r.target, (photos.get(r.target) || 0) + 1);
+    const unseen = [...byTarget.values()].filter((p) => !photos.has(p.target));
+    if (unseen.length) add("no salen", `No ${unseen.length === 1 ? "salió" : "salieron"} en ninguna foto: ${few(unseen.map(label), 8)}. Puedes marcarlos a mano abriendo la foto.`);
+    const scarce = [...byTarget.values()].filter((p) => photos.has(p.target) && photos.get(p.target) < MIN_PHOTOS);
+    if (scarce.length) add("pocas fotos", `Con menos de ${MIN_PHOTOS} fotos: ${few(scarce.map((p) => `${label(p)}, ${several(photos.get(p.target), "foto", "fotos")}`), 8)}. WebODM necesita ${MIN_PHOTOS} o más para ubicarlos bien.`);
+    const control = [...byTarget.values()].filter((p) => !p.check && p.elevation !== null && photos.has(p.target)).length;
+    if (points.length && control > 0 && control < 5) add("pocos puntos", `${several(control, "punto de control sirve", "puntos de control sirven")} para WebODM, que recomienda 5 o más repartidos por el terreno.`);
+  }
+  if (turned) add("giradas", `${several(turned, "foto viene", "fotos vienen")} con giro: aquí ${turned === 1 ? "se ve como la guardó" : "se ven como las guardó"} la cámara, porque así cuenta los píxeles WebODM.`);
+  return out;
+}
+
+// ---------- Archivos de salida ----------
+
+const fixed = (value, digits) => Number(value).toFixed(digits);
+const usable = (points, readings, problems) => {
+  const byTarget = pointsByTarget(points);
+  return readings
+    .filter((r) => !problems.get(r.id) && byTarget.has(r.target))
+    .map((r) => ({ ...r, point: byTarget.get(r.target) }))
+    .sort((a, b) => a.target - b.target || a.photo.localeCompare(b.photo, "en"));
+};
+
+/**
+ * El gcp_list.txt de WebODM y OpenDroneMap: el sistema de coordenadas y después una línea por punto y foto, con
+ * tabuladores: x y z píxelX píxelY archivo nombre. En EPSG:4326, x es la longitud.
+ *
+ * - Los de comprobación no van: OpenDroneMap usa todos los de este archivo para ajustar, y entonces no
+ *   medirían nada. Con `checks` se piden solo esos, para un archivo aparte, con el prefijo CHK- que
+ *   entiende el editor de puntos de WebODM.
+ * - Un punto sin elevación tampoco va: el formato la exige y un 0 hundiría el mapa.
+ * - Aquí el centro del primer píxel es 0, no 0.5 (así lo cuenta OpenSfM por dentro).
+ */
+export function toOdmList(points, readings, problems, { crs = GEOGRAPHIC, checks = false } = {}) {
+  const rows = usable(points, readings, problems).filter((r) => r.point.check === checks && r.point.elevation !== null);
+  if (!rows.length) return null;
+  const lines = [crs];
+  for (const { point, x, y, photo } of rows) {
+    const where = point.position ? [fixed(point.position[1], 9), fixed(point.position[0], 9)] : [fixed(point.x, 4), fixed(point.y, 4)];
+    const name = `${checks ? "CHK-" : ""}${point.name}`.replace(/\s+/g, "_");
+    lines.push([...where, fixed(point.elevation, 4), fixed(x - 0.5, 2), fixed(y - 0.5, 2), photo.replace(/ /g, "%20"), name].join("\t"));
+  }
+  return lines.join("\n") + "\n";
+}
+
+const quote = (text) => (/[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text);
+
+/**
+ * CSV simple con todas las lecturas buenas, tengan o no coordenadas: photo,target,name,x,y. Los píxeles como en
+ * Metashape (el centro del primer píxel es 0.5).
+ */
+export function toReadingsCsv(points, readings, problems) {
+  const byTarget = pointsByTarget(points);
+  const lines = ["photo,target,name,x,y"];
+  const good = readings
+    .filter((r) => [null, "sin coordenadas"].includes(problems.get(r.id) ?? null))
+    .sort((a, b) => a.target - b.target || a.photo.localeCompare(b.photo, "en"));
+  for (const r of good) lines.push([quote(r.photo), r.target, quote(byTarget.get(r.target)?.name ?? `target ${r.target}`), fixed(r.x, 3), fixed(r.y, 3)].join(","));
+  return lines.join("\n") + "\n";
+}
+
+// ---------- Imprimir ----------
+
+/** El dibujo que se imprime, en radios del círculo central: diámetro total 3.5 veces el del círculo. */
+export const PRINT_RING = [2.5, 3.5];
+/** Papel blanco por fuera del anillo, en radios. */
+export const PRINT_MARGIN = 0.5;
+/** Píxeles de diámetro que debe tener el círculo central en la foto. */
+export const DOT_PIXELS = 12;
+/** Hoja carta (mm) y lo que se deja sin imprimir en cada orilla. */
+export const LETTER = { width: 215.9, height: 279.4, edge: 10 };
+/** Alto que ocupa el texto debajo del blanco (mm). */
+export const CAPTION = 22;
+
+/** Diámetro del círculo central (mm) para ese GSD (cm por píxel), de 5 en 5 hacia arriba. */
+export const dotForGsd = (gsdCm) => Math.max(10, Math.ceil((DOT_PIXELS * gsdCm * 10) / 5 - 1e-9) * 5);
+
+/** Lado de un blanco entero con su orilla de papel (mm). */
+export const targetSide = (dotMm) => dotMm * (PRINT_RING[1] + PRINT_MARGIN);
+
+/** En cuántas hojas carta cabe: {cols, rows, side}. Con más de una, las hojas se pegan. */
+export function printSheets(dotMm) {
+  const side = targetSide(dotMm);
+  const w = LETTER.width - 2 * LETTER.edge;
+  const h = LETTER.height - 2 * LETTER.edge;
+  if (side <= w && side + CAPTION <= h) return { cols: 1, rows: 1, side };
+  return { cols: Math.ceil(side / w - 1e-9), rows: Math.ceil((side + CAPTION) / h - 1e-9), side };
+}
+
+/**
+ * Las partes negras de un blanco como un trazo SVG, con el centro en 0, 0 y el radio del círculo central
+ * [r]. El sector 0 empieza a las 3 en punto y se cuentan en sentido antihorario ([clockwise]: al revés).
+ * [ring]: dónde empieza y acaba el anillo, en radios del círculo.
+ */
+export function targetPath(target, r, { clockwise = false, ring = PRINT_RING } = {}) {
+  const code = codeOf(target);
+  if (code === null) return "";
+  const n = (v) => String(Math.round(v * 1000) / 1000);
+  const [a, b] = ring.map((k) => k * r);
+  let d = `M${n(r)} 0A${n(r)} ${n(r)} 0 1 0 ${n(-r)} 0A${n(r)} ${n(r)} 0 1 0 ${n(r)} 0Z`;
+  // Los sectores negros seguidos son un solo arco: si no, al imprimir queda una rayita entre ellos.
+  for (let s = 0; s < SECTORS; s++) {
+    if (!((code >> s) & 1) || (code >> ((s + SECTORS - 1) % SECTORS)) & 1) continue;
+    let len = 1;
+    while ((code >> ((s + len) % SECTORS)) & 1) len++;
+    const sign = clockwise ? 1 : -1;
+    const from = sign * rad(30 * s);
+    const to = sign * rad(30 * (s + len));
+    const at = (radius, t) => `${n(radius * Math.cos(t))} ${n(radius * Math.sin(t))}`;
+    const large = len > 6 ? 1 : 0;
+    d += `M${at(b, from)}A${n(b)} ${n(b)} 0 ${large} ${clockwise ? 1 : 0} ${at(b, to)}L${at(a, to)}A${n(a)} ${n(a)} 0 ${large} ${clockwise ? 0 : 1} ${at(a, from)}Z`;
+  }
+  return d;
+}
+
+/** «1-5, 8, 12» → [1, 2, 3, 4, 5, 8, 12]; se saltan los que no existen. */
+export function parseNumbers(text) {
+  const set = new Set();
+  for (const part of String(text).replace(/\s*[-–]\s*/g, "-").split(/[\s,;]+/)) {
+    const m = /^(\d+)(?:-(\d+))?$/.exec(part);
+    if (!m) continue;
+    const from = Number(m[1]);
+    const to = Math.min(CODES.length, Number(m[2] ?? m[1]));
+    for (let n = Math.max(1, from); n <= to; n++) set.add(n);
+  }
+  return [...set].sort((a, b) => a - b);
+}

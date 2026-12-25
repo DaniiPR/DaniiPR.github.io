@@ -1,0 +1,966 @@
+// La pantalla de la página de blancos: escoger las fotos y las coordenadas, buscar los blancos en otros hilos,
+// revisar lo leído y descargarlo. La lectura está en cct.js, los cálculos en gcp-photos.js, la ventana de
+// la foto en gcp-viewer.js y las hojas para imprimir en gcp-print.js.
+import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261225u";
+import { codeOf, mirrorTarget } from "./cct.js";
+import {
+  GEOGRAPHIC,
+  HEAD_BYTES,
+  MIN_PHOTOS,
+  TO_REVIEW,
+  jpegInfo,
+  judgeReadings,
+  missingTargets,
+  missionsWithPoints,
+  pageWarnings,
+  parsePoints,
+  photoCamera,
+  pointsByTarget,
+  targetPath,
+  toOdmList,
+  toReadingsCsv,
+} from "./gcp-photos.js";
+import { setupPrint } from "./gcp-print.js";
+import { createViewer } from "./gcp-viewer.js";
+
+const LOCALE = "es-PR";
+const $ = (id) => document.getElementById(id);
+const MISSIONS_KEY = "mini4pro.state.v1";
+const STORE_KEY = "mini4pro.gcp.v1";
+/** Lo dudoso que se enseña de una vez: el resto, con un botón. */
+const REVIEW_PAGE = 12;
+const LENS = MINI_4_PRO.focalLengthMm / MINI_4_PRO.sensorWidthMm;
+
+const state = {
+  /** [{id, name, file, info, camera, status: nueva | lista | error, error, megapixels}] */
+  photos: [],
+  /** [{id, photoId, photo, target, x, y, center, ring, axes, crop, confirmed, auto}] */
+  readings: [],
+  /** Lo que parece un blanco pero no es seguro: {id, photoId, photo, guess, reason, x, y, …}. */
+  doubts: [],
+  points: [],
+  projected: false,
+  crs: "",
+  pointsFrom: "",
+  inverted: false,
+  clockwise: false,
+  search: null,
+  reviewShown: REVIEW_PAGE,
+  /** Hay cambios a mano sin descargar. */
+  unsaved: false,
+};
+let nextId = 1;
+
+const number = (x, digits = 0) => x.toLocaleString(LOCALE, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const plural = (n, one, many) => `${number(n)} ${n === 1 ? one : many}`;
+const escape = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+let toastTimer = null;
+function toast(message, { error = false, undo = null } = {}) {
+  const el = $("toast");
+  $("toast-text").textContent = message;
+  el.classList.toggle("error", error);
+  $("toast-undo").hidden = !undo;
+  $("toast-undo").onclick = () => {
+    el.hidden = true;
+    undo();
+  };
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.hidden = true), error || undo ? 6000 : 2500);
+}
+
+function setStep(id, text, kind) {
+  const step = $(id);
+  step.classList.toggle("done", kind === "done");
+  step.classList.toggle("error", kind === "error");
+  step.querySelector(".ppk-step-status").textContent = text;
+}
+
+function download(text, name, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+/** Un grupo de botones donde uno está escogido. */
+function segmented(id, onPick) {
+  $(id).addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button || button.classList.contains("selected")) return;
+    pick(id, button.dataset.value ?? button.dataset.mode);
+    onPick(button.dataset.value ?? button.dataset.mode);
+  });
+}
+function pick(id, value) {
+  for (const b of $(id).children) b.classList.toggle("selected", (b.dataset.value ?? b.dataset.mode) === value);
+}
+
+// ---------- Fotos ----------
+
+$("photos-button").addEventListener("click", () => $("photos-file").click());
+$("folder-button").addEventListener("click", () => $("folder-file").click());
+$("drop").addEventListener("click", () => $("photos-file").click());
+for (const id of ["photos-file", "folder-file"]) {
+  $(id).addEventListener("change", (event) => {
+    const files = [...event.target.files];
+    event.target.value = "";
+    addPhotos(files);
+  });
+}
+
+/** Lo soltado sobre la página: archivos sueltos o carpetas, que se recorren enteras. */
+async function droppedFiles(transfer) {
+  const entries = [...transfer.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
+  if (!entries.length) return [...transfer.files];
+  const files = [];
+  const walk = async (entry) => {
+    if (entry.isFile) {
+      files.push(await new Promise((ok, fail) => entry.file(ok, fail)));
+      return;
+    }
+    const reader = entry.createReader();
+    // Cada llamada da hasta 100: hay que pedir hasta que no quede nada.
+    for (;;) {
+      const batch = await new Promise((ok, fail) => reader.readEntries(ok, fail));
+      if (!batch.length) break;
+      for (const e of batch) await walk(e);
+    }
+  };
+  for (const e of entries) await walk(e);
+  return files;
+}
+
+const carriesFiles = (event) => event.dataTransfer?.types.includes("Files");
+addEventListener("dragover", (event) => {
+  if (!carriesFiles(event)) return;
+  event.preventDefault();
+  $("drop-veil").hidden = false;
+});
+addEventListener("dragleave", (event) => {
+  if (!event.relatedTarget) $("drop-veil").hidden = true;
+});
+addEventListener("drop", async (event) => {
+  if (!carriesFiles(event)) return;
+  event.preventDefault();
+  $("drop-veil").hidden = true;
+  const files = await droppedFiles(event.dataTransfer);
+  const tables = files.filter((f) => /\.(csv|txt)$/i.test(f.name));
+  if (tables.length === 1 && files.length === 1) loadCsv(tables[0]);
+  else addPhotos(files);
+});
+
+async function addPhotos(files) {
+  if (!files.length) return;
+  if (state.search) {
+    toast("Espera a que termine la búsqueda para añadir fotos.", { error: true });
+    return;
+  }
+  const seen = new Set(state.photos.map((p) => `${p.name}|${p.file.size}|${p.file.lastModified}`));
+  const fresh = files.filter((f) => /\.jpe?g$/i.test(f.name) && !f.name.startsWith("._") && !seen.has(`${f.name}|${f.size}|${f.lastModified}`));
+  if (!fresh.length) {
+    const jpg = files.some((f) => /\.jpe?g$/i.test(f.name));
+    toast(jpg ? "Esas fotos ya estaban." : "Ahí no hay fotos JPG. Las DNG no se pueden leer: usa las JPG del mismo vuelo.", { error: !jpg });
+    return;
+  }
+  fresh.sort((a, b) => a.name.localeCompare(b.name, "en"));
+  setPicking(true);
+  for (let i = 0; i < fresh.length; i += 8) {
+    setStep("step-photos", `Mirando ${number(Math.min(i + 8, fresh.length))} de ${plural(fresh.length, "foto", "fotos")}…`);
+    const batch = await Promise.all(fresh.slice(i, i + 8).map(readPhoto));
+    state.photos.push(...batch);
+  }
+  setPicking(false);
+  update();
+}
+
+const setPicking = (busy) => {
+  for (const id of ["photos-button", "folder-button", "drop"]) $(id).disabled = busy;
+};
+
+/** Los datos de una foto: solo se lee el comienzo del archivo. */
+async function readPhoto(file) {
+  const photo = { id: nextId++, name: file.name, file, info: null, pose: null, camera: null, status: "nueva", error: "" };
+  try {
+    photo.info = jpegInfo(await file.slice(0, HEAD_BYTES).arrayBuffer());
+    photo.pose = photo.info ? PhotoCoverage.fromXmp(photo.info.xmp) : null;
+    photo.camera = photoCamera(photo.info, photo.pose, LENS);
+  } catch {
+    // Sin sus datos la foto se lee igual: solo no se sabe qué blancos deberían verse.
+  }
+  return photo;
+}
+
+const photoById = (id) => state.photos.find((p) => p.id === id);
+const megapixels = (p) => ((p.info?.width || 4032) * (p.info?.height || 3024)) / 1e6;
+
+/** Los nombres que tienen dos fotos distintas (de dos carpetas de la tarjeta). */
+function twinNames() {
+  const seen = new Set();
+  const twins = new Set();
+  for (const p of state.photos) {
+    if (seen.has(p.name)) twins.add(p.name);
+    seen.add(p.name);
+  }
+  return twins;
+}
+
+// ---------- Buscar ----------
+
+/**
+ * Cuántas fotos a la vez: una por núcleo, dejando uno para la página, y las que quepan en la mitad de
+ * la memoria (abierta, una foto de 48 MP ocupa unos 450 MB en el peor caso).
+ */
+function workerCount(photos) {
+  const largest = Math.max(...photos.map(megapixels));
+  const memory = ((navigator.deviceMemory || 4) * 1000) / 2;
+  const cores = (navigator.hardwareConcurrency || 4) - 1;
+  return Math.max(1, Math.min(cores, 8, photos.length, Math.floor(memory / (largest * 9.5))));
+}
+
+$("search-button").addEventListener("click", () => {
+  const left = state.photos.filter((p) => p.status === "nueva");
+  startSearch(left.length ? left : state.photos);
+});
+$("cancel-button").addEventListener("click", () => {
+  const { done, total } = state.search;
+  stopSearch();
+  toast(`Búsqueda cancelada: se miraron ${number(done)} de ${number(total)} fotos.`);
+});
+
+function startSearch(photos) {
+  if (state.search || !photos.length) return;
+  const ids = new Set(photos.map((p) => p.id));
+  // Al buscar otra vez se cambia lo que leyó la página, no lo que se corrigió a mano.
+  state.readings.filter((r) => ids.has(r.photoId) && r.auto && !r.confirmed).forEach(dropCrop);
+  state.readings = state.readings.filter((r) => !ids.has(r.photoId) || !r.auto || r.confirmed);
+  state.doubts.filter((d) => ids.has(d.photoId)).forEach(dropCrop);
+  state.doubts = state.doubts.filter((d) => !ids.has(d.photoId));
+  for (const p of photos) Object.assign(p, { status: "nueva", error: "" });
+  // Primero las que deberían tener blancos, para ver resultados pronto.
+  const none = new Set();
+  const expected = new Map(photos.map((p) => [p.id, missingTargets(state.points, p.camera, none).length]));
+  const queue = [...photos].sort((a, b) => expected.get(b.id) - expected.get(a.id));
+  const search = { queue, total: photos.length, done: 0, work: photos.reduce((s, p) => s + megapixels(p), 0), worked: 0, since: performance.now(), workers: [], timer: 0 };
+  state.search = search;
+  state.reviewShown = REVIEW_PAGE;
+  const count = workerCount(photos);
+  for (let i = 0; i < count; i++) search.workers.push(startWorker(search));
+  search.timer = setInterval(updateSearch, 1000);
+  update();
+}
+
+function startWorker(search) {
+  const worker = new Worker(new URL("./cct-worker.js", import.meta.url), { type: "module" });
+  let photo = null;
+  const finish = (result) => {
+    if (state.search !== search) return;
+    if (photo) {
+      search.done++;
+      search.worked += megapixels(photo);
+      takeResult(photo, result);
+      photo = null;
+    }
+    photo = search.queue.shift() ?? null;
+    if (photo) worker.postMessage({ id: photo.id, file: photo.file, inverted: state.inverted, clockwise: state.clockwise });
+    else worker.terminate();
+    if (search.done === search.total) {
+      stopSearch();
+      const read = new Set(state.readings.map((r) => r.target)).size;
+      toast(read ? `Listo: ${plural(read, "blanco leído", "blancos leídos")}.` : "Listo: no se leyó ningún blanco.");
+    } else scheduleUpdate();
+  };
+  worker.addEventListener("message", ({ data }) => finish(data));
+  // Un hilo que se cae (sin memoria, por ejemplo) no detiene la búsqueda: sigue uno nuevo con las que quedan.
+  worker.addEventListener("error", (event) => {
+    event.preventDefault();
+    if (state.search !== search || !photo) return;
+    worker.terminate();
+    const failed = photo;
+    photo = null;
+    search.done++;
+    search.worked += megapixels(failed);
+    takeResult(failed, { error: "no se pudo leer" });
+    if (search.done === search.total) stopSearch();
+    else if (search.queue.length) search.workers.push(startWorker(search));
+    scheduleUpdate();
+  });
+  finish(null);
+  return worker;
+}
+
+function takeResult(photo, result) {
+  if (result.error) {
+    Object.assign(photo, { status: "error", error: result.error });
+    return;
+  }
+  photo.status = "lista";
+  if (photo.info && !photo.info.width) {
+    Object.assign(photo.info, { width: result.width, height: result.height });
+    photo.camera = photoCamera(photo.info, photo.pose, LENS);
+  }
+  const kept = state.readings.filter((r) => r.photoId === photo.id);
+  const near = (r) => kept.some((k) => Math.hypot(k.x - r.x, k.y - r.y) < 3 * (r.center?.a ?? 8));
+  const base = (r) => ({ ...r, id: nextId++, photoId: photo.id, photo: photo.name, crop: withUrl(r.crop) });
+  for (const r of result.found) if (!near(r)) state.readings.push({ ...base(r), confirmed: false, auto: true });
+  for (const d of result.doubts) if (!near(d)) state.doubts.push(base(d));
+}
+
+const withUrl = (crop) => ({ ...crop, url: URL.createObjectURL(crop.blob) });
+const dropCrop = (r) => r.crop && URL.revokeObjectURL(r.crop.url);
+
+function stopSearch() {
+  const search = state.search;
+  if (!search) return;
+  state.search = null;
+  clearInterval(search.timer);
+  for (const w of search.workers) w.terminate();
+  update();
+}
+
+function updateSearch() {
+  const search = state.search;
+  const left = state.photos.filter((p) => p.status === "nueva").length;
+  const failed = state.photos.filter((p) => p.status === "error").length;
+  $("search-bar").hidden = !search;
+  $("cancel-button").hidden = !search;
+  $("search-button").hidden = Boolean(search);
+  $("search-button").disabled = !state.photos.length;
+  $("search-button").textContent = left || !state.photos.length ? "Buscar los blancos" : "Buscar otra vez";
+  if (search) {
+    $("search-bar").firstElementChild.style.width = `${(100 * search.worked) / search.work}%`;
+    let time = "calculando el tiempo";
+    if (search.done >= search.workers.length || search.done >= 3) {
+      const seconds = (((performance.now() - search.since) / 1000) * (search.work - search.worked)) / search.worked;
+      time = seconds < 60 ? "queda menos de un minuto" : `quedan unos ${plural(Math.ceil(seconds / 60), "minuto", "minutos")}`;
+    }
+    setStep("step-search", `${number(search.done)} de ${plural(search.total, "foto", "fotos")} · ${time}`);
+  } else if (!state.photos.length) setStep("step-search", "Una foto de 48 MP tarda unos segundos.");
+  else if (left === state.photos.length) setStep("step-search", `${plural(left, "foto", "fotos")} por mirar.`);
+  else if (left) setStep("step-search", `Faltan ${plural(left, "foto", "fotos")} por mirar.`);
+  else setStep("step-search", failed ? `Listo. ${plural(failed, "foto no se pudo abrir", "fotos no se pudieron abrir")}.` : "Listo.", failed === state.photos.length ? "error" : "done");
+}
+
+// ---------- Tipo de blanco ----------
+
+segmented("ink", (value) => {
+  state.inverted = value === "white";
+  if (state.search) startAgain();
+  else if (state.photos.some((p) => p.status === "lista")) startSearch(state.photos);
+});
+
+function startAgain() {
+  stopSearch();
+  startSearch(state.photos);
+}
+
+segmented("sense", (value) => setClockwise(value === "other"));
+
+/** Contar al revés no cambia la foto: cada número leído pasa a ser el de su espejo. */
+function setClockwise(clockwise) {
+  if (state.clockwise === clockwise) return;
+  state.clockwise = clockwise;
+  pick("sense", clockwise ? "other" : "metashape");
+  if (state.search) {
+    startAgain();
+    return;
+  }
+  for (const r of state.readings) {
+    if (!r.auto) continue;
+    r.target = mirrorTarget(r.target);
+    r.axes = null;
+  }
+  for (const d of state.doubts) {
+    d.guess = mirrorTarget(d.guess);
+    d.axes = null;
+  }
+  update();
+}
+
+// ---------- Coordenadas ----------
+
+const COLUMNS = [
+  { key: "target", label: "Blanco", type: "number" },
+  { key: "name", label: "Nombre" },
+  { key: "y", label: "Norte", type: "number", projected: true },
+  { key: "x", label: "Este", type: "number", projected: true },
+  { key: "lat", label: "Latitud", type: "number", projected: false },
+  { key: "lon", label: "Longitud", type: "number", projected: false },
+  { key: "elevation", label: "Elevación (m)", type: "number" },
+  { key: "check", label: "Comprobación", type: "checkbox" },
+];
+
+function savePoints() {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify({ points: state.points, projected: state.projected, crs: state.crs, from: state.pointsFrom }));
+  } catch {
+    // Sin permiso para guardar, la lista vale solo mientras la página está abierta.
+  }
+}
+
+function loadSavedPoints() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE_KEY));
+    if (!Array.isArray(saved?.points)) return;
+    const numeric = (v) => (Number.isFinite(v) ? v : null);
+    state.projected = saved.projected === true;
+    state.points = saved.points
+      .filter((p) => p && typeof p === "object")
+      .map((p) => ({
+        name: String(p.name ?? ""),
+        position: Array.isArray(p.position) && p.position.every(Number.isFinite) && p.position.length === 2 ? p.position : null,
+        x: numeric(p.x),
+        y: numeric(p.y),
+        elevation: numeric(p.elevation),
+        check: p.check === true,
+        target: codeOf(p.target) === null ? null : p.target,
+      }));
+    state.crs = typeof saved.crs === "string" ? saved.crs : "";
+    state.pointsFrom = typeof saved.from === "string" ? saved.from : "";
+  } catch {
+    // Lo guardado no sirve: se empieza de cero.
+  }
+}
+
+function savedMissions() {
+  try {
+    return missionsWithPoints(localStorage.getItem(MISSIONS_KEY));
+  } catch {
+    return [];
+  }
+}
+
+$("points-button").addEventListener("click", () => {
+  const missions = savedMissions();
+  $("mission-box").hidden = !missions.length;
+  $("mission-select").innerHTML =
+    `<option value="">De una misión…</option>` + missions.map((m, i) => `<option value="${i}">${escape(m.name)} (${m.points.length})</option>`).join("");
+  message("");
+  renderPoints();
+  $("points-dialog").showModal();
+});
+
+function message(text, error = false) {
+  $("points-message").hidden = !text;
+  $("points-message").textContent = text;
+  $("points-message").classList.toggle("error", error);
+}
+
+$("mission-select").addEventListener("change", (event) => {
+  const mission = savedMissions()[Number(event.target.value)];
+  if (event.target.value === "" || !mission) return;
+  setPoints(mission.points, false, `Misión «${mission.name}»`);
+  message(`${plural(mission.points.length, "punto", "puntos")} de «${mission.name}».`);
+});
+$("points-csv").addEventListener("click", () => $("points-file").click());
+$("points-file").addEventListener("change", (event) => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (file) loadCsv(file);
+});
+
+async function loadCsv(file) {
+  if (!$("points-dialog").open) $("points-button").click();
+  try {
+    const { points, projected, problems } = parsePoints(await file.text());
+    setPoints(points, projected, file.name);
+    message([`${plural(points.length, "punto", "puntos")} de ${file.name}.`, ...problems].join(" "), problems.length > 0);
+  } catch (error) {
+    message(error.message, true);
+  }
+}
+
+function setPoints(points, projected, from) {
+  state.points = points;
+  state.projected = projected;
+  state.pointsFrom = from;
+  pointsChanged();
+  renderPoints();
+}
+
+function pointsChanged() {
+  savePoints();
+  update();
+}
+
+$("points-add").addEventListener("click", () => {
+  state.points.push({ name: `GCP${state.points.length + 1}`, position: null, x: null, y: null, elevation: null, check: false, target: null });
+  pointsChanged();
+  renderPoints();
+  $("points-body").lastElementChild.querySelector("input").focus();
+});
+$("points-clear").addEventListener("click", () => {
+  const before = { points: state.points, projected: state.projected, from: state.pointsFrom };
+  setPoints([], false, "");
+  message("");
+  if (before.points.length) toast("Se borraron los puntos.", { undo: () => setPoints(before.points, before.projected, before.from) });
+});
+$("crs").addEventListener("change", (event) => {
+  const code = /\d{4,6}/.exec(event.target.value)?.[0] ?? "";
+  state.crs = code;
+  event.target.value = code;
+  pointsChanged();
+});
+
+const shownColumns = () => COLUMNS.filter((c) => c.projected === undefined || c.projected === state.projected);
+
+/** Lo escrito a medias (una latitud sin longitud) se guarda en `draft` para no perderlo. */
+const cellValue = (p, key) => {
+  if (key === "lat") return p.position?.[0] ?? p.draft?.lat ?? "";
+  if (key === "lon") return p.position?.[1] ?? p.draft?.lon ?? "";
+  return p[key] ?? "";
+};
+
+function renderPoints() {
+  const columns = shownColumns();
+  $("points-head").innerHTML = columns.map((c) => `<th>${c.label}</th>`).join("") + "<th></th>";
+  $("points-body").innerHTML = state.points
+    .map(
+      (p, i) =>
+        `<tr data-i="${i}">` +
+        columns
+          .map((c) =>
+            c.type === "checkbox"
+              ? `<td class="tick"><input type="checkbox" data-key="${c.key}" aria-label="${c.label}" ${p.check ? "checked" : ""} /></td>`
+              : `<td class="${c.key}"><input type="${c.type === "number" ? "number" : "text"}" step="any" data-key="${c.key}" aria-label="${c.label}" value="${escape(cellValue(p, c.key))}" /></td>`,
+          )
+          .join("") +
+        `<td><button class="icon-button" type="button" data-remove aria-label="Quitar ${escape(p.name)}"><svg><use href="#i-close" /></svg></button></td></tr>`,
+    )
+    .join("");
+  $("points-empty").hidden = state.points.length > 0;
+  document.querySelector(".gcp-table").hidden = !state.points.length;
+  $("points-clear").hidden = !state.points.length;
+  $("crs-row").hidden = !state.projected;
+  $("crs").value = state.crs;
+}
+
+$("points-body").addEventListener("change", (event) => {
+  const input = event.target;
+  const p = state.points[Number(input.closest("tr").dataset.i)];
+  const key = input.dataset.key;
+  const value = input.value.trim() === "" || !Number.isFinite(input.valueAsNumber) ? null : input.valueAsNumber;
+  let bad = "";
+  if (key === "check") p.check = input.checked;
+  else if (key === "name") p.name = input.value.trim() || "GCP";
+  else if (key === "target") {
+    p.target = value === null || codeOf(value) === null ? null : value;
+    if (value !== null && p.target === null) bad = "Los blancos van del 1 al 161.";
+  } else if (key === "lat" || key === "lon") {
+    if (value !== null && Math.abs(value) > (key === "lat" ? 90 : 180)) bad = "Escribe la latitud y la longitud en grados.";
+    else {
+      const both = { lat: cellValue(p, "lat"), lon: cellValue(p, "lon"), [key]: value ?? "" };
+      p.position = both.lat !== "" && both.lon !== "" ? [both.lat, both.lon] : null;
+      p.draft = p.position ? undefined : both;
+    }
+  } else p[key] = value;
+  message(bad, true);
+  if (!state.pointsFrom) state.pointsFrom = "A mano";
+  pointsChanged();
+});
+$("points-body").addEventListener("click", (event) => {
+  if (!event.target.closest("[data-remove]")) return;
+  state.points.splice(Number(event.target.closest("tr").dataset.i), 1);
+  pointsChanged();
+  renderPoints();
+});
+for (const dialog of document.querySelectorAll("dialog")) {
+  dialog.addEventListener("click", (event) => {
+    if (event.target.closest("[data-close]")) dialog.close();
+  });
+}
+
+/** Los puntos que sí tienen dónde: a los que se están escribiendo les puede faltar. */
+const placedPoints = () => state.points.filter((p) => (state.projected ? p.x !== null && p.y !== null : p.position));
+
+function updatePointsStep() {
+  const n = state.points.length;
+  $("points-button").textContent = n ? "Ver o cambiar" : "Poner coordenadas";
+  if (!n) {
+    setStep("step-points", "De una misión, de un CSV o a mano. El número de blanco las une con las fotos.");
+    return;
+  }
+  const placed = placedPoints();
+  const checks = placed.filter((p) => p.check).length;
+  const parts = [plural(n, "punto", "puntos")];
+  if (checks) parts.push(`${number(checks)} de comprobación`);
+  if (placed.length < n) parts.push(`${plural(n - placed.length, "sin coordenadas", "sin coordenadas")}`);
+  if (state.projected && !state.crs) parts.push("falta el código EPSG");
+  else if (state.pointsFrom) parts.push(state.pointsFrom);
+  setStep("step-points", parts.join(" · "), placed.length === n && (!state.projected || state.crs) ? "done" : undefined);
+}
+
+// ---------- Resultado ----------
+
+let updateTimer = null;
+/** Mientras se busca, la pantalla se pone al día como mucho dos veces por segundo. */
+function scheduleUpdate() {
+  updateTimer ??= setTimeout(update, 500);
+}
+
+/** Lo que piensa la página de cada lectura; se calcula de nuevo con cada cambio. */
+function judge() {
+  const cameras = new Map(state.photos.filter((p) => p.camera).map((p) => [p.name, p.camera]));
+  const twins = twinNames();
+  const points = placedPoints();
+  return { points, twins, problems: judgeReadings(points, state.readings, cameras, twins) };
+}
+
+function update() {
+  clearTimeout(updateTimer);
+  updateTimer = null;
+  const checked = judge();
+  checked.items = reviewItems(checked);
+  updatePhotosStep();
+  updatePointsStep();
+  updateSearch();
+  updateWarnings(checked);
+  updateReview(checked);
+  updateTargets(checked);
+  updatePhotoList(checked);
+  updateDownloads(checked);
+}
+
+function updatePhotosStep() {
+  const n = state.photos.length;
+  $("drop").hidden = n > 0;
+  if (!n) return;
+  const sizes = [...new Set(state.photos.map((p) => Math.floor(megapixels(p))))].sort((a, b) => b - a);
+  const placed = state.photos.filter((p) => p.camera?.known).length;
+  const parts = [plural(n, "foto", "fotos"), sizes.length === 1 ? `${sizes[0]} MP` : `de ${sizes[sizes.length - 1]} a ${sizes[0]} MP`];
+  if (!placed) parts.push("sin la posición del dron");
+  else if (placed < n) parts.push(`${number(placed)} con la posición del dron`);
+  setStep("step-photos", parts.join(" · "), "done");
+}
+
+function updateWarnings({ points, problems, twins }) {
+  const list = pageWarnings({
+    points,
+    readings: state.readings,
+    problems,
+    twins,
+    turned: state.photos.filter((p) => (p.info?.orientation ?? 1) !== 1).length,
+    searched: !state.search && state.photos.some((p) => p.status === "lista"),
+  });
+  $("warnings").innerHTML = list
+    .map((w) => `<div class="ppk-warning gcp-warning"><svg><use href="#i-warn" /></svg><span>${escape(w.text)}</span>${w.kind === "espejo" ? `<button class="button outline small" type="button" data-flip>Cambiar el sentido</button>` : ""}</div>`)
+    .join("");
+}
+$("warnings").addEventListener("click", (event) => {
+  if (event.target.closest("[data-flip]")) setClockwise(!state.clockwise);
+});
+
+/** El recorte con su marca: una cruz en el centro y el borde del círculo. */
+function cropHtml(r) {
+  const { url, x0, y0, side } = r.crop;
+  const x = ((r.x - x0) / side) * 100;
+  const y = ((r.y - y0) / side) * 100;
+  const c = r.center;
+  const a = c ? (c.a / side) * 100 : 6;
+  const b = c ? (c.b / side) * 100 : 6;
+  const arm = Math.max(3, Math.min(a, b) * 0.75);
+  const cross = `M${x - arm} ${y}H${x + arm}M${x} ${y - arm}V${y + arm}`;
+  const ring = c ? `<ellipse cx="${x}" cy="${y}" rx="${a}" ry="${b}" transform="rotate(${(c.angle * 180) / Math.PI} ${x} ${y})" />` : "";
+  return `<img src="${url}" alt="" draggable="false" /><svg class="gcp-mark" viewBox="0 0 100 100"><g class="halo"><path d="${cross}" />${ring}</g><g><path d="${cross}" />${ring}</g></svg>`;
+}
+
+/** El dibujo de un blanco, en la misma postura que en la foto si se sabe. */
+function drawingHtml(target, r) {
+  const options = { clockwise: state.clockwise, ring: r.axes ? r.ring : undefined };
+  if (!r.axes) return `<svg class="gcp-drawing" viewBox="-4 -4 8 8"><path d="${targetPath(target, 1, options)}" /></svg>`;
+  const { x0, y0, side } = r.crop;
+  const [a, b, c, d] = r.axes;
+  // En el SVG la y crece hacia abajo; en el papel, hacia arriba.
+  const place = `matrix(${a} ${b} ${-c} ${-d} ${r.x - x0} ${r.y - y0})`;
+  return `<svg class="gcp-drawing" viewBox="0 0 ${side} ${side}"><path transform="${place}" d="${targetPath(target, 1, options)}" /></svg>`;
+}
+
+const REASONS = {
+  repetido: (t) => `El ${t} sale más de una vez en esta foto, y solo hay uno. Quita el que no es.`,
+  dibujo: () => "Su anillo no mide como el de los demás blancos.",
+  lejos: (t) => `Por la posición del dron, el ${t} no debería estar ahí.`,
+  común: (t) => `El ${t} se parece a una tapa, una rejilla o una rueda. Mira que sea un blanco de verdad.`,
+  tapado: () => "Algo tapa un pedazo, o le cruza una sombra.",
+  sectores: () => "Un sector no se ve ni blanco ni negro.",
+  orilla: () => "No se ve papel blanco alrededor del anillo.",
+  forma: () => "El dibujo no calza del todo.",
+};
+
+/** Lo que falta decidir: lecturas que no cuadran y, después, lo que se parece a un blanco. */
+function reviewItems({ points, problems }) {
+  const known = pointsByTarget(points);
+  const items = state.readings.filter((r) => TO_REVIEW.has(problems.get(r.id))).map((r) => ({ r, target: r.target, reason: problems.get(r.id), reading: true }));
+  const missing = new Map();
+  for (const p of state.photos) missing.set(p.id, new Set(missingTargets(points, p.camera, new Set()).map((m) => m.target)));
+  const doubts = state.doubts
+    // Si ese blanco ya se leyó en esta foto, lo dudoso no es ese.
+    .filter((d) => !state.readings.some((r) => r.photoId === d.photoId && r.target === d.guess))
+    .map((d) => ({ r: d, target: d.guess, reason: d.reason, reading: false, rank: (known.has(d.guess) ? 1 : 0) + (missing.get(d.photoId)?.has(d.guess) ? 1 : 0) + d.fit }))
+    .sort((a, b) => b.rank - a.rank);
+  return [...items, ...doubts];
+}
+
+function updateReview(checked) {
+  const { items } = checked;
+  const shown = items.slice(0, state.reviewShown);
+  $("review").hidden = !items.length;
+  $("review-count").textContent = number(items.length);
+  $("review-more").hidden = items.length <= shown.length;
+  $("review-more").textContent = `Ver ${number(Math.min(REVIEW_PAGE * 2, items.length - shown.length))} más`;
+  const names = pointsByTarget(checked.points);
+  setCards(
+    $("review-grid"),
+    shown.map(({ r, target, reason, reading }) => ({
+      key: `${r.id}`,
+      html: `<article class="gcp-review" data-id="${r.id}" data-target="${target}">
+        <button class="gcp-crop-button" type="button" data-open aria-label="Abrir la foto ${escape(r.photo)}">${cropHtml(r)}</button>
+        ${drawingHtml(target, r)}
+        <div class="gcp-review-text">
+          <b>¿Es el ${target}?</b>${names.has(target) ? ` <span>${escape(names.get(target).name)}</span>` : ""}
+          <p>${escape((REASONS[reason] ?? REASONS.forma)(target))}</p>
+          <p class="photo">${escape(r.photo)}</p>
+          <div class="gcp-step-buttons">
+            ${reason === "repetido" ? "" : `<button class="button primary small" type="button" data-yes>Sí, es el ${target}</button>`}
+            <button class="button outline small" type="button" data-no>${reading ? "Quitar" : "No"}</button>
+          </div>
+        </div>
+      </article>`,
+    })),
+  );
+}
+$("review-more").addEventListener("click", () => {
+  state.reviewShown += REVIEW_PAGE * 2;
+  update();
+});
+$("review-grid").addEventListener("click", (event) => {
+  const card = event.target.closest("[data-id]");
+  if (!card) return;
+  const id = Number(card.dataset.id);
+  const reading = state.readings.find((r) => r.id === id);
+  const doubt = state.doubts.find((d) => d.id === id);
+  if (event.target.closest("[data-open]")) openPhotoAt(reading ?? doubt, reading ? null : doubt);
+  else if (event.target.closest("[data-yes]")) {
+    if (reading) reading.confirmed = true;
+    else acceptDoubt(doubt, doubt.guess);
+    state.unsaved = true;
+    update();
+  } else if (event.target.closest("[data-no]")) {
+    if (reading) removeReading(id);
+    else {
+      state.doubts = state.doubts.filter((d) => d !== doubt);
+      update();
+    }
+  }
+});
+
+function acceptDoubt(doubt, target) {
+  state.doubts = state.doubts.filter((d) => d !== doubt);
+  state.readings.push({ ...doubt, target, ring: doubt.ring, confirmed: true, auto: true });
+}
+
+/** Cambia solo las tarjetas que cambiaron: con cientos de recortes, dibujarlas todas cada vez trabaría la página. */
+function setCards(box, cards) {
+  const old = new Map([...box.children].map((el) => [el.dataset.key, el]));
+  let before = null;
+  for (const { key, html } of cards) {
+    let el = old.get(key);
+    if (el && el.markup === html) old.delete(key);
+    else {
+      const next = document.createElement("template");
+      next.innerHTML = html.trim();
+      const fresh = next.content.firstElementChild;
+      fresh.dataset.key = key;
+      fresh.markup = html;
+      el = fresh;
+    }
+    const at = before ? before.nextElementSibling : box.firstElementChild;
+    if (at !== el) box.insertBefore(el, at);
+    before = el;
+  }
+  for (const el of old.values()) el.remove();
+}
+
+function updateTargets({ points, problems, items }) {
+  const names = pointsByTarget(points);
+  const byTarget = new Map();
+  for (const r of state.readings) {
+    if (TO_REVIEW.has(problems.get(r.id))) continue;
+    if (!byTarget.has(r.target)) byTarget.set(r.target, []);
+    byTarget.get(r.target).push(r);
+  }
+  const targets = [...byTarget.keys()].sort((a, b) => a - b);
+  $("targets").hidden = !targets.length;
+  $("targets-count").textContent = number(targets.length);
+  setCards(
+    $("target-cards"),
+    targets.map((t) => {
+      const list = byTarget.get(t).sort((a, b) => a.photo.localeCompare(b.photo, "en"));
+      const point = names.get(t);
+      const tag = !point ? `<span class="gcp-tag warn">Sin coordenadas</span>` : point.check ? `<span class="gcp-tag">Comprobación</span>` : "";
+      return {
+        key: `${t}`,
+        html: `<article class="gcp-card" id="blanco-${t}">
+          <header>
+            <svg class="gcp-drawing" viewBox="-4 -4 8 8"><path d="${targetPath(t, 1, { clockwise: state.clockwise })}" /></svg>
+            <div><h3>Blanco ${t}</h3><p>${escape(point?.name ?? "—")}</p></div>
+            ${tag}
+            <span class="spacer"></span>
+            <span class="gcp-many ${list.length < MIN_PHOTOS ? "warn" : ""}">${plural(list.length, "foto", "fotos")}</span>
+          </header>
+          <div class="gcp-crops">${list
+            .map(
+              (r) => `<figure data-id="${r.id}">
+                <button class="gcp-crop-button" type="button" data-open aria-label="Corregir en ${escape(r.photo)}">${cropHtml(r)}</button>
+                <button class="gcp-remove" type="button" data-remove aria-label="Quitar esta lectura" title="Quitar esta lectura"><svg><use href="#i-close" /></svg></button>
+                <figcaption title="${escape(r.photo)}">${r.confirmed ? `<i title="Revisada a mano"></i>` : ""}${escape(r.photo.replace(/\.jpe?g$/i, ""))}</figcaption>
+              </figure>`,
+            )
+            .join("")}</div>
+        </article>`,
+      };
+    }),
+  );
+
+  $("results").hidden = !state.readings.length && !points.length;
+  $("stats").innerHTML = [
+    ["Blancos", number(targets.length), ""],
+    ["Lecturas", number(state.readings.length), ""],
+    ["Por revisar", number(items.length), items.length ? "warn" : "ok"],
+  ]
+    .map(([k, v, kind]) => `<div class="stat"><div class="k">${k}</div><div class="v ${kind}">${v}</div></div>`)
+    .join("");
+  // Los puntos medidos que aún no salen también van en la lista.
+  const rows = [...new Set([...targets, ...names.keys()])].sort((a, b) => a - b);
+  $("target-list").innerHTML = rows
+    .map((t) => {
+      const n = byTarget.get(t)?.length ?? 0;
+      const color = !n ? "" : n < MIN_PHOTOS || !names.has(t) ? "q2" : "q1";
+      return `<button class="ppk-row" type="button" data-target="${t}" ${n ? "" : "disabled"}><span class="ppk-dot ${color}"></span><span class="name">${t} · ${escape(names.get(t)?.name ?? "sin coordenadas")}</span><span class="info">${n ? plural(n, "foto", "fotos") : "—"}</span></button>`;
+    })
+    .join("");
+}
+$("target-list").addEventListener("click", (event) => {
+  const row = event.target.closest("[data-target]");
+  if (row) document.getElementById(`blanco-${row.dataset.target}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+});
+$("target-cards").addEventListener("click", (event) => {
+  const figure = event.target.closest("figure");
+  if (!figure) return;
+  const id = Number(figure.dataset.id);
+  if (event.target.closest("[data-remove]")) removeReading(id);
+  else if (event.target.closest("[data-open]")) openPhotoAt(state.readings.find((r) => r.id === id));
+});
+
+function removeReading(id) {
+  const i = state.readings.findIndex((r) => r.id === id);
+  if (i < 0) return;
+  const [gone] = state.readings.splice(i, 1);
+  state.unsaved = true;
+  update();
+  toast(`Se quitó el ${gone.target} de ${gone.photo}.`, {
+    undo: () => {
+      state.readings.push(gone);
+      update();
+    },
+  });
+}
+
+function updatePhotoList({ points }) {
+  $("photos").hidden = !state.photos.length;
+  $("photos-count").textContent = number(state.photos.length);
+  setCards(
+    $("photo-list"),
+    state.photos.map((p) => {
+      const found = state.readings.filter((r) => r.photoId === p.id).map((r) => r.target).sort((a, b) => a - b);
+      const missing = p.status === "lista" ? missingTargets(points, p.camera, new Set(found)).map((m) => m.target) : [];
+      let text = "";
+      if (p.status === "error") text = `<span class="bad">No se pudo abrir</span>`;
+      else if (p.status === "nueva") text = `<span>${state.search ? "En espera" : "Sin mirar"}</span>`;
+      else text = found.length ? `<span class="found">${found.join(", ")}</span>` : `<span>Ninguno</span>`;
+      if (missing.length) text += `<span class="missing">Debería verse y no se encontró: ${missing.join(", ")}</span>`;
+      return { key: `${p.id}`, html: `<button class="gcp-photo" type="button" data-id="${p.id}"><b>${escape(p.name)}</b>${text}</button>` };
+    }),
+  );
+}
+$("photo-list").addEventListener("click", (event) => {
+  const row = event.target.closest("[data-id]");
+  if (row) viewer.open(photoById(Number(row.dataset.id)));
+});
+
+// ---------- Ventana de la foto ----------
+
+const viewer = createViewer({
+  photos: () => state.photos,
+  readingsOf: (photo) => state.readings.filter((r) => r.photoId === photo.id),
+  nameOf: (target) => pointsByTarget(state.points).get(target)?.name ?? null,
+  missingOf: (photo) => missingTargets(placedPoints(), photo.camera, new Set(state.readings.filter((r) => r.photoId === photo.id).map((r) => r.target)), 0),
+  options: () => ({ inverted: state.inverted, clockwise: state.clockwise }),
+  remove: removeReading,
+  /** Lo que se guardó a mano: una lectura corregida o una nueva. */
+  save(photo, { id, doubt, ...draft }) {
+    const crop = withUrl(draft.crop);
+    const reading = state.readings.find((r) => r.id === id);
+    if (reading) {
+      dropCrop(reading);
+      // Si el número se escribió a mano, ya no cambia con el sentido del código.
+      Object.assign(reading, draft, { crop, confirmed: true, auto: reading.auto && reading.target === draft.target });
+    } else state.readings.push({ ring: null, ...draft, crop, id: nextId++, photoId: photo.id, photo: photo.name, confirmed: true, auto: false });
+    if (doubt) state.doubts = state.doubts.filter((d) => d !== doubt);
+    state.unsaved = true;
+    update();
+    toast(`Guardado: el ${draft.target} en ${photo.name}.`);
+  },
+  toast,
+});
+
+function openPhotoAt(r, doubt = null) {
+  if (r) viewer.open(photoById(r.photoId), doubt ? { ...r, id: null, target: r.guess, doubt } : r);
+}
+
+// ---------- Descargar ----------
+
+const crsLine = () => (state.projected ? (state.crs ? `EPSG:${state.crs}` : null) : GEOGRAPHIC);
+
+function updateDownloads({ points, problems }) {
+  const crs = crsLine();
+  const files = {
+    odm: crs && toOdmList(points, state.readings, problems, { crs }),
+    checks: crs && toOdmList(points, state.readings, problems, { crs, checks: true }),
+  };
+  const good = state.readings.some((r) => [null, "sin coordenadas"].includes(problems.get(r.id)));
+  $("download-odm").disabled = !files.odm;
+  $("download-csv").disabled = !good;
+  $("download-checks").hidden = !files.checks;
+  $("download-odm").title = files.odm || !state.readings.length ? "" : !crs ? "Falta el código EPSG de las coordenadas" : "Ninguna lectura tiene coordenadas con elevación";
+}
+
+function save(kind) {
+  const { points, problems } = judge();
+  const crs = crsLine();
+  const review = state.readings.filter((r) => TO_REVIEW.has(problems.get(r.id))).length;
+  if (kind === "csv") download(toReadingsCsv(points, state.readings, problems), "lecturas_blancos.csv", "text/csv");
+  else {
+    const text = toOdmList(points, state.readings, problems, { crs, checks: kind === "checks" });
+    download(text, kind === "checks" ? "gcp_comprobacion.txt" : "gcp_list.txt", "text/plain");
+  }
+  state.unsaved = false;
+  if (review) toast(`Descargado sin ${plural(review, "lectura que falta por revisar", "lecturas que faltan por revisar")}.`);
+}
+$("download-odm").addEventListener("click", () => save("odm"));
+$("download-checks").addEventListener("click", () => save("checks"));
+$("download-csv").addEventListener("click", () => save("csv"));
+
+addEventListener("beforeunload", (event) => {
+  if (state.unsaved || state.search) event.preventDefault();
+});
+
+// ---------- Comienzo ----------
+
+segmented("mode", (mode) => {
+  for (const [id, wanted] of [["read-panel", "read"], ["read-footer", "read"], ["read-view", "read"], ["print-panel", "print"], ["print-footer", "print"], ["print-view", "print"]]) $(id).hidden = mode !== wanted;
+  $("work").scrollTop = 0;
+});
+setupPrint({ segmented, pick, number, plural, escape, toast });
+loadSavedPoints();
+update();
