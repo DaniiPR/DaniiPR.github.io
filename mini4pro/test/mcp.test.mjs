@@ -224,8 +224,8 @@ test("una ruta que entra en una zona restringida da aviso", async () => {
   const { tools } = setup();
   const result = await call(tools, "estimar_mision", {
     componentes: [
-      { type: "map", rectangle: { center: CENTER, width: 200, length: 200 }, altitude: 40 },
-      { type: "zone", rectangle: { center: CENTER, width: 40, length: 40 } },
+      { type: "orbit", center: CENTER, radius: 30, altitude: 40 },
+      { type: "zone", rectangle: { center: CENTER, width: 200, length: 40 } },
     ],
   });
   assert.equal(result.guardada, false);
