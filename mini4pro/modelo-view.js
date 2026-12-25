@@ -208,21 +208,21 @@ export function createModelView(box, { onPick, onMove }) {
 
   /** Una línea cerrada sobre el modelo, en metros. */
   function ring(points, color, width) {
-    const list = [];
-    let last = null;
+    const path = [];
     points.forEach(([x, y], i) => {
       const [u, v] = points[(i + 1) % points.length];
       const n = Math.max(1, Math.ceil(Math.hypot(u - x, v - y) / 0.5));
-      for (let k = 0; k <= n; k += 1) {
-        const q = [x + ((u - x) * k) / n, y + ((v - y) * k) / n];
-        // Por el suelo: lo más bajo que hay cerca, para que la línea no salte por encima de cada mata.
-        let low = Infinity;
-        for (let a = 0; a < 8; a += 1) low = Math.min(low, heightAt(q[0] + Math.cos((a * Math.PI) / 4) * 0.6, q[1] + Math.sin((a * Math.PI) / 4) * 0.6) || Infinity);
-        q.push((Number.isFinite(low) ? low : 0) + 0.15);
-        if (last) list.push(...last, ...q);
-        last = q;
-      }
+      for (let k = 0; k < n; k += 1) path.push([x + ((u - x) * k) / n, y + ((v - y) * k) / n]);
     });
+    // Por el suelo y sin saltos: la altura del medio entre las vecinas, sin contar lo que cae fuera del modelo.
+    const around = (values, i, reach) => Array.from({ length: 2 * reach + 1 }, (_, k) => values[(i + k - reach + values.length * reach) % values.length]);
+    const raw = path.map(([x, y]) => heightAt(x, y));
+    const middle = raw.map((_, i) => {
+      const near = around(raw, i, 8).filter((v) => v > 0).sort((a, b) => a - b);
+      return near.length ? near[near.length >> 1] : 0;
+    });
+    const line3 = path.map(([x, y], i) => [x, y, around(middle, i, 4).reduce((s, v) => s + v, 0) / 9 + 0.15]);
+    const list = line3.flatMap((q, i) => [...q, ...line3[(i + 1) % line3.length]]);
     const geometry = new LineSegmentsGeometry();
     geometry.setPositions(list);
     const material = new LineMaterial({ color, linewidth: width, depthTest: false, transparent: true });
