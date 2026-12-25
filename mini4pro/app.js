@@ -79,6 +79,7 @@ import {
   importDronelink,
   exportDronelink,
   dronelinkFileName,
+  FlightActions,
   FlightPreview,
   Scene3d,
   MissionParts,
@@ -101,6 +102,7 @@ import {
   TerrainMissingError,
 } from "./planner.js?v=20261225r";
 import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225r";
+import { createTimeline } from "./timeline.js?v=20261225r";
 import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225r";
 
 const $ = (id) => document.getElementById(id);
@@ -4533,12 +4535,19 @@ const preview = {
   view: "map",
   view3d: null,
   scene: null,
+  // La línea de tiempo abierta debajo de los controles, en vez de la gráfica de altura sola.
+  actions: true,
 };
 const PREVIEW_SPEED_KEY = "mini4pro.previewSpeed";
 preview.speed = Number(storage.get(PREVIEW_SPEED_KEY)) || 30;
 const PREVIEW_VIEW_KEY = "mini4pro.previewView";
 const PREVIEW_VIEWS = [...document.querySelectorAll("#preview-views [data-view]")].map((b) => b.dataset.view);
 if (PREVIEW_VIEWS.includes(storage.get(PREVIEW_VIEW_KEY))) preview.view = storage.get(PREVIEW_VIEW_KEY);
+
+const PREVIEW_ACTIONS_KEY = "mini4pro.previewActions";
+preview.actions = storage.get(PREVIEW_ACTIONS_KEY) !== "no";
+/** En una ventana de este tamaño no cabe la línea de tiempo (en styles.css, donde se esconde su botón). */
+const smallWindow = window.matchMedia("(max-width: 760px), (max-height: 520px)");
 
 const clock = (seconds) => {
   const s = Math.max(0, Math.round(seconds));
@@ -4586,6 +4595,8 @@ function openPreview(parts = null) {
   document.body.classList.add("previewing");
   $("preview-total").textContent = clock(timeline.duration);
   drawPreviewProfile(timeline);
+  previewTimeline.show(FlightActions.of(timeline), $("preview-graph").cloneNode(true), $("preview-highest").textContent);
+  placeTimeline();
   document.querySelectorAll("#preview-bar [data-speed]").forEach((b) => b.classList.toggle("selected", Number(b.dataset.speed) === preview.speed));
   fitTo(planPoints(current));
   showPreviewFrame();
@@ -4650,6 +4661,32 @@ function place3d() {
   });
 }
 window.addEventListener("resize", place3d);
+
+const previewTimeline = createTimeline($("preview-timeline"), { describe: componentSummary, clock, seek: seekPreview });
+
+/** Abre o cierra la línea de tiempo según lo elegido y lo que cabe. */
+function placeTimeline() {
+  const open = preview.actions && !smallWindow.matches;
+  $("preview-timeline").hidden = !open;
+  $("preview-bar").classList.toggle("actions", open);
+  $("preview-actions").setAttribute("aria-pressed", String(open));
+  document.body.style.setProperty("--bar-height", `${open ? $("preview-bar").offsetHeight : 0}px`);
+}
+
+/** Después de abrirla o cerrarla cambia lo que queda libre para ver el vuelo. */
+function toggleTimeline() {
+  preview.actions = !preview.actions;
+  storage.set(PREVIEW_ACTIONS_KEY, preview.actions ? "yes" : "no");
+  placeTimeline();
+  showPreviewFrame(true);
+  if (preview.view3d) place3d();
+  else fitTo(planPoints(current));
+}
+smallWindow.addEventListener("change", () => {
+  if (!preview.timeline) return;
+  placeTimeline();
+  showPreviewFrame();
+});
 // Al abrir o cerrar un panel cambia la parte libre.
 const panelObserver = new ResizeObserver(place3d);
 document.querySelectorAll(".panel").forEach((panel) => panelObserver.observe(panel));
@@ -4671,6 +4708,7 @@ function closePreview() {
   $("preview-bar").hidden = true;
   $("preview-views").hidden = true;
   document.body.classList.remove("previewing");
+  document.body.style.removeProperty("--bar-height");
   if (current) updateHint();
 }
 
@@ -4698,14 +4736,22 @@ function playPreview(on) {
 
 const togglePreview = () => playPreview(!preview.playing);
 
+/** Se para en el momento `time`. */
+function seekPreview(time) {
+  playPreview(false);
+  preview.time = time;
+  showPreviewFrame(true);
+}
+
 /** La altura a lo largo del vuelo, como PreviewProfileView de la app: tenue lo que falta, en azul lo ya volado. */
 function drawPreviewProfile(timeline) {
-  const count = 300;
-  const heights = Array.from({ length: count + 1 }, (_, i) => FlightPreview.at(timeline, (timeline.duration * i) / count)?.altitude ?? 0);
-  const highest = Math.max(1, ...heights);
-  const line = heights.map((h, i) => `${i ? "L" : "M"}${((1000 * i) / count).toFixed(1)},${(100 - (100 * Math.max(0, h)) / highest).toFixed(1)}`).join("");
-  document.querySelectorAll("#preview-profile .line").forEach((path) => path.setAttribute("d", line));
-  document.querySelectorAll("#preview-profile .area").forEach((path) => path.setAttribute("d", `${line}L1000,100L0,100Z`));
+  const { segments, duration } = timeline;
+  const highest = Math.max(1, ...segments.map((s) => Math.max(s.from.altitude, s.to.altitude)));
+  // Dentro de cada tramo la altura cambia a ritmo parejo.
+  const point = (t, altitude) => `${((1000 * t) / duration).toFixed(2)},${(100 - (100 * Math.max(0, altitude)) / highest).toFixed(1)}`;
+  const line = `M${segments.map((s) => `${point(s.t0, s.from.altitude)}L${point(s.t1, s.to.altitude)}`).join("L")}`;
+  document.querySelectorAll("#preview-graph .line").forEach((path) => path.setAttribute("d", line));
+  document.querySelectorAll("#preview-graph .area").forEach((path) => path.setAttribute("d", `${line}L1000,100L0,100Z`));
   $("preview-highest").textContent = `${Math.round(highest)} m`;
 }
 
@@ -4746,7 +4792,9 @@ function showPreviewFrame(follow = false) {
   const share = preview.time / timeline.duration;
   $("preview-scrub").value = String(Math.round(share * 1000));
   $("preview-scrub").setAttribute("aria-valuetext", `${clock(preview.time)}, a ${Math.round(state.altitude)} m`);
-  $("preview-profile").style.setProperty("--done", `${(share * 100).toFixed(2)}%`);
+  // Solo la que se ve: cambiarlo recalcula los estilos de lo que tiene adentro.
+  if ($("preview-timeline").hidden) $("preview-profile").style.setProperty("--done", `${(share * 100).toFixed(2)}%`);
+  else previewTimeline.at(preview.time, preview.playing);
   if (preview.view3d) preview.view3d.setState({ ...state, time: preview.time, playing: preview.playing });
   else if (follow) keepInView(state.position);
 }
@@ -4779,8 +4827,14 @@ function showPreviewShots(count, el) {
   }
 }
 
+/** Mientras el mapa se mueve (al encuadrar la misión o al arrastrarlo) no se sabe bien qué se ve. */
+let mapMoving = false;
+map.on("movestart", () => (mapMoving = true));
+map.on("moveend", () => (mapMoving = false));
+
 /** Si el dron se sale de lo que se ve (fuera del panel y de la barra), centra el mapa en él. */
 function keepInView(position) {
+  if (mapMoving) return;
   const {
     paddingTopLeft: [left, top],
     paddingBottomRight: [right, bottom],
@@ -4794,11 +4848,9 @@ function keepInView(position) {
 
 $("preview-play").addEventListener("click", togglePreview);
 $("preview-close").addEventListener("click", closePreview);
+$("preview-actions").addEventListener("click", toggleTimeline);
 $("preview-scrub").addEventListener("input", (event) => {
-  if (!preview.timeline) return;
-  playPreview(false);
-  preview.time = (Number(event.target.value) / 1000) * preview.timeline.duration;
-  showPreviewFrame(true);
+  if (preview.timeline) seekPreview((Number(event.target.value) / 1000) * preview.timeline.duration);
 });
 document.querySelectorAll("#preview-bar [data-speed]").forEach((button) =>
   button.addEventListener("click", () => {
@@ -4871,6 +4923,7 @@ function searchActions() {
     importKml("plan");
   });
   add("cloud", "Sincronización con el teléfono", "github token qr conectar", () => $("sync-chip").click());
+  add("ai", "Asistentes de IA (Claude)", "mcp claude chatgpt inteligencia artificial conector extension", () => openAiDialog());
   add("fit", current ? "Ver toda la misión" : "Ver todas las misiones", "encuadrar zoom", () => $("tool-fit").click());
   add("gps", "Ir a mi ubicación", "gps donde estoy", () => $("tool-locate").click());
   add("camera", photoMarkers ? "Esconder los puntos de las fotos" : "Ver los puntos de las fotos", "fotos marcas", () => setPhotoMarkers(!photoMarkers));
@@ -5073,6 +5126,8 @@ let syncing = false;
 let syncAgain = false;
 let lastSync = 0;
 let lastError = "";
+/** { id, componentId } de un enlace #m/… a una misión que llega con la próxima sincronización. */
+let pendingLink = null;
 
 function setChip(kind, label) {
   const chip = $("sync-chip");
@@ -5101,6 +5156,17 @@ async function runSync() {
     lastSync = Date.now();
     lastError = "";
     setChip("ok", "Sincronizado");
+    if (pendingLink) {
+      // La misión de un enlace (del asistente de IA o del teléfono) que todavía no estaba aquí.
+      const { id, componentId } = pendingLink;
+      pendingLink = null;
+      if (state.missions[id]) {
+        if (current) closeEditor();
+        openPlan(id, null, componentId);
+      } else {
+        toast("No se encontró la misión del enlace", true);
+      }
+    }
     if (!current) {
       renderList();
     } else {
@@ -5243,12 +5309,73 @@ setInterval(() => {
   if (document.visibilityState === "visible") scheduleSync(0);
 }, 60000);
 
+// ---------- Asistentes de IA (el conector MCP de mcp/) ----------
+
+const aiDialog = $("ai-dialog");
+
+function openAiDialog() {
+  for (const open of document.querySelectorAll("dialog[open]")) open.close();
+  $("layer-menu").hidden = true;
+  $("ai-copy-token").hidden = !token;
+  $("ai-no-token").hidden = Boolean(token);
+  aiDialog.showModal();
+  fetch("mcp/version.json", { cache: "no-store" })
+    .then((response) => (response.ok ? response.json() : null))
+    .then((info) => ($("ai-version").textContent = info?.version ? `versión ${info.version}` : ""))
+    .catch(() => {});
+}
+
+$("layer-ai").addEventListener("click", () => openAiDialog());
+$("ai-copy-token").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(token);
+    toast("Token copiado: pégalo en Claude cuando lo pida");
+  } catch {
+    toast("No se pudo copiar el token", true);
+  }
+});
+$("ai-connect").addEventListener("click", (event) => {
+  event.preventDefault();
+  aiDialog.close();
+  $("sync-chip").click();
+});
+
+/**
+ * Lo que pide la dirección: #m/<misión>[/<componente>] (los enlaces que da el asistente de IA) o
+ * #asistentes. Una misión que todavía no está aquí se abre al terminar de sincronizar.
+ */
+function openFromHash() {
+  if (location.hash === "#asistentes") {
+    history.replaceState(null, "", current ? `#m/${current.id}` : location.pathname);
+    openAiDialog();
+    return true;
+  }
+  const [, id, componentId] = location.hash.match(/^#m\/([^/]+)(?:\/(.+))?$/) ?? [];
+  if (!id) return false;
+  if (state.missions[id]) {
+    if (current?.id === id) showView(componentId ?? null);
+    else {
+      if (current) closeEditor();
+      openPlan(id, null, componentId);
+    }
+    return true;
+  }
+  if (!token) {
+    toast("Esa misión no está en este navegador: conecta el teléfono para traerla de GitHub", true);
+    return false;
+  }
+  pendingLink = { id, componentId };
+  return false;
+}
+
+window.addEventListener("hashchange", () => {
+  if (!openFromHash() && pendingLink) scheduleSync(0);
+});
+
 // ---------- Inicio ----------
 
 renderList();
-const [, fromHash, componentFromHash] = location.hash.match(/^#m\/([^/]+)(?:\/(.+))?$/) ?? [];
 map.setView(DEFAULT_VIEW.center, DEFAULT_VIEW.zoom);
-if (fromHash && state.missions[fromHash]) openPlan(fromHash, null, componentFromHash);
-else if (Object.keys(state.missions).length) fitAll();
+if (!openFromHash() && Object.keys(state.missions).length) fitAll();
 if (token) runSync();
 else setChip("off", "Conectar teléfono");

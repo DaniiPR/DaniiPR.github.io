@@ -864,13 +864,14 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
 
   /** Si el dron se sale de la parte libre, trae la vista hasta él, como en el mapa. */
   function keepInView() {
-    if (pan || touching) return;
+    // Con todo a la vista no hace falta.
+    if (!moved || pan || touching) return;
     camera.updateMatrixWorld();
     const p = world.at.clone().project(camera);
     const [px, py] = [((p.x + 1) / 2) * size.width, ((1 - p.y) / 2) * size.height];
     const area = free();
-    const margin = 16;
-    const inside = p.z < 1 && px > area.left + margin && px < area.left + area.width - margin && py > area.top + margin && py < area.top + area.height - margin;
+    const [mx, my] = [Math.min(48, area.width / 5), Math.min(72, area.height / 5)];
+    const inside = p.z < 1 && px > area.left + mx && px < area.left + area.width - mx && py > area.top + my && py < area.top + area.height - my;
     if (!inside) pan = { move: world.at.clone().sub(controls.target), start: performance.now(), done: 0 };
   }
   let pan = null;
@@ -909,15 +910,6 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
   function fit() {
     if (!world) return;
     moved = false;
-    const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < world.framed.length; i += 3) {
-      for (let k = 0; k < 3; k++) {
-        box[k] = Math.min(box[k], world.framed[i + k]);
-        box[k + 3] = Math.max(box[k + 3], world.framed[i + k]);
-      }
-    }
-    if (!Number.isFinite(box[0])) box.splice(0, 6, -10, 0, -10, 10, 20, 10);
-    const center = new Vector3((box[0] + box[3]) / 2, (box[1] + box[4]) / 2, (box[2] + box[5]) / 2);
     const area = free();
     // Lo que se ve a cada lado del centro a 1 m, sin contar un margen ni, arriba, los datos y los números.
     const unit = Math.tan(rad(VIEW_FOV) / 2) / (size.height / 2);
@@ -928,25 +920,29 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
     const back = new Vector3(Math.sin(azimuth) * Math.cos(tilt), Math.sin(tilt), Math.cos(azimuth) * Math.cos(tilt));
     const right = new Vector3(Math.cos(azimuth), 0, -Math.sin(azimuth));
     const up = new Vector3().crossVectors(back, right);
-    // El medio de la ruta tal como se ve desde ahí, que no es el de la caja.
-    const p = new Vector3();
-    const seen = [0, 0, 0, 0];
-    for (let i = 0; i < world.framed.length; i += 3) {
-      p.fromArray(world.framed, i).sub(center);
-      const [x, y] = [p.dot(right), p.dot(up)];
-      seen.splice(0, 4, Math.min(seen[0], x), Math.min(seen[1], y), Math.max(seen[2], x), Math.max(seen[3], y));
-    }
-    center.addScaledVector(right, (seen[0] + seen[2]) / 2).addScaledVector(up, (seen[1] + seen[3]) / 2);
-    // La distancia más corta con la que toda la ruta cae dentro.
-    let distance = 25;
-    for (let i = 0; i < world.framed.length; i += 3) {
-      p.fromArray(world.framed, i).sub(center);
-      distance = Math.max(distance, p.dot(back) + Math.abs(p.dot(right)) / across, p.dot(back) + Math.abs(p.dot(up)) / half);
-    }
+    // De lejos y al centro, y de ahí se corrige: lo de adelante se ve más grande que lo de atrás.
+    const target = new Vector3();
+    let distance = world.reach * 4;
     // Un poco más abajo que el medio de la pantalla: arriba van los datos.
-    center.addScaledVector(up, ((above - below) / 2) * unit * distance);
-    controls.target.copy(center);
-    camera.position.copy(center).addScaledVector(back, distance);
+    const middle = (-(above - below) / 2) * unit;
+    const p = new Vector3();
+    for (let n = 0; n < 12; n++) {
+      const seen = [Infinity, Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < world.framed.length; i += 3) {
+        p.fromArray(world.framed, i).sub(target);
+        const depth = Math.max(1, distance - p.dot(back));
+        const [x, y] = [p.dot(right) / depth, p.dot(up) / depth];
+        seen[0] = Math.min(seen[0], x);
+        seen[1] = Math.min(seen[1], y);
+        seen[2] = Math.max(seen[2], x);
+        seen[3] = Math.max(seen[3], y);
+      }
+      if (!Number.isFinite(seen[0])) break;
+      target.addScaledVector(right, ((seen[0] + seen[2]) / 2) * distance).addScaledVector(up, ((seen[1] + seen[3]) / 2 - middle) * distance);
+      distance = Math.max(25, distance * Math.max((seen[2] - seen[0]) / (2 * across), (seen[3] - seen[1]) / (2 * half)));
+    }
+    controls.target.copy(target);
+    camera.position.copy(target).addScaledVector(back, distance);
     controls.update();
     redraw();
   }

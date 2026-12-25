@@ -24,6 +24,7 @@
   </head>
   <body>
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <defs><linearGradient id="preview-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" /><stop offset="1" /></linearGradient></defs>
       <symbol id="i-grid" viewBox="0 0 24 24"><path d="M20,2H4c-1.1,0 -2,0.9 -2,2v16c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2zM8,20H4v-4h4v4zM8,14H4v-4h4v4zM8,8H4V4h4v4zM14,20h-4v-4h4v4zM14,14h-4v-4h4v4zM14,8h-4V4h4v4zM20,20h-4v-4h4v4zM20,14h-4v-4h4v4zM20,8h-4V4h4v4z" /></symbol>
       <symbol id="i-orbit" viewBox="0 0 24 24"><path d="M12,6v3l4,-4 -4,-4v3c-4.42,0 -8,3.58 -8,8 0,1.57 0.46,3.03 1.24,4.26L6.7,14.8c-0.45,-0.83 -0.7,-1.79 -0.7,-2.8 0,-3.31 2.69,-6 6,-6zM18.76,7.74L17.3,9.2c0.44,0.84 0.7,1.79 0.7,2.8 0,3.31 -2.69,6 -6,6v-3l-4,4 4,4v-3c4.42,0 8,-3.58 8,-8 0,-1.57 -0.46,-3.03 -1.24,-4.26z" /></symbol>
       <symbol id="i-upload" viewBox="0 0 24 24"><path d="M9,16h6v-6h4l-7,-7 -7,7h4zM5,18h14v2H5z" /></symbol>
@@ -55,6 +56,7 @@
       <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6,19h4V5H6v14zM14,5v14h4V5h-4z" /></symbol>
       <symbol id="i-play" viewBox="0 0 24 24"><path d="M8,5.14v13.72c0,0.79 0.87,1.27 1.54,0.84l10.78,-6.86c0.62,-0.39 0.62,-1.29 0,-1.68L9.54,4.3C8.87,3.87 8,4.35 8,5.14z" /></symbol>
       <symbol id="i-commands" viewBox="0 0 24 24"><path d="M3,5.5l3.5,-2.2v4.4zM3,12l3.5,-2.2v4.4zM3,18.5l3.5,-2.2v4.4z" /><path d="M9.5,5.5H21M9.5,12H21M9.5,18.5H17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></symbol>
+      <symbol id="i-timeline" viewBox="0 0 24 24"><path d="M3,4h9v4H3zM8,10h13v4H8zM3,16h7v4H3zM12,16h6v4h-6z" /></symbol>
       <symbol id="i-zone" viewBox="0 0 24 24"><path d="M12,3a9,9 0,1 1,0 18a9,9 0,1 1,0 -18zM5.8,5.8L18.2,18.2" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" /></symbol>
       <symbol id="i-video" viewBox="0 0 24 24"><path d="M17,10.5V7c0,-0.55 -0.45,-1 -1,-1H4c-0.55,0 -1,0.45 -1,1v10c0,0.55 0.45,1 1,1h12c0.55,0 1,-0.45 1,-1v-3.5l4,4v-11l-4,4z" /></symbol>
       <symbol id="i-stop" viewBox="0 0 24 24"><path d="M6,6h12v12H6z" /></symbol>
@@ -67,6 +69,7 @@
       <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5" /><path d="M12,1.5v3M12,19.5v3M1.5,12h3M19.5,12h3M4.6,4.6l2.1,2.1M17.3,17.3l2.1,2.1M4.6,19.4l2.1,-2.1M17.3,6.7l2.1,-2.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></symbol>
       <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12,3c-4.97,0 -9,4.03 -9,9s4.03,9 9,9 9,-4.03 9,-9c0,-0.46 -0.04,-0.92 -0.1,-1.36 -0.98,1.37 -2.58,2.26 -4.4,2.26 -2.98,0 -5.4,-2.42 -5.4,-5.4 0,-1.81 0.89,-3.42 2.26,-4.4C12.92,3.04 12.46,3 12,3z" /></symbol>
       <symbol id="i-theme" viewBox="0 0 24 24"><path d="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM12,20V4c4.42,0 8,3.58 8,8s-3.58,8 -8,8z" /></symbol>
+      <symbol id="i-ai" viewBox="0 0 24 24"><path d="M19,9l1.25,-2.75L23,5l-2.75,-1.25L19,1l-1.25,2.75L15,5l2.75,1.25L19,9zM11.5,9.5L9,4L6.5,9.5L1,12l5.5,2.5L9,20l2.5,-5.5L17,12L11.5,9.5zM19,15l-1.25,2.75L15,19l2.75,1.25L19,23l1.25,-2.75L23,19l-2.75,-1.25L19,15z" /></symbol>
       <symbol id="i-move" viewBox="0 0 24 24"><path d="M10,9h4V6h3l-5,-5 -5,5h3v3zM9,10H6V7l-5,5 5,5v-3h3v-4zM23,12l-5,-5v3h-3v4h3v3l5,-5zM14,15h-4v3H7l5,5 5,-5h-3v-3z" /></symbol>
     </svg>
 
@@ -161,7 +164,7 @@
         <button id="tool-fit" class="tool" type="button" title="Ver toda la misión"><svg><use href="#i-fit" /></svg></button>
         <button id="tool-locate" class="tool" type="button" title="Ir a mi ubicación"><svg><use href="#i-gps" /></svg></button>
         <button id="tool-photos" class="tool" type="button" title="Ver dónde se toma cada foto" aria-label="Puntos de las fotos"><svg><use href="#i-camera" /></svg></button>
-        <button id="tool-layers" class="tool" type="button" title="Capas del mapa y tema"><svg><use href="#i-labels" /></svg></button>
+        <button id="tool-layers" class="tool" type="button" title="Capas del mapa, tema y asistentes de IA"><svg><use href="#i-labels" /></svg></button>
       </div>
       <div id="layer-menu" class="layer-menu" hidden>
         <div class="menu-title">Imágenes satelitales</div>
@@ -174,6 +177,8 @@
         <button type="button" data-theme-choice="system"><span class="check"></span>Sistema<svg><use href="#i-theme" /></svg></button>
         <button type="button" data-theme-choice="light"><span class="check"></span>Claro<svg><use href="#i-sun" /></svg></button>
         <button type="button" data-theme-choice="dark"><span class="check"></span>Oscuro<svg><use href="#i-moon" /></svg></button>
+        <div class="menu-sep"></div>
+        <button type="button" id="layer-ai"><svg class="lead"><use href="#i-ai" /></svg>Asistentes de IA</button>
       </div>
     </div>
 
@@ -196,11 +201,12 @@
         </div>
         <!-- La altura del dron a lo largo del vuelo; encima va el control para ir a otro momento. -->
         <div id="preview-profile" class="preview-profile">
-          <svg class="rest" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true"><path class="area" /><path class="line" /></svg>
-          <svg class="flown" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
-            <defs><linearGradient id="preview-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" /><stop offset="1" /></linearGradient></defs>
-            <path class="area" /><path class="line" />
-          </svg>
+          <div id="preview-graph" class="preview-graph">
+            <svg class="rest" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true"><path class="area" /><path class="line" /></svg>
+            <svg class="flown" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+              <path class="area" /><path class="line" />
+            </svg>
+          </div>
           <span id="preview-highest" class="highest"></span>
           <span class="cursor"></span>
           <input id="preview-scrub" type="range" min="0" max="1000" step="1" value="0" aria-label="Momento del vuelo" />
@@ -213,7 +219,10 @@
         <button type="button" data-speed="30">×30</button>
         <button type="button" data-speed="100">×100</button>
       </div>
+      <button id="preview-actions" class="icon-button" type="button" title="Línea de tiempo: vuelo, rumbo, cámara y fotos" aria-label="Línea de tiempo" aria-controls="preview-timeline"><svg><use href="#i-timeline" /></svg></button>
       <button id="preview-close" class="icon-button" type="button" title="Cerrar la vista previa (Esc)" aria-label="Cerrar la vista previa"><svg><use href="#i-close" /></svg></button>
+      <!-- Lo que hace el dron en cada momento (timeline.js). -->
+      <div id="preview-timeline" class="preview-timeline" hidden></div>
     </div>
     <div id="toast" class="toast" hidden></div>
 
@@ -240,6 +249,7 @@
           <input id="token-input" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…" />
         </label>
         <p class="fine">El token se guarda solo en este navegador. No se sube a ningún sitio más que a GitHub.</p>
+        <p class="fine">Con el mismo token, Claude puede crear y cambiar tus misiones: <a href="#asistentes">Asistentes de IA</a>.</p>
         <button id="token-qr-button" class="button outline small qr-button" type="button" hidden>
           <svg><use href="#i-qr" /></svg><span>Mostrar QR para el teléfono</span>
         </button>
@@ -259,6 +269,50 @@
           <span class="spacer"></span>
           <button class="button text" value="cancel" type="submit" formnovalidate>Cancelar</button>
           <button id="token-save" class="button primary" type="button">Conectar</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Asistentes de IA: el conector MCP (mcp/) para Claude y otros -->
+    <dialog id="ai-dialog" class="dialog ai-dialog">
+      <form method="dialog">
+        <header>
+          <svg class="dialog-icon"><use href="#i-ai" /></svg>
+          <h2>Asistentes de IA</h2>
+        </header>
+        <p>
+          Conecta Claude con tus misiones, como el conector de Dronelink. Pídele, por ejemplo, <i>«haz un mapa de la finca
+          en 18.22, -66.06 de 200 × 120 m a 60 m, con 80 % de traslape»</i> o <i>«¿cuánto dura Efrain y cuántas fotos
+          toma?»</i>. Lo que crea o cambia aparece aquí y en el teléfono al sincronizar. No puede borrar misiones ni volar.
+        </p>
+        <div class="ai-section">Claude Desktop (Windows o Mac)</div>
+        <ol class="steps">
+          <li>
+            <a class="button outline small" href="mcp/mini4pro.mcpb" download><svg><use href="#i-download" /></svg><span>Descargar la extensión</span></a>
+            <span id="ai-version" class="ai-version"></span>
+          </li>
+          <li>Ábrela con doble clic (o arrástrala a la ventana de Claude) y pulsa <b>Instalar</b>.</li>
+          <li>
+            Cuando pida el <b>Token de GitHub</b>, pega el mismo de la sincronización.
+            <button id="ai-copy-token" class="button outline small ai-inline" type="button"><svg><use href="#i-copy" /></svg><span>Copiar mi token</span></button>
+            <span id="ai-no-token">Primero <a href="#" id="ai-connect">conecta el teléfono</a> para tener uno.</span>
+          </li>
+          <li>En un chat nuevo de Claude, pide lo que quieras de tus misiones.</li>
+        </ol>
+        <p class="fine">
+          Claude guarda el token en el llavero de tu computadora. Si solo quieres que vea y estime, apaga <b>Permitir
+          cambios</b> en Ajustes → Extensiones → Mini4Pro.
+        </p>
+        <details class="ai-more">
+          <summary>Claude Code, VS Code y otros clientes MCP</summary>
+          <p>Con Node.js y la extensión descomprimida (es un zip):</p>
+          <pre><code>claude mcp add mini4pro --env GITHUB_TOKEN=&lt;token&gt; -- node &lt;carpeta&gt;/mini4pro/mcp/server.mjs</code></pre>
+          <p class="fine">Más detalles en <a href="https://github.com/DaniiPR/DaniiPR.github.io/tree/main/mini4pro/mcp" target="_blank" rel="noopener">mini4pro/mcp/README.md</a>.</p>
+        </details>
+        <p class="fine">En el teléfono y en claude.ai todavía no: necesitan el conector en un servidor de internet.</p>
+        <div class="dialog-actions">
+          <span class="spacer"></span>
+          <button class="button primary" value="cancel" type="submit" autofocus>Listo</button>
         </div>
       </form>
     </dialog>

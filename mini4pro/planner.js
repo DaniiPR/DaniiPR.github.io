@@ -3554,6 +3554,9 @@ export const FlightPreview = {
     const segments = [];
     // Cada foto, en orden: {time, position}.
     const shots = [];
+    // Mientras graba: {t0, t1}.
+    const videos = [];
+    const record = (from) => time > from && videos.push({ t0: from, t1: time });
     let time = 0;
     // El ángulo de la cámara ahora: el piloto automático lo pone antes de ir hacia cada componente.
     let gimbal = 0;
@@ -3596,6 +3599,7 @@ export const FlightPreview = {
       gimbal = FlightPreview.initialGimbal(component);
       if (here) transit(here, points[0], `Hacia ${label}`, item.approach?.via ?? []);
       const info = { label, kind: "route", component };
+      const arrived = time;
       if (component.type === "facade") {
         // De parada en parada, mirando a la cara, con la foto quieto en cada una y los tiempos con
         // los que lo vuela el piloto automático.
@@ -3614,20 +3618,30 @@ export const FlightPreview = {
       } else if (component.type === "commands") {
         // Uno tras otro, quieto en el punto: espera, fotos, giros y cambios de altura.
         let at = points[0];
+        // Desde cuándo graba (null si no). Una foto o el final del componente lo cortan.
+        let recording = null;
+        const stop = () => {
+          if (recording !== null) record(recording);
+          recording = null;
+        };
         for (const command of component.commands) {
-          if (command.type === "wait") push(at, at, Math.max(0, command.value), info);
+          if (command.type === "wait") push(at, at, Math.max(0, command.value), { ...info, note: "Espera" });
           else if (command.type === "photo") {
+            stop();
             const start = time;
-            push(at, at, photoSeconds(component.photoSize), { ...info, kind: "shot" });
+            push(at, at, photoSeconds(component.photoSize), { ...info, kind: "shot", note: "Foto" });
             shoot(1, at.position, start);
-          } else if (command.type === "gimbal") gimbal = Math.min(30, Math.max(-90, command.value));
-          else if (command.type === "heading") push(at, at, TURN_SECONDS, { ...info, spinTo: command.value });
+          } else if (command.type === "videoStart") recording ??= time;
+          else if (command.type === "videoStop") stop();
+          else if (command.type === "gimbal") gimbal = Math.min(30, Math.max(-90, command.value));
+          else if (command.type === "heading") push(at, at, TURN_SECONDS, { ...info, spinTo: command.value, note: `Gira al ${compass(command.value)}` });
           else if (command.type === "altitude") {
             const to = { ...at, altitude: command.value };
-            push(at, to, Math.abs(command.value - at.altitude) / VERTICAL_SPEED, info);
+            push(at, to, Math.abs(command.value - at.altitude) / VERTICAL_SPEED, { ...info, note: `${command.value > at.altitude ? "Sube" : "Baja"} a ${num(command.value)} m` });
             at = to;
           }
         }
+        stop();
         points[points.length - 1] = at;
       } else if (points.length === 1) {
         // Una foto o una panorámica: quieto en el punto (la panorámica da la vuelta).
@@ -3700,6 +3714,7 @@ export const FlightPreview = {
           for (let k = 0; k < p.shots; k++) shots.push({ time: t, position: p.position });
         }
       }
+      if (component.captureMode === "video") record(arrived);
       here = points.at(-1);
     }
     if (here && result.home) {
@@ -3745,7 +3760,7 @@ export const FlightPreview = {
       // La panorámica (sin ser angular o vertical) gira entera.
       segment.turn = segment.kind === "shot" && c.type === "pano" && c.panoType !== "vertical" ? 360 : 0;
     }
-    return { duration: time, segments, photoCount: result.photoCount, takeoff: result.takeoff, shots };
+    return { duration: time, segments, photoCount: result.photoCount, takeoff: result.takeoff, shots, videos };
   },
 
   /** El ángulo con el que la cámara llega a un componente. Igual que initialGimbal en Autopilot.kt. */
@@ -3849,6 +3864,94 @@ export const FlightPreview = {
     return lo;
   },
 };
+
+/**
+ * Lo que hace el dron en cada momento de la vista previa, por filas, como la línea de tiempo de
+ * «Mission Preview» de Dronelink. Cada bloque va de `t0` a `t1` segundos.
+ */
+export const FlightActions = {
+  of(timeline) {
+    const motion = [];
+    const heading = [];
+    const gimbal = [];
+    /** Alarga el último bloque de `row` si sigue lo mismo (`same`) o agrega uno. */
+    const extend = (row, segment, same, next) => {
+      const last = row.at(-1);
+      if (last && last.t1 >= segment.t0 - 1e-6 && same(last)) Object.assign(last, { ...next, t0: last.t0, from: last.from });
+      else row.push(next);
+    };
+    for (const s of timeline.segments) {
+      const { t0, t1 } = s;
+      const c = s.component ?? null;
+      const transit = s.kind === "transit";
+      const label = s.note ?? s.label;
+      extend(motion, s, (last) => last.label === label && last.component === c, {
+        t0,
+        t1,
+        kind: transit ? "transit" : "route",
+        label,
+        // En los comandos, de qué componente es cada uno.
+        of: s.note ? s.label : null,
+        component: c,
+        from: s.from.altitude,
+        to: s.to.altitude,
+      });
+
+      // Hacia dónde mira: quieto en un rumbo, girando en el lugar, o girando mientras vuela.
+      const orbit = !transit && c?.type === "orbit";
+      if (orbit || (s.kind === "shot" && s.turn)) {
+        const text = orbit ? { center: "Mira al centro", outward: "Mira hacia afuera", backward: "Mira hacia atrás", custom: `Mira al ${compass(c.headingAngle ?? 0)}` }[c.heading] ?? "Mira adelante" : "Da la vuelta";
+        extend(heading, s, (last) => last.component === c && last.kind === "sweep", { t0, t1, kind: "sweep", label: text, component: c });
+      } else if (Math.abs(s.turn) >= 5) {
+        const to = Geo.normalize(s.heading + s.turn);
+        heading.push({ t0, t1, kind: "turn", label: `Gira a ${headingText(to)}`, to });
+      } else {
+        const to = Geo.normalize(s.heading);
+        extend(heading, s, (last) => last.kind === "hold" && Math.abs(angleDifference(last.to, to)) < 1, { t0, t1, kind: "hold", label: headingText(to), to });
+      }
+
+      // El ángulo de la cámara, que en una órbita o una panorámica cambia mientras vuela.
+      const at = (t) => FlightPreview.at(timeline, t).pitch;
+      const pano = s.kind === "shot" && c?.type === "pano";
+      const angles = pano ? PanoPlan.shots(c.panoType, c.heading, c.gimbalPitch).map((shot) => shot.pitch) : [at(t0 + 1e-6), at(t1 - 1e-6)];
+      const [from, to] = pano ? [Math.max(...angles), Math.min(...angles)] : angles;
+      const steady = Math.abs(from - to) < 0.5;
+      extend(gimbal, s, (last) => (steady ? last.steady && Math.abs(last.to - to) < 0.5 : !last.steady && last.component === c), { t0, t1, steady, component: c, from, to });
+    }
+    for (const g of gimbal) g.label = Math.round(g.from) === Math.round(g.to) ? `${num(g.to)}°` : `${num(g.from)}° → ${num(g.to)}°`;
+
+    // Las fotos, juntas por componente: cuántas y cada cuánto.
+    const captures = [];
+    let k = 0;
+    for (const { t0, shots } of motionShots(timeline, motion)) {
+      const times = [...new Set(shots.map((shot) => Math.round(shot.time * 100) / 100))];
+      const gaps = times.slice(1).map((t, i) => t - times[i]).sort((a, b) => a - b);
+      const every = gaps.length > 1 ? gaps[gaps.length >> 1] : null;
+      const text = `${shots.length} ${shots.length === 1 ? "foto" : "fotos"}`;
+      captures.push({ t0: Math.min(t0, shots[0].time), t1: shots.at(-1).time, kind: "photo", first: k + 1, count: shots.length, every, label: every ? `${text} · cada ${num(every, 1)} s` : text });
+      k += shots.length;
+    }
+    for (const { t0, t1 } of timeline.videos) captures.push({ t0, t1, kind: "video", label: `Video · ${formatDuration(t1 - t0)}` });
+    captures.sort((a, b) => a.t0 - b.t0);
+    return { duration: timeline.duration, motion, heading, gimbal, captures, shots: timeline.shots.map((shot) => shot.time) };
+  },
+};
+
+/** Las fotos de cada componente, con el momento en que llega a él. */
+function motionShots(timeline, motion) {
+  const groups = [];
+  let k = 0;
+  for (const shot of timeline.shots) {
+    // La foto que cae justo entre dos bloques es del componente, no del tramo que llega a él.
+    while (k < motion.length - 1 && motion[k].t1 < shot.time + (motion[k].kind === "transit" ? 1e-6 : -1e-6)) k++;
+    const last = groups.at(-1);
+    if (last && last.component === motion[k].component) last.shots.push(shot);
+    else groups.push({ component: motion[k].component, t0: shot.time, shots: [shot] });
+  }
+  return groups;
+}
+
+const headingText = (heading) => `${compass(heading)} ${num(heading)}°`;
 
 /** La parte de cada foto de una panorámica en la que el dron gira; el resto se queda quieto. */
 const PANO_TURN = 0.5;

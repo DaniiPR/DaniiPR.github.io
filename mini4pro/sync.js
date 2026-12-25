@@ -2,9 +2,9 @@
 // la misma que lee la app del teléfono. El token se guarda solo en este navegador.
 import { normalizePlan, serializePlan } from "./planner.js?v=20261225r";
 
-const REPO = "DaniiPR/mini4pro-app";
-const BRANCH = "misiones";
-const FOLDER = "missions";
+export const REPO = "DaniiPR/mini4pro-app";
+export const BRANCH = "misiones";
+export const FOLDER = "missions";
 const API = "https://api.github.com";
 
 export const TOKEN_HELP_URL = "https://github.com/settings/personal-access-tokens/new";
@@ -29,8 +29,10 @@ function errorMessage(status, body) {
 }
 
 export class GitHubSync {
-  constructor(token) {
+  /** `repo`: otro repositorio solo para pruebas; la web y el teléfono usan siempre REPO. */
+  constructor(token, repo = REPO) {
     this.token = token;
+    this.repo = repo;
   }
 
   async request(path, options = {}) {
@@ -62,7 +64,7 @@ export class GitHubSync {
 
   /** Comprueba que el token puede leer la rama de misiones. */
   async check() {
-    await this.request(`/repos/${REPO}/branches/${BRANCH}`);
+    await this.request(`/repos/${this.repo}/branches/${BRANCH}`);
   }
 
   /**
@@ -73,7 +75,7 @@ export class GitHubSync {
   async list(known = {}) {
     let entries;
     try {
-      entries = await this.request(`/repos/${REPO}/contents/${FOLDER}?ref=${BRANCH}`);
+      entries = await this.request(`/repos/${this.repo}/contents/${FOLDER}?ref=${BRANCH}`);
     } catch (error) {
       if (error.status === 404) return [];
       throw error;
@@ -83,7 +85,7 @@ export class GitHubSync {
       files.map(async (file) => {
         const id = file.name.slice(0, -".json".length);
         if (known[id] === file.sha) return { id, sha: file.sha, mission: undefined };
-        const blob = await this.request(`/repos/${REPO}/git/blobs/${file.sha}`);
+        const blob = await this.request(`/repos/${this.repo}/git/blobs/${file.sha}`);
         try {
           return { id, sha: file.sha, mission: { ...normalizePlan(JSON.parse(decodeBase64(blob.content))), id } };
         } catch {
@@ -101,7 +103,7 @@ export class GitHubSync {
       branch: BRANCH,
       ...(sha ? { sha } : {}),
     };
-    const result = await this.request(`/repos/${REPO}/contents/${FOLDER}/${mission.id}.json`, {
+    const result = await this.request(`/repos/${this.repo}/contents/${FOLDER}/${mission.id}.json`, {
       method: "PUT",
       body: JSON.stringify(body),
     });
@@ -109,7 +111,7 @@ export class GitHubSync {
   }
 
   async remove(id, sha, name) {
-    await this.request(`/repos/${REPO}/contents/${FOLDER}/${id}.json`, {
+    await this.request(`/repos/${this.repo}/contents/${FOLDER}/${id}.json`, {
       method: "DELETE",
       body: JSON.stringify({ message: `Borra misión: ${name}`, sha, branch: BRANCH }),
     });
