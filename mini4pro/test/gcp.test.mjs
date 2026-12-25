@@ -174,6 +174,16 @@ test("deja fuera lo que no cuadra: repetido, lejos, otro dibujo, dos puntos, sin
   assert.deepEqual(judge(points, [...rings, reading(1, "h", { ring: [2.05, 3.05] })]), [null, null, null, null, null, "dibujo"]);
 });
 
+test("los números que una tapa o una rejilla pueden imitar solo valen si el dron dice que ahí está ese blanco", () => {
+  const cams = new Map([["a.jpg", camera()]]);
+  const center = { x: 2016, y: 1512 };
+  const known = [point(45, { position: ORIGIN })];
+  assert.deepEqual(judge(known, [reading(45, "a.jpg", center)], cams), [null]);
+  assert.deepEqual(judge(known, [reading(45, "a.jpg", center)]), ["común"]);
+  assert.deepEqual(judge([], [reading(45, "a.jpg", center)], cams), ["común"]);
+  assert.deepEqual(judge([], [reading(45, "a.jpg", { ...center, confirmed: true })], cams), ["sin coordenadas"]);
+});
+
 test("un número sin coordenadas que sale lejos de las otras fotos tampoco convence", () => {
   const cams = new Map([["a", camera()], ["b", camera()], ["c", camera({ position: at(300, 0) })]]);
   const center = { x: 2016, y: 1512 };

@@ -3,7 +3,7 @@
 // para imprimirlos. Sin pantalla: los cálculos se prueban en Node.
 // Los puntos son [latitud, longitud]; las distancias en metros; los píxeles cuentan desde la esquina
 // de arriba a la izquierda (el centro del primer píxel es 0.5, 0.5), sin el giro del EXIF.
-import { CODES, SECTORS, codeOf, mirrorTarget } from "./cct.js";
+import { CODES, SECTORS, codeOf, lookalike, mirrorTarget } from "./cct.js";
 
 const rad = (d) => (d * Math.PI) / 180;
 const EARTH_RADIUS = 6371000;
@@ -300,9 +300,11 @@ const tolerance = (camera) => Math.max(20, 0.4 * camera.altitude);
  * - «repetido»: el mismo número dos veces en una foto;
  * - «dibujo»: su anillo tiene otras medidas que los demás;
  * - «lejos»: sale donde no puede estar ese blanco;
+ * - «común»: es de los números que una tapa, una rejilla o una rueda pueden imitar (ver lookalike), y no hay
+ *   coordenadas ni posición del dron que digan que ahí está ese blanco;
  * - «dos puntos»: dos puntos medidos tienen ese número;
  * - «sin coordenadas»: ningún punto lo tiene.
- * Las que se confirmaron, movieron o pusieron a mano no se dudan por lejos ni por dibujo.
+ * Las que se confirmaron, movieron o pusieron a mano no se dudan por lejos, por común ni por dibujo.
  */
 export function judgeReadings(points, readings, cameras, twins = new Set()) {
   const byTarget = pointsByTarget(points);
@@ -338,6 +340,8 @@ export function judgeReadings(points, readings, cameras, twins = new Set()) {
         if (all.length >= 3 && metersBetween(g.ground, [median(all.map((o) => o[0])), median(all.map((o) => o[1]))]) > g.limit) problem = "lejos";
       }
     }
+    const placed = g && byTarget.get(r.target)?.position;
+    if (!problem && !r.confirmed && !placed && lookalike(codeOf(r.target))) problem = "común";
     if (!problem && twice.has(r.target)) problem = "dos puntos";
     if (!problem && !byTarget.has(r.target)) problem = "sin coordenadas";
     result.set(r.id, problem);
@@ -346,7 +350,7 @@ export function judgeReadings(points, readings, cameras, twins = new Set()) {
 }
 
 /** Problemas que se arreglan mirando la foto: esas lecturas van a «Por revisar». */
-export const TO_REVIEW = new Set(["repetido", "dibujo", "lejos"]);
+export const TO_REVIEW = new Set(["repetido", "dibujo", "lejos", "común"]);
 
 /** Los puntos por su número de blanco. Si dos traen el mismo, ninguno: no se sabe cuál es. */
 export function pointsByTarget(points) {

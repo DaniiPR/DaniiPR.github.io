@@ -70,8 +70,8 @@ export const LIMITS = {
   /** El círculo central más pequeño que se intenta leer (píxeles de diámetro). */
   minDiameter: 5.2,
   /** El anillo del código, en radios del círculo central: dónde empieza y cuánto mide de ancho. */
-  ringIn: [1.82, 2.75],
-  ringWidth: [0.86, 1.2],
+  ringIn: [1.82, 2.62],
+  ringWidth: [0.92, 1.2],
   /** Lo más inclinado: el lado corto de la elipse entre el largo (0.55 son unos 56°). */
   minAxisRatio: 0.55,
   /** Diferencia mínima entre el blanco y el negro (de 255). */
@@ -84,9 +84,10 @@ export const LIMITS = {
   minFirst: 0.84,
   /**
    * Parecido mínimo con el dibujo ya ajustado (sin contar el ruido de la foto) según el diámetro del
-   * círculo central: cuanto más grande sale el blanco, mejor tiene que calzar.
+   * círculo central: cuanto más grande sale el blanco, mejor tiene que calzar. Los de menos de 7 píxeles
+   * también piden más, porque con tan poco dibujo cualquier mancha se parece.
    */
-  minFit: [[6, 0.973], [14, 0.984], [24, 0.989]],
+  minFit: [[6, 0.98], [7, 0.976], [14, 0.984], [24, 0.989]],
   /** Lo más que se puede apartar un pedazo del blanco (en partes de la tinta), según el diámetro. */
   maxZone: [[6, 0.085], [8, 0.07], [14, 0.062]],
   /** Lo más que cada arco negro se puede pasar de sus 30° por sector (grados), según el diámetro. */
@@ -94,12 +95,24 @@ export const LIMITS = {
   /** Los dibujos fáciles de imitar (ver lookalike) piden más parecido. */
   minFitEasy: 0.99,
   minPatternEasy: 0.94,
+  /** Y su anillo tiene que empezar donde en los dos dibujos conocidos, con esta holgura y más si es pequeño. */
+  knownRings: [2, 2.5],
+  ringSlack: 0.08,
   /** Con menos de esto ni siquiera se propone para revisar. */
   minDoubt: 0.93,
   /** Cuánto mejor que un aro parejo tiene que ser el dibujo con sus sectores. */
   minPattern: 0.89,
   /** Lo lejos que queda el sector más dudoso del gris del medio (1 = negro o blanco perfecto). */
   minMargin: 0.8,
+  /** El halo más fuerte que deja la nitidez de una cámara, y desde qué tamaño se cuenta con él. */
+  maxHalo: 0.8,
+  minCamera: 8,
+  /** Lo más que el sol se come del borde de la tinta, y lo más que la tinta se corre al imprimir (píxeles). */
+  maxEaten: 1.3,
+  maxSpread: 0.6,
+  /** A un blanco grande que de más lejos se lee bien se le perdona pasarse esto de los límites de arriba. */
+  almostZone: 1.15,
+  almostFit: 0.01,
   /** De los 12 lados, cuántos tienen que tener papel blanco por fuera del anillo. */
   minSides: 8,
 };
@@ -121,6 +134,12 @@ const LEVEL_MAX = 24;
 const TILE = 8;
 /** Dónde queda el corte entre oscuro y claro, entre lo más oscuro y lo más claro de los alrededores. */
 const CUTS = [0.33, 0.5];
+/**
+ * Con una sombra encima, el papel en sombra queda más cerca de la tinta que del papel al sol: hace falta un
+ * corte más bajo. Solo donde hay tanto contraste como entre el papel al sol y la tinta.
+ */
+const SHADE_CUT = 0.2;
+const SHADE_CONTRAST = 130;
 
 // ---------- Imagen ----------
 
@@ -202,15 +221,15 @@ function cutTiles(img) {
   };
   lo = spread(lo, Math.min);
   hi = spread(hi, Math.max);
-  const cuts = CUTS.map((f) => {
+  const cuts = [...CUTS.map((f) => [f, LIMITS.minContrast]), [SHADE_CUT, SHADE_CONTRAST]].map(([f, least]) => {
     const out = new Uint8Array(tw * th);
     for (let i = 0; i < out.length; i++) {
       const range = hi[i] - lo[i];
-      out[i] = range < LIMITS.minContrast ? 0 : Math.round(lo[i] + range * f);
+      out[i] = range < least ? 0 : Math.round(lo[i] + range * f);
     }
     return out;
   });
-  return { tw, cuts };
+  return { tw, cuts, hi };
 }
 
 /**
@@ -352,6 +371,7 @@ function axes(vxx, vyy, vxy) {
 
 const RAY_COS = Array.from({ length: 16 }, (_, i) => Math.cos((i * TAU) / 16));
 const RAY_SIN = Array.from({ length: 16 }, (_, i) => Math.sin((i * TAU) / 16));
+const ringLight = new Float64Array(16);
 
 /**
  * Prueba rápida de una mancha: ¿tiene alrededor un anillo claro entero? Descarta casi todo lo que
@@ -377,15 +397,21 @@ function whiteRing(img, e, at) {
     const u = at * a * RAY_COS[i];
     const v = at * b * RAY_SIN[i];
     const value = sample(img, cx + u * c - v * s, cy + u * s + v * c);
+    ringLight[i] = value;
     if (value < min) min = value;
     if (value > max) max = value;
     sum += value;
   }
   const white = sum / 16;
   if (white - dark < LIMITS.minContrast * 0.6) return null;
-  if (min - dark >= 0.42 * (white - dark)) return { dark, white, uneven: max > 1.2 * min };
-  // Una sombra dura cruza el blanco: el lado oscuro del papel sigue siendo mucho más claro que la tinta.
-  return min - dark > 18 && min > 1.4 * dark ? { dark, white, uneven: true, harsh: true } : null;
+  // Una sombra deja un lado al sol y otro oscuro: al dar la vuelta, la luz cambia dos veces y no más.
+  const middle = (min + max) / 2;
+  let changes = 0;
+  for (let i = 0; i < 16; i++) if (ringLight[i] > middle !== ringLight[(i + 1) % 16] > middle) changes++;
+  const uneven = max > 1.2 * min && changes === 2;
+  if (min - dark >= 0.42 * (white - dark)) return { dark, white, uneven };
+  // Con una sombra dura el lado oscuro del papel sigue siendo mucho más claro que la tinta.
+  return uneven && min - dark > 18 && min > 1.4 * dark ? { dark, white, uneven, harsh: true } : null;
 }
 
 /** El más claro ([flip] 0) o el más oscuro (255) de los píxeles hasta [R] a cada lado, en un cuadro. */
@@ -432,7 +458,197 @@ function evenLight(img, cx, cy, reach, r) {
   const light = spreadLight(spreadLight(src, w, h, R, 0), w, h, R, 255);
   const data = new Uint8Array(w * h);
   for (let i = 0; i < data.length; i++) data[i] = Math.min(255, Math.round((200 * src[i]) / Math.max(1, light[i])));
-  return { data, w, h, x0, y0 };
+  return { data, w, h, x0, y0, src, light };
+}
+
+// ---------- Sombras ----------
+
+/**
+ * Una sombra que cruza el blanco, buscada en la luz de [patch]: una línea con un lado al sol y otro más
+ * oscuro. Da [ángulo hacia la sombra, distancia al centro, penumbra, luz que queda en la sombra], o null si la luz
+ * no se parece a eso.
+ */
+function findShadow({ light, w, h }, cx, cy, r) {
+  const step = Math.max(1, Math.round((r * 1.77) / 24));
+  const xs = [];
+  const ys = [];
+  const vs = [];
+  let sum = 0;
+  let sum2 = 0;
+  for (let y = Math.max(0, Math.floor(cy - r)); y < Math.min(h, cy + r); y += step) {
+    for (let x = Math.max(0, Math.floor(cx - r)); x < Math.min(w, cx + r); x += step) {
+      const dx = x + 0.5 - cx;
+      const dy = y + 0.5 - cy;
+      if (dx * dx + dy * dy > r * r) continue;
+      const v = light[y * w + x];
+      xs.push(dx);
+      ys.push(dy);
+      vs.push(v);
+      sum += v;
+      sum2 += v * v;
+    }
+  }
+  const n = vs.length;
+  const total = sum2 - (sum * sum) / n;
+  if (n < 30 || Math.sqrt(total / n) < 0.05 * (sum / n)) return null;
+  const BINS = 24;
+  let best = null;
+  const count = new Float64Array(BINS);
+  const add = new Float64Array(BINS);
+  for (let k = 0; k < 16; k++) {
+    const t = (k * Math.PI) / 16;
+    const c = Math.cos(t);
+    const s = Math.sin(t);
+    count.fill(0);
+    add.fill(0);
+    for (let i = 0; i < n; i++) {
+      const b = Math.min(BINS - 1, (((xs[i] * c + ys[i] * s) / r + 1) * 0.5 * BINS) | 0);
+      count[b]++;
+      add[b] += vs[i];
+    }
+    let n0 = 0;
+    let s0 = 0;
+    for (let b = 1; b < BINS; b++) {
+      n0 += count[b - 1];
+      s0 += add[b - 1];
+      if (n0 < 0.04 * n || n - n0 < 0.04 * n) continue;
+      const between = (s0 * s0) / n0 + ((sum - s0) * (sum - s0)) / (n - n0) - (sum * sum) / n;
+      if (best && between <= best.between) continue;
+      best = { between, t, d: ((2 * b) / BINS - 1) * r, before: s0 / n0, after: (sum - s0) / (n - n0) };
+    }
+  }
+  if (!best || best.between < 0.7 * total) return null;
+  const flipped = best.before < best.after;
+  const ratio = Math.min(best.before, best.after) / Math.max(best.before, best.after);
+  if (ratio > 0.88 || ratio < 0.12) return null;
+  return [flipped ? best.t + Math.PI : best.t, flipped ? -best.d : best.d, 1, ratio];
+}
+
+/** Afina la sombra para que [value] ≈ escala · [plain] · sombra (Levenberg-Marquardt). */
+function adjustShadow(n, dx, dy, value, plain, start, rounds) {
+  const run = (q, res) => {
+    let a = 0;
+    let b = 0;
+    const c = Math.cos(q[0]);
+    const s = Math.sin(q[0]);
+    for (let i = 0; i < n; i++) {
+      const m = plain[i] * (1 - (1 - q[3]) * edge((dx[i] * c + dy[i] * s - q[1]) / q[2]));
+      res[i] = m;
+      a += m * value[i];
+      b += m * m;
+    }
+    const k = a / b;
+    let sum = 0;
+    for (let i = 0; i < n; i++) {
+      res[i] = value[i] - k * res[i];
+      sum += res[i] * res[i];
+    }
+    return sum;
+  };
+  let q = [...start];
+  let res = new Float64Array(n);
+  let sum = run(q, res);
+  const trial = new Float64Array(n);
+  const J = q.map(() => new Float64Array(n));
+  const steps = [0.01, 0.05, 0.05, 0.01];
+  const A = new Float64Array(16);
+  const d = new Float64Array(4);
+  let lambda = 1e-3;
+  for (let round = 0; round < rounds; round++) {
+    for (let k = 0; k < 4; k++) {
+      const moved = [...q];
+      moved[k] += steps[k];
+      run(moved, trial);
+      for (let i = 0; i < n; i++) J[k][i] = (trial[i] - res[i]) / steps[k];
+    }
+    let better = false;
+    for (let attempt = 0; attempt < 5 && !better; attempt++) {
+      for (let a = 0; a < 4; a++) {
+        let g = 0;
+        for (let i = 0; i < n; i++) g -= J[a][i] * res[i];
+        d[a] = g;
+        for (let b = 0; b <= a; b++) {
+          let v = 0;
+          for (let i = 0; i < n; i++) v += J[a][i] * J[b][i];
+          A[a * 4 + b] = a === b ? v * (1 + lambda) + 1e-9 : v;
+        }
+      }
+      if (solve(A, d, 4)) {
+        const next = [q[0] + d[0], q[1] + d[1], Math.min(Math.max(q[2] + d[2], 0.3), 12), Math.min(Math.max(q[3] + d[3], 0.08), 1)];
+        const s = run(next, trial);
+        if (s < sum) {
+          better = s < sum * 0.9999;
+          q = next;
+          sum = s;
+          [res] = [Float64Array.from(trial)];
+          lambda /= 5;
+          if (!better) return q;
+        }
+      }
+      if (!better) lambda *= 6;
+    }
+    if (!better) break;
+  }
+  return q;
+}
+
+/**
+ * Lee un blanco que cruza una sombra: la busca en la luz del pedazo, la quita y lee. Con lo leído se sabe
+ * qué es tinta y qué es papel, así que la sombra se afina con la foto misma y se lee otra vez.
+ */
+function readShaded(patch, e) {
+  const { src, light, w, h, x0, y0 } = patch;
+  const cx = e.cx - x0;
+  const cy = e.cy - y0;
+  const r = 3.4 * e.a;
+  const found = findShadow(patch, cx, cy, r);
+  if (!found) return null;
+  // Los píxeles del blanco, no más de mil.
+  const step = Math.max(1, Math.round((r * 1.77) / 32));
+  const at = { n: 0, x: [], y: [] };
+  const dx = [];
+  const dy = [];
+  const lit = [];
+  const raw = [];
+  for (let y = 0; y < h; y += step) {
+    for (let x = 0; x < w; x += step) {
+      const u = x + 0.5 - cx;
+      const v = y + 0.5 - cy;
+      if (u * u + v * v > r * r) continue;
+      at.x.push(x + 0.5);
+      at.y.push(y + 0.5);
+      dx.push(u);
+      dy.push(v);
+      lit.push(light[y * w + x]);
+      raw.push(src[y * w + x]);
+    }
+  }
+  at.n = dx.length;
+  const black = new Float64Array(at.n);
+  let q = adjustShadow(at.n, dx, dy, lit, new Float64Array(at.n).fill(1), found, 6);
+  let best = null;
+  for (let pass = 0; pass < 3; pass++) {
+    const clear = { w, h, x0, y0, data: new Uint8Array(w * h) };
+    let top = 0;
+    for (let i = 0; i < at.n; i++) top = Math.max(top, lit[i]);
+    const c = Math.cos(q[0]);
+    const s = Math.sin(q[0]);
+    for (let y = 0, i = 0; y < h; y++) {
+      for (let x = 0; x < w; x++, i++) {
+        const left = 1 - (1 - q[3]) * edge(((x + 0.5 - cx) * c + (y + 0.5 - cy) * s - q[1]) / q[2]);
+        clear.data[i] = Math.min(255, Math.round((210 * src[i]) / (top * left)));
+      }
+    }
+    const reading = readPatch(clear, e);
+    if (!reading?.p) break;
+    if (!best || !reading.reason || reading.fit > best.reading.fit) best = { reading, patch: clear };
+    if (!reading.reason || reading.fit < 0.6) break;
+    draw(reading.p, reading.bits, at, black, false);
+    const ink = Math.min(0.97, reading.contrast / 210);
+    const plain = Float64Array.from(black, (k) => 1 - ink * k);
+    q = adjustShadow(at.n, dx, dy, raw, plain, q, 8);
+  }
+  return best;
 }
 
 /**
@@ -597,8 +813,10 @@ function edge(d) {
 /**
  * Parámetros del dibujo: centro (0, 1), cómo caen en la foto los ejes del papel (2 a 5: derecha y
  * arriba, por un radio del círculo central), dónde empieza el anillo (6), su ancho (7), el
- * desenfoque (8), la perspectiva (9 y 10: cuánto se achica hacia cada eje; 0 desde lejos) y lo que
- * los arcos negros se pasan de sus 30° por cada lado (11, en radianes; 0 en un blanco de verdad).
+ * desenfoque (8), la perspectiva (9 y 10: cuánto se achica hacia cada eje; 0 desde lejos), lo que
+ * los arcos negros se pasan de sus 30° por cada lado (11, en radianes; 0 en un blanco de verdad), el
+ * halo de la nitidez de la cámara (12, su fuerza, y 13, su ancho en píxeles) y cuánto se come el papel
+ * brillante del borde de la tinta (14, en radios).
  * Esta función va de un punto de la foto al papel, en radios del círculo central.
  */
 function toPaper(p) {
@@ -644,17 +862,36 @@ function solve(A, b, n) {
   return true;
 }
 
-/** Lo negro que es cada píxel de la muestra en el dibujo [p] (0 blanco, 1 negro). Con [dotOnly], solo el círculo. */
+let halo = new Float64Array(2048);
+
+/**
+ * Lo negro que es cada píxel de la muestra en el dibujo [p] (0 blanco, 1 negro). Con [dotOnly], solo el
+ * círculo. La cámara afila la foto al guardarla: junto a la tinta el papel sale más claro (menos que 0) y
+ * el borde de la tinta, más oscuro. Donde la foto ya está en el tope no se nota.
+ */
 function draw(p, bits, px, out, dotOnly) {
+  drawPlain(p, p[8], bits, px, out, dotOnly);
+  const h = p[12];
+  if (!(h > 0)) return;
+  if (halo.length < px.n) halo = new Float64Array(px.n);
+  drawPlain(p, Math.hypot(p[8], p[13]), bits, px, halo, dotOnly);
+  for (let i = 0; i < px.n; i++) {
+    const v = (1 + h) * out[i] - h * halo[i];
+    const seen = px.value ? px.value[i] : 128;
+    out[i] = v < 0 && seen >= 253 ? 0 : v > 1 && seen <= 3 ? 1 : v;
+  }
+}
+
+function drawPlain(p, blur, bits, px, out, dotOnly) {
   const det = p[2] * p[5] - p[4] * p[3];
   const i11 = p[5] / det;
   const i12 = -p[4] / det;
   const i21 = -p[3] / det;
   const i22 = p[2] / det;
-  const inv = 1 / p[8];
+  const inv = 1 / blur;
   const hx = p[9];
   const hy = p[10];
-  const wide = p[11];
+  const eaten = p[14] || 0;
   const { n, x, y } = px;
   for (let i = 0; i < n; i++) {
     const dx = x[i] - p[0];
@@ -671,9 +908,10 @@ function draw(p, bits, px, out, dotOnly) {
     const gx = ux * i11 + uy * i21;
     const gy = ux * i12 + uy * i22;
     const g = inv / Math.sqrt(gx * gx + gy * gy);
-    let black = edge((1 - r) * g);
+    let black = edge((1 - eaten - r) * g);
     if (!dotOnly && r > 1.2) {
-      const radial = edge((r - p[6]) * g) - edge((r - p[6] - p[7]) * g);
+      const wide = p[11] - eaten / r;
+      const radial = edge((r - p[6] - eaten) * g) - edge((r - p[6] - p[7] + eaten) * g);
       if (radial > 1e-4) {
         const tx = uy * i11 - ux * i21;
         const ty = uy * i12 - ux * i22;
@@ -779,7 +1017,7 @@ function adjust(px, bits, start, free, { rounds = 12, dotOnly = false } = {}) {
   draw(p, bits, px, black, dotOnly);
   let sum = fitLight(px, black, res);
   const size = Math.sqrt(Math.abs(p[2] * p[5] - p[3] * p[4]));
-  const steps = [0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02 / size, 0.02 / size, 0.02, 0.002, 0.002, 0.005];
+  const steps = [0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02 / size, 0.02 / size, 0.02, 0.002, 0.002, 0.005, 0.02, 0.05, 0.02 / size];
   let lambda = 1e-3;
   const A = new Float64Array(m * m);
   const B = new Float64Array(m * m);
@@ -819,6 +1057,11 @@ function adjust(px, bits, start, free, { rounds = 12, dotOnly = false } = {}) {
         q[7] = Math.min(Math.max(q[7], 0.4), 1.8);
         q[9] = Math.min(Math.max(q[9], -0.08), 0.08);
         q[10] = Math.min(Math.max(q[10], -0.08), 0.08);
+        if (q[12] > 0) {
+          q[12] = Math.min(Math.max(q[12], 0.01), LIMITS.maxHalo);
+          q[13] = Math.min(Math.max(q[13], 0.6), Math.max(2, 0.45 * size));
+          q[14] = Math.min(Math.max(q[14], -0.15), 0.15);
+        }
         draw(q, bits, px, tmp, dotOnly);
         const s = fitLight(px, tmp, trial);
         if (s < sum) {
@@ -992,18 +1235,31 @@ function readTarget(img, dot, levels, quick) {
   }
   if (!best || 1 - best.sum / flat < LIMITS.minFirst) return { reason: "forma" };
   best = { px, fit: adjust(px, bits, best.p, [6, 8], { rounds: 2 }) };
-  const reading = settle(img, best, bits, false);
-  // Desde cerca, o con el papel un poco doblado, el lado de allá sale más chico: se intenta otra vez con
-  // perspectiva. En los pequeños no se nota y solo daría más formas de equivocarse.
-  if (reading.reason && reading.p && reading.fit > 0.9 && reading.size >= 9) {
-    const again = settle(img, { px, fit: { p: reading.p, light: best.fit.light } }, reading.bits, true);
-    if (again.p && (!again.reason || again.fit > reading.fit)) return again;
-  }
+  let reading = settle(img, best, bits);
+  // Si se parece mucho pero no pasa, se intenta otra vez contando con lo que hace la cámara. En los
+  // pequeños casi no se nota y solo daría más formas de equivocarse.
+  const retry = (options) => {
+    const p = Float64Array.from({ length: 15 }, (_, k) => reading.p[k] ?? 0);
+    if (options.camera) {
+      p[7] = 1;
+      p[12] = 0.2;
+      p[13] = 1.5;
+    }
+    const again = settle(img, { px, fit: { p, light: best.fit.light } }, reading.bits, options);
+    if (again.p && (!again.reason || again.fit > reading.fit)) reading = again;
+  };
+  const close = () => reading.reason && reading.p && reading.fit > 0.9 && reading.target !== null;
+  if (close() && reading.size >= 9) retry({ perspective: true });
+  if (close() && reading.size >= LIMITS.minCamera) retry({ camera: true, perspective: reading.size >= 14 });
   return reading;
 }
 
-/** Afina el dibujo del todo, decidiendo otra vez los sectores en cada vuelta, y lo juzga. */
-function settle(img, start, bits, perspective) {
+/**
+ * Afina el dibujo del todo, decidiendo otra vez los sectores en cada vuelta, y lo juzga. Con [perspective], el
+ * lado de allá puede salir más chico; con [camera], se cuenta con el halo de la nitidez, con que el sol se come el
+ * borde de la tinta y con que el círculo puede traer una marca clara en el medio.
+ */
+function settle(img, start, bits, { perspective = false, camera = false } = {}) {
   let { px, fit } = start;
   let { p } = fit;
   let ink;
@@ -1016,6 +1272,7 @@ function settle(img, start, bits, perspective) {
     const tight = out - (1.2 * p[8]) / Math.sqrt(Math.abs(p[2] * p[5] - p[3] * p[4]));
     const cut = margin.filter(Boolean).length < 4;
     px = gather(img, p, out + 0.3, 1400, (qx, qy, r) => {
+      if (camera && r < 0.45) return false;
       if (r <= tight) return true;
       let t = Math.atan2(qy, qx);
       if (t < 0) t += TAU;
@@ -1024,7 +1281,8 @@ function settle(img, start, bits, perspective) {
     // Recortado justo no se ve dónde acaba el anillo: en los dibujos conocidos mide un radio de ancho.
     if (cut) p[7] = 1;
     const free = [0, 1, 2, 3, 4, 5, 6, 8];
-    if (!cut) free.push(7);
+    if (camera) free.push(12, 13, 14);
+    else if (!cut) free.push(7);
     if (perspective) free.push(9, 10);
     fit = adjust(px, bits, p, free, { rounds: pass ? 8 : 5 });
     p = fit.p;
@@ -1108,19 +1366,29 @@ function judge(img, { p, bits, ink, px, fit, flat }) {
   const fail = (reason) => ({ ...reading, reason });
   if (el.b / el.a < LIMITS.minAxisRatio || size < LIMITS.minDiameter) return fail("forma");
   // Con mucho sol lo blanco se come el borde de lo negro (menos de medio píxel): en los pequeños se nota.
-  const eaten = 1 / size;
+  // Si el dibujo ya cuenta con eso (p[14]), no hace falta holgura.
+  const eaten = p[12] > 0 ? 0 : 1 / size;
+  const bite = ((p[14] || 0) * size) / 2;
   if (p[6] < LIMITS.ringIn[0] || p[6] > LIMITS.ringIn[1] + eaten || p[7] < LIMITS.ringWidth[0] - eaten / 2 || p[7] > LIMITS.ringWidth[1]) return fail("forma");
+  if (bite > LIMITS.maxEaten || bite < -LIMITS.maxSpread) return fail("forma");
   if (ink.ink < LIMITS.minContrast) return fail("contraste");
   if (pattern < LIMITS.minPattern) return fail("forma");
   if (margin < LIMITS.minMargin) return fail("sectores");
   if (reading.target === null) return fail("código");
-  if (covered || zone > bySize(LIMITS.maxZone, size)) return fail("tapado");
-  if (fitness < bySize(LIMITS.minFit, size)) return fail("forma");
+  const dirty = zone / bySize(LIMITS.maxZone, size);
+  const short = bySize(LIMITS.minFit, size) - fitness;
+  // Le falta muy poco: si de más lejos se lee bien y sale el mismo número, vale (ver detect).
+  reading.almost = !covered && dirty < LIMITS.almostZone && short < LIMITS.almostFit;
+  if (covered || dirty > 1) return fail("tapado");
+  if (short > 0) return fail("forma");
   // Lo que cada arco negro se pasa de su sector, en grados. En otros dibujos (ruedas, ventiladores,
   // blancos de otra marca) los arcos no miden 30°.
   const wide = (Math.abs(adjust(px, bits, p, [0, 1, 2, 3, 4, 5, 6, 7, 8, 11], { rounds: 4 }).p[11]) * 180) / Math.PI;
   if (wide > bySize(LIMITS.maxWide, size)) return fail("forma");
-  if (lookalike(bits) && (fitness < LIMITS.minFitEasy || pattern < LIMITS.minPatternEasy)) return fail("forma");
+  if (lookalike(bits)) {
+    const off = Math.min(...LIMITS.knownRings.map((r) => Math.abs(p[6] - r)));
+    if (fitness < LIMITS.minFitEasy || pattern < LIMITS.minPatternEasy || off > LIMITS.ringSlack + 1.6 * eaten) return fail("forma");
+  }
   // Sin papel blanco por fuera del anillo, unas manchas al azar pueden parecer un blanco pequeño.
   if (sides < LIMITS.minSides) return fail("orilla");
   return reading;
@@ -1167,31 +1435,47 @@ function flip(gray) {
   for (let i = 0; i < gray.length; i++) gray[i] = 255 - gray[i];
 }
 
-/**
- * De una mancha con papel blanco alrededor a una lectura; null si el anillo no parece un código. Si la
- * luz cambia dentro del blanco y así no se lee, se intenta otra vez con la luz pareja.
- */
-function tryDot(img, e, levels) {
-  const dot = refineDot(img, e, levels) ?? (levels.harsh ? { ...e, blur: 0.7 } : null);
-  if (!dot) return null;
-  const again = whiteRing(img, dot, 1.5);
-  if (!again) return null;
-  const quick = quickRing(img, dot, again);
-  if (!quick) return null;
-  const reading = again.harsh ? null : readTarget(img, dot, again, quick);
-  if (!again.uneven || (reading && (!reading.reason || reading.reason === "código" || reading.reason === "borde"))) return reading;
-  const patch = evenLight(img, e.cx, e.cy, 4.2 * e.a + 3, 1.35 * e.a);
-  if (!patch) return reading;
+/** Lee el blanco en un pedazo de foto con la luz arreglada, a partir de la mancha del original. */
+function readPatch(patch, e) {
   const local = { ...e, cx: e.cx - patch.x0, cy: e.cy - patch.y0 };
   const flat = whiteRing(patch, local, 1.6);
   const spot = flat && !flat.harsh && refineDot(patch, local, flat);
   const ring = spot && whiteRing(patch, spot, 1.5);
   const code = ring && quickRing(patch, spot, ring);
-  const other = code && readTarget(patch, spot, ring, code);
-  if (!other?.p || (reading?.p && other.reason && other.fit <= reading.fit)) return reading;
-  other.p[0] += patch.x0;
-  other.p[1] += patch.y0;
-  return { ...other, shaded: true };
+  return code && readTarget(patch, spot, ring, code);
+}
+
+/**
+ * De una mancha con papel blanco alrededor a una lectura; null si el anillo no parece un código. Si la
+ * luz cambia dentro del blanco y así no se lee, se intenta otra vez con la luz pareja, y quitando la
+ * sombra si la hay.
+ */
+function tryDot(img, e, levels) {
+  const dot = refineDot(img, e, levels) ?? (levels.harsh ? { ...e, blur: 0.7 } : null);
+  if (!dot) return null;
+  const again = whiteRing(img, dot, 1.5);
+  const quick = again && quickRing(img, dot, again);
+  const reading = quick && !again.harsh ? readTarget(img, dot, again, quick) : null;
+  const settled = (r) => r && (!r.reason || r.reason === "código" || r.reason === "borde");
+  if (settled(reading)) return reading;
+  // La sombra puede cruzar cerca del círculo o solo el anillo: entonces se nota en el papel de afuera.
+  if (!levels.uneven && !again?.uneven && !(quick && whiteRing(img, dot, 3.75)?.uneven)) return reading;
+  const patch = evenLight(img, e.cx, e.cy, 4.2 * e.a + 3, 1.35 * e.a);
+  if (!patch) return reading;
+  let best = reading;
+  const keep = (other, from) => {
+    if (!other?.p || (best?.p && other.reason && other.fit <= best.fit)) return;
+    const p = Float64Array.from(other.p);
+    p[0] += from.x0;
+    p[1] += from.y0;
+    best = { ...other, p, shaded: true };
+  };
+  if (quick && again.uneven) keep(readPatch(patch, e), patch);
+  if (!settled(best)) {
+    const { reading: other, patch: clear } = readShaded(patch, e) ?? {};
+    if (other) keep(other, clear);
+  }
+  return best;
 }
 
 function detect(photo, clockwise, doubtful, stats) {
@@ -1200,7 +1484,7 @@ function detect(photo, clockwise, doubtful, stats) {
   let img = photo;
   for (let level = 0, zoom = 1; Math.min(img.w, img.h) >= 32; level++, zoom *= 2) {
     if (level) img = half(img.data, img.w, img.h);
-    const { tw, cuts } = cutTiles(img);
+    const { tw, cuts, hi } = cutTiles(img);
     const minD = level ? LEVEL_MIN : LIMITS.minDiameter;
     const minArea = (Math.PI / 4) * minD * minD * 0.5;
     const maxArea = (Math.PI / 4) * LEVEL_MAX * LEVEL_MAX;
@@ -1217,10 +1501,13 @@ function detect(photo, clockwise, doubtful, stats) {
         const e = { cx: mx + 0.5, cy: my + 0.5, ...el };
         const levels = whiteRing(img, e, 1.6);
         if (!levels) return;
-        // La misma mancha con el otro corte: una vez basta.
+        // El corte bajo es para lo que está en sombra: lo demás ya salió con los otros.
+        const low = cut === cuts[2];
+        if (low && !levels.uneven && levels.white > 0.8 * hi[((e.cy / TILE) | 0) * tw + ((e.cx / TILE) | 0)]) return;
+        // La misma mancha con otro corte: con leerla una vez basta.
         const key = Math.round(e.cx / 2) * 100000 + Math.round(e.cy / 2);
-        const before = seen.get(key);
-        if (before) return;
+        if (seen.get(key) || (low && seen.has(key))) return;
+        seen.set(key, false);
         if (stats) stats.rings = (stats.rings || 0) + 1;
         const reading = tryDot(img, e, levels);
         if (!reading) return;
@@ -1229,7 +1516,7 @@ function detect(photo, clockwise, doubtful, stats) {
         if (stats?.log && reading.p) stats.log.push({ ...reading, level, x: reading.p[0] * zoom, y: reading.p[1] * zoom });
         if (!reading.p) return;
         const p = Float64Array.from(reading.p);
-        if (zoom > 1) for (const k of [0, 1, 2, 3, 4, 5, 8]) p[k] *= zoom;
+        if (zoom > 1) for (const k of [0, 1, 2, 3, 4, 5, 8, 13]) if (k < p.length) p[k] *= zoom;
         (reading.reason ? unsure : found).push({ ...reading, p, zoom });
       });
     }
@@ -1245,8 +1532,10 @@ function detect(photo, clockwise, doubtful, stats) {
   }
   const result = [];
   for (const r of kept) {
-    // Con la foto más grande se veía algo raro: que en pequeño parezca bien no lo arregla.
-    const doubt = unsure.find((k) => k.zoom < r.zoom && k.size >= 8 && k.fit > 0.9 && Math.hypot(k.p[0] - r.p[0], k.p[1] - r.p[1]) < r.el.a * r.zoom);
+    // Con la foto más grande se veía algo raro: que en pequeño parezca bien no lo arregla. Si solo eran los
+    // bordes rotos de la impresora y el número es el mismo, sí.
+    const odd = (k) => k.zoom < r.zoom && k.size >= 8 && k.fit > 0.9 && !(k.almost && k.target === r.target);
+    const doubt = unsure.find((k) => odd(k) && Math.hypot(k.p[0] - r.p[0], k.p[1] - r.p[1]) < r.el.a * r.zoom);
     if (doubt) continue;
     const p = r.el.a * r.zoom >= 5.5 && !r.shaded ? refineCenter(photo, r.p) : r.p;
     // El centro afinado no puede irse lejos del de todo el dibujo.

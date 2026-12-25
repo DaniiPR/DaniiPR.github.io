@@ -5523,7 +5523,7 @@ function searchActions() {
   add("labels", "Imágenes de Esri", "capa mapa satelite world imagery", () => setBase("esri"));
   add("labels", map.hasLayer(labels) ? "Esconder los nombres de lugares" : "Ver los nombres de lugares", "capa etiquetas", () => setLabels(!map.hasLayer(labels)));
   add("gps", "PPK: posición corregida de las fotos", "ppk rinex emlid", () => (location.href = "ppk.html"));
-  add("cct", "Blancos: leerlos en las fotos o imprimirlos", "gcp puntos de control marcadores metashape webodm 12 bits", () => (location.href = "gcp.html"));
+  add("cct", "Blancos: leerlos o imprimirlos", "gcp puntos de control marcadores metashape webodm 12 bits", () => (location.href = "gcp.html"));
   return actions;
 }
 

@@ -132,6 +132,35 @@ test("un blanco con un pedazo tapado no se lee como otro: se propone para revisa
   assert.ok(proposed >= 8, `propuso ${proposed} de 20`);
 });
 
+test("con la nitidez de la cámara muy fuerte y mucho sol se siguen leyendo", () => {
+  const rnd = random(77);
+  let right = 0;
+  for (let i = 0; i < 24; i++) {
+    const camera = { sharp: rnd.range(0.4, 2), sharpRadius: rnd.range(1, 4), sigma: rnd.range(0.5, 1), exposure: rnd.range(0.9, 1.4) };
+    const { gray, w, h, truth } = randomScene(rnd, { dot: [10, 14, 20, 30][i % 4], camera: () => camera });
+    for (const r of detectTargets(gray, w, h)) {
+      assert.equal(r.target, truth.target);
+      assert.ok(Math.hypot(r.x - truth.x, r.y - truth.y) < 0.2);
+      right++;
+    }
+  }
+  assert.ok(right >= 21, `solo se leyeron ${right} de 24`);
+});
+
+test("con la orilla de una sombra encima lee bastantes y ninguno mal", () => {
+  const rnd = random(78);
+  let right = 0;
+  for (let i = 0; i < 24; i++) {
+    const dirty = (r, im, t) => shadow(im, t.x + r.range(-1.6, 1.6) * t.dot, t.y + r.range(-1.6, 1.6) * t.dot, r.range(0, 6.28), r.range(0.3, 0.6), r.range(0.5, 4));
+    const { gray, w, h, truth } = randomScene(rnd, { dot: [10, 14, 20][i % 3], dirty });
+    for (const r of detectTargets(gray, w, h)) {
+      assert.equal(r.target, truth.target);
+      right++;
+    }
+  }
+  assert.ok(right >= 10, `solo se leyeron ${right} de 24`);
+});
+
 test("en espejo no es el mismo blanco, y contando los sectores al revés sí", () => {
   const target = CODES.findIndex((c, i) => mirrorTarget(i + 1) !== i + 1) + 1;
   assert.equal(mirrorTarget(1), 12);

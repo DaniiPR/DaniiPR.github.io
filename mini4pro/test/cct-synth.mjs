@@ -382,11 +382,11 @@ export function sharpen(im, amount, radius = 1.2) {
 }
 
 /** De la escena a la foto: movimiento, lente, exposición, ruido, nitidez y JPEG. Da el gris (Uint8Array). */
-export function shoot(rnd, im, { sigma = 0.7, noise = 3, quality = 92, move = 0, moveAngle = 0, exposure = 1, sharp = 0 } = {}) {
+export function shoot(rnd, im, { sigma = 0.7, noise = 3, quality = 92, move = 0, moveAngle = 0, exposure = 1, sharp = 0, sharpRadius = 1.2 } = {}) {
   motion(im, move, moveAngle);
   blur(im, sigma);
   if (exposure !== 1) for (let i = 0; i < im.data.length; i++) im.data[i] *= exposure;
-  sharpen(im, sharp);
+  sharpen(im, sharp, sharpRadius);
   const out = new Uint8Array(im.w * im.h);
   for (let i = 0; i < out.length; i++) out[i] = Math.min(255, Math.max(0, Math.round(im.data[i] + (noise ? rnd.gauss() * noise : 0))));
   return quality < 100 ? jpeg(out, im.w, im.h, quality) : out;

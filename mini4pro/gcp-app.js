@@ -522,7 +522,7 @@ function renderPoints() {
         columns
           .map((c) =>
             c.type === "checkbox"
-              ? `<td class="check"><input type="checkbox" data-key="${c.key}" aria-label="${c.label}" ${p.check ? "checked" : ""} /></td>`
+              ? `<td class="tick"><input type="checkbox" data-key="${c.key}" aria-label="${c.label}" ${p.check ? "checked" : ""} /></td>`
               : `<td class="${c.key}"><input type="${c.type === "number" ? "number" : "text"}" step="any" data-key="${c.key}" aria-label="${c.label}" value="${escape(cellValue(p, c.key))}" /></td>`,
           )
           .join("") +
@@ -680,8 +680,10 @@ const REASONS = {
   repetido: (t) => `El ${t} sale más de una vez en esta foto, y solo hay uno. Quita el que no es.`,
   dibujo: () => "Su anillo no mide como el de los demás blancos.",
   lejos: (t) => `Por la posición del dron, el ${t} no debería estar ahí.`,
+  común: (t) => `El ${t} se parece a una tapa, una rejilla o una rueda. Mira que sea un blanco de verdad.`,
   tapado: () => "Algo tapa un pedazo, o le cruza una sombra.",
   sectores: () => "Un sector no se ve ni blanco ni negro.",
+  orilla: () => "No se ve papel blanco alrededor del anillo.",
   forma: () => "El dibujo no calza del todo.",
 };
 
