@@ -4050,8 +4050,8 @@ export const PlanTransform = {
       }
     }
     if (copy.takeoff) copy.takeoff = move(copy.takeoff);
-    Exclusions.bind(copy);
-    return copy;
+    // Con otro recorrido, un hyperlapse va a otra velocidad.
+    return bindDrone(copy);
   },
 
   /** Los metros al este y al norte que llevan el centro de la misión a `target`. */
