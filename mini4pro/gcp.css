@@ -323,6 +323,13 @@
   white-space: nowrap;
 }
 
+/* La confianza de la lectura, después del nombre de la foto. */
+.gcp-crops figcaption span {
+  margin-left: 5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
 /* Un punto verde: esta lectura la revisó una persona. */
 .gcp-crops figcaption i {
   display: inline-block;

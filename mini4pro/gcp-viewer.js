@@ -1,8 +1,8 @@
 // La ventana de una foto en la página de blancos: acercarse, marcar un blanco a mano o mover el centro de uno
 // leído. Los píxeles que se guardan son los de la foto original, no los de la pantalla.
-import { centerNear, codeOf, detectTargets } from "./cct.js?v=20261225w";
-import { targetPath } from "./gcp-photos.js?v=20261225w";
-import { cropAround, openPhoto } from "./photo-pixels.js?v=20261225w";
+import { centerNear, codeOf, detectTargets } from "./cct.js?v=20261225x";
+import { targetPath } from "./gcp-photos.js?v=20261225x";
+import { cropAround, openPhoto } from "./photo-pixels.js?v=20261225x";
 
 const $ = (id) => document.getElementById(id);
 /** Ancho de la copia pequeña con que se dibuja la foto entera: mover 48 MP en cada cuadro es lento. */
@@ -21,7 +21,7 @@ export function createViewer(page) {
   const ctx = canvas.getContext("2d");
   /** La foto abierta, con su copia pequeña. */
   let shown = null;
-  /** Lo que se está marcando: {id, target, x, y, center, ring, axes, doubt} o null. */
+  /** Lo que se está marcando: {id, target, x, y, center, ring, axes} o null. */
   let draft = null;
   let view = { scale: 1, x: 0, y: 0 };
   /** Cada foto que se abre tiene su turno: si se pide otra antes de que termine, la vieja se descarta. */
@@ -54,7 +54,7 @@ export function createViewer(page) {
       return;
     }
     if (mark) {
-      draft = { id: mark.id, target: mark.target, x: mark.x, y: mark.y, center: mark.center, ring: mark.ring, axes: mark.axes, doubt: mark.doubt ?? null };
+      draft = { id: mark.id, target: mark.target, x: mark.x, y: mark.y, center: mark.center, ring: mark.ring, axes: mark.axes };
       focus(mark.x, mark.y, 14 * (mark.center?.a ?? 8));
     } else fit();
     refresh();
@@ -242,13 +242,13 @@ export function createViewer(page) {
     // Tocar uno ya marcado lo escoge en vez de poner otro.
     const same = page.readingsOf(photo).find((r) => r.id !== draft?.id && Math.hypot(r.x - x, r.y - y) < Math.max(r.center?.a ?? 0, 10 / view.scale));
     if (same) {
-      draft = { ...same, doubt: null };
+      draft = { ...same };
       refresh();
       draw();
       return;
     }
     const mine = turn;
-    const before = draft ?? { id: null, target: null, doubt: null };
+    const before = draft ?? { id: null, target: null };
     draft = { ...before, x, y, center: null, ring: null, axes: null };
     let note = "";
     if ($("viewer-snap").checked) {

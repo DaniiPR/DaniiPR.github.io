@@ -123,18 +123,18 @@ import {
   importGpx,
   importLitchiCsv,
   PhotoCoverage,
-} from "./planner.js?v=20261225w";
-import { editedAt, foldersOf, moveToFolder, stampAfter } from "./folders.js?v=20261225w";
-import { createFolders, createTemplates } from "./library.js?v=20261225w";
-import { GitHubSync, TOKEN_HELP_URL, adoptState, readState, syncAll } from "./sync.js?v=20261225w";
-import { syncTemplates } from "./templates.js?v=20261225w";
-import { createTimeline } from "./timeline.js?v=20261225w";
-import { createExclusionEditor, exclusionLayers } from "./exclusions-ui.js?v=20261225w";
-import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225w";
-import { FaaCeiling, FaaTiles } from "./faa.js?v=20261225w";
-import { createFaaSource } from "./faa-source.js?v=20261225w";
-import { createFaaLayer } from "./faa-layer.js?v=20261225w";
-import { createControlPoints } from "./control-points.js?v=20261225w";
+} from "./planner.js?v=20261225x";
+import { editedAt, foldersOf, moveToFolder, stampAfter } from "./folders.js?v=20261225x";
+import { createFolders, createTemplates } from "./library.js?v=20261225x";
+import { GitHubSync, TOKEN_HELP_URL, adoptState, readState, syncAll } from "./sync.js?v=20261225x";
+import { syncTemplates } from "./templates.js?v=20261225x";
+import { createTimeline } from "./timeline.js?v=20261225x";
+import { createExclusionEditor, exclusionLayers } from "./exclusions-ui.js?v=20261225x";
+import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225x";
+import { FaaCeiling, FaaTiles } from "./faa.js?v=20261225x";
+import { createFaaSource } from "./faa-source.js?v=20261225x";
+import { createFaaLayer } from "./faa-layer.js?v=20261225x";
+import { createControlPoints } from "./control-points.js?v=20261225x";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
@@ -5356,7 +5356,7 @@ async function openReport() {
   const layer = map.hasLayer(baseLayers.esri) ? baseLayers.esri : baseLayers.bing;
   const flight = comparison?.planId === plan.id && comparison.result ? comparison.log : null;
   try {
-    const { openReportView } = await import("./report-app.js?v=20261225w");
+    const { openReportView } = await import("./report-app.js?v=20261225x");
     if (current !== plan) return;
     await openReportView(plan, {
       terrain,
@@ -5690,7 +5690,7 @@ async function setPreviewView(view) {
   }
   if (preview.view3d) return preview.view3d.setMode(view);
   try {
-    const { createView3d } = await import("./view3d.js?v=20261225w");
+    const { createView3d } = await import("./view3d.js?v=20261225x");
     // Mientras cargaba se pudo cerrar la vista previa o volver al mapa.
     if (!preview.timeline || preview.view === "map" || preview.view3d) return;
     const layer = map.hasLayer(baseLayers.esri) ? baseLayers.esri : baseLayers.bing;

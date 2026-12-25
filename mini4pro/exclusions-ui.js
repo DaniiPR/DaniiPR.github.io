@@ -1,7 +1,7 @@
 // Las zonas excluidas de un mapa en la pantalla: la sección del panel, los toques que ponen sus
 // esquinas, lo que se arrastra y cómo se ven. Las cuentas están en exclusions.js y planner.js. Lo mismo
 // que ui/ExclusionEditor.kt en la app.
-import { Exclusions, Geo, num } from "./planner.js?v=20261225w";
+import { Exclusions, Geo, num } from "./planner.js?v=20261225x";
 
 const COLOR = "#ff453a";
 const STRIPES = "exclusion-stripes";

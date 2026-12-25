@@ -2,8 +2,10 @@
 // Correr con: node --test mini4pro/test/gcp.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { codeOf } from "../cct.js";
+import { codeOf, mirrorTarget } from "../cct.js";
 import {
+  DROPPED,
+  SURE,
   dotForGsd,
   expectedPixel,
   jpegInfo,
@@ -13,6 +15,7 @@ import {
   dotSize,
   missingTargets,
   missionsWithPoints,
+  otherTargets,
   pageWarnings,
   parseNumbers,
   parsePoints,
@@ -26,6 +29,7 @@ import {
   toReadingsCsv,
   unseenTargets,
   unrotatedHead,
+  weighReadings,
 } from "../gcp-photos.js";
 import { sheetSvg } from "../gcp-print.js";
 import { MapPlanner, PhotoCoverage, droneCamera } from "../planner.js";
@@ -253,6 +257,113 @@ test("de un número fácil de imitar se pregunta una vez por sitio, y confirmarl
   assert.deepEqual(judge([], [list[0], list[1], list[2]], cams), ["común", "común", "común"]);
   assert.deepEqual(judge([], [list[0], { ...list[1], confirmed: true }, list[2], list[3], list[5]], cams), ["repetido", "sin coordenadas", "sin coordenadas", "repetido", "común"]);
   assert.deepEqual(judge([], [list[0], { ...list[1], confirmed: true }, list[2]], cams), ["sin coordenadas", "sin coordenadas", "sin coordenadas"]);
+});
+
+// ---------- Confianza y números que se usan ----------
+
+/** Una lectura de la página en un sitio del suelo: el círculo como lo ve la cámara, a menos que se diga otra cosa. */
+const seen = (target, photo, cam, spot, evidence, more = {}) => {
+  const dot = 0.2;
+  const [x, y] = expectedPixel(cam, spot);
+  // Dos radios del círculo en el suelo, y de ellos la elipse de la foto.
+  const step = (east, north) => expectedPixel(cam, [spot[0] + north / 111194.93, spot[1] + east / (111194.93 * Math.cos((spot[0] * Math.PI) / 180))]);
+  const [[ex, ey], [nx, ny]] = [step(dot / 2, 0), step(0, dot / 2)];
+  const [a, b, c, d] = [ex - x, nx - x, ey - y, ny - y];
+  const [p, q, r] = [a * a + b * b, a * c + b * d, c * c + d * d];
+  const [mean, half] = [(p + r) / 2, Math.hypot((p - r) / 2, q)];
+  return reading(target, photo, { x, y, center: { a: Math.sqrt(mean + half), b: Math.sqrt(mean - half), angle: Math.atan2(2 * q, p - r) / 2 }, evidence, ...more });
+};
+const NUMBERS = [1, 5, 31, 125, 159];
+
+test("lo que no convence se pregunta, y lo que casi seguro es otra cosa se descarta sin preguntar", () => {
+  const readings = [reading(20, "a", { evidence: 12 }), reading(20, "b", { evidence: 0 }), reading(20, "c", { evidence: -4 })];
+  assert.deepEqual(judge([], readings), ["sin coordenadas", "dudoso", "descartado"]);
+  // Lo puesto o confirmado a mano no se duda.
+  readings[2].confirmed = true;
+  assert.deepEqual(judge([], [...readings, reading(20, "d")]), ["sin coordenadas", "dudoso", "sin coordenadas", "sin coordenadas"]);
+  // Lo dudoso no cuenta como repetido si ese blanco ya se leyó en la misma foto.
+  const twice = [reading(20, "a", { evidence: 12 }), reading(20, "a", { evidence: 1 })];
+  assert.deepEqual(judge([], twice), ["sin coordenadas", "descartado"]);
+});
+
+test("la forma tiene que ser la de un círculo en el suelo según el ángulo de la cámara", () => {
+  for (const [pitch, yaw] of [[-90, 0], [-60, 30], [-45, 200]]) {
+    const cam = camera({ pitch, yaw });
+    const cameras = new Map([["a", cam]]);
+    const spot = pixelGround(cam, 1500, 1300);
+    const flat = (more) => weighReadings([], [seen(20, "a", cam, spot, 0, more)], cameras).values().next().value;
+    const good = flat();
+    assert.ok(good > 0.7, `a ${pitch}° la forma buena da ${good}`);
+    const { a, b, angle } = seen(20, "a", cam, spot, 0).center;
+    // Aplastado casi a la mitad, como la mancha que se confundió con el 31 mirando recto hacia abajo.
+    assert.ok(flat({ center: { a, b: 0.55 * b, angle } }) < 0.02, `a ${pitch}° acepta uno aplastado`);
+    assert.ok(flat({ center: { a: 1.05 * a, b, angle } }) > 0.6, `a ${pitch}° no deja ni un 5 % de diferencia`);
+  }
+  // En una foto inclinada, un círculo redondo no está acostado en el suelo.
+  const cam = camera({ pitch: -45 });
+  const round = seen(20, "a", cam, pixelGround(cam, 1500, 1300), 0, { center: { a: 7, b: 7, angle: 0 } });
+  assert.ok(weighReadings([], [round], new Map([["a", cam]])).get(round.id) < 0.5);
+});
+
+test("el tamaño de los demás blancos y el sitio también cuentan", () => {
+  const cam = camera();
+  const names = ["a", "b", "c", "d", "e"];
+  const cameras = new Map(names.map((n) => [n, cam]));
+  const good = names.slice(0, 4).map((n) => seen(20, n, cam, at(5, 5), 12));
+  const confidence = (r, points = []) => weighReadings(points, [...good, r], cameras).get(r.id);
+  const there = seen(20, "e", cam, at(5, 5), 0);
+  const { a, b, angle } = there.center;
+  assert.ok(confidence(there) >= SURE);
+  assert.ok(confidence(seen(20, "e", cam, at(5, 5), 0, { center: { a: 2.5 * a, b: 2.5 * b, angle } })) < 0.5);
+  // Lejos de donde sale en las otras fotos, o de sus coordenadas.
+  assert.ok(confidence(seen(20, "e", cam, at(-19, -15), 0)) < 0.1);
+  const placed = (position) => [point(20, { position }), ...NUMBERS.map((t) => point(t))];
+  assert.ok(confidence(there, placed(at(-19, -15))) < 0.5);
+  assert.ok(confidence(there, placed(at(5, 5))) >= SURE);
+});
+
+test("de los números que se usan basta con menos, y los demás se descartan", () => {
+  // Con cinco números es difícil que una mancha salga justo con uno; con los 161, no tanto.
+  const one = [reading(125, "a", { evidence: 0 })];
+  const confidence = (numbers) => weighReadings([], one, new Map(), numbers).get(one[0].id);
+  assert.ok(confidence(null) < SURE && confidence(NUMBERS) >= SURE);
+  assert.ok(confidence(Array.from({ length: 100 }, (_, i) => i + 60)) < SURE);
+  // Si las coordenadas traen el número de todos los puntos, son esos.
+  assert.ok(weighReadings(NUMBERS.map((t) => point(t)), one, new Map()).get(one[0].id) >= SURE);
+
+  const readings = [reading(125, "a", { evidence: 12 }), reading(16, "a", { evidence: 1 }), reading(20, "a", { evidence: 12 }), reading(20, "b", { evidence: 12 }), reading(14, "b", { evidence: 9 }), reading(77, "b")];
+  const problems = judgeReadings([], readings, new Map(), new Set(), { numbers: NUMBERS });
+  // El 77 se puso a mano: se queda aunque no esté en la lista.
+  assert.deepEqual(readings.map((r) => problems.get(r.id)), ["sin coordenadas", "descartado", "otro", "otro", "otro", "sin coordenadas"]);
+  assert.ok(DROPPED.has("otro") && DROPPED.has("descartado"));
+  assert.deepEqual(otherTargets(readings, problems), [{ target: 20, photos: 2 }, { target: 14, photos: 1 }]);
+  // El que sale en varias fotos se avisa: quizás falta en la lista. El que sale en una, no.
+  const [others] = pageWarnings({ points: [], readings, numbers: NUMBERS, problems });
+  assert.deepEqual([others.kind, others.targets], ["otros", [20]]);
+  assert.match(others.text, /^El 20 se lee bien en 2 fotos, pero no está/);
+  // Al añadirlo vuelve, sin buscar otra vez.
+  assert.equal(judgeReadings([], readings, new Map(), new Set(), { numbers: [...NUMBERS, 20] }).get(readings[2].id), "sin coordenadas");
+});
+
+test("un número fácil de imitar no gana confianza por estar en la lista, y vale si mide lo que los demás", () => {
+  const cam = camera();
+  const cameras = new Map(["a", "b"].map((n) => [n, cam]));
+  const lid = [reading(159, "a", { evidence: 0 })];
+  assert.equal(weighReadings([], lid, new Map(), NUMBERS).get(lid[0].id), weighReadings([], lid, new Map()).get(lid[0].id));
+  const others = [seen(125, "a", cam, at(5, 5), 12), seen(125, "b", cam, at(5, 5), 12), seen(1, "a", cam, at(-8, 0), 12)];
+  const real = seen(159, "a", cam, at(0, -9), 9);
+  const { a, b, angle } = real.center;
+  const cover = seen(159, "b", cam, at(0, 9), 9, { center: { a: 1.3 * a, b: 1.3 * b, angle } });
+  assert.deepEqual(judge([], [...others, real, cover], cameras).slice(3), ["sin coordenadas", "común"]);
+});
+
+test("si los sectores se cuentan al revés, avisa eso en vez de ofrecer números que no son", () => {
+  // Los que en espejo son otro número: los simétricos no dicen nada.
+  const numbers = Array.from({ length: 40 }, (_, i) => i + 1).filter((t) => mirrorTarget(t) > 40).slice(0, 4);
+  const readings = numbers.flatMap((t) => ["a", "b"].map((p) => reading(mirrorTarget(t), p, { evidence: 12 })));
+  assert.equal(readings.length, 8);
+  const problems = judgeReadings([], readings, new Map(), new Set(), { numbers });
+  assert.deepEqual(pageWarnings({ points: [], readings, numbers, problems }).map((w) => w.kind), ["espejo"]);
 });
 
 test("los que salen muy pequeños o cerca del borde no se dan por perdidos", () => {

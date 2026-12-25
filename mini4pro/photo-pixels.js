@@ -1,6 +1,6 @@
 // Abre una foto y da sus píxeles en gris sin llenar la memoria. Lo usan los Web Workers que buscan los blancos
 // (cct-worker.js) y la ventana de la foto (gcp-app.js).
-import { HEAD_BYTES, jpegInfo, unrotatedHead } from "./gcp-photos.js?v=20261225w";
+import { HEAD_BYTES, jpegInfo, unrotatedHead } from "./gcp-photos.js?v=20261225x";
 
 /** Filas que se leen de una vez al pasar a gris: 48 MP a color son 195 MB; así solo hay una franja. */
 const STRIP = 256;

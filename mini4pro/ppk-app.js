@@ -14,7 +14,7 @@ import {
   summarize,
   toCsv,
   toOdm,
-} from "./ppk.js?v=20261225w";
+} from "./ppk.js?v=20261225x";
 
 const LOCALE = "es-PR";
 const $ = (id) => document.getElementById(id);

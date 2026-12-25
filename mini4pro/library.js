@@ -1,7 +1,7 @@
 // Las pantallas de las plantillas y de las carpetas. Qué hace cada cosa está en templates.js y
 // folders.js; aquí solo se dibujan las listas y los diálogos, con las piezas que les pasa app.js.
-import { cleanFolder, folderNamed, groupByFolder, matchesWords } from "./folders.js?v=20261225w";
-import { componentName, typeName } from "./planner.js?v=20261225w";
+import { cleanFolder, folderNamed, groupByFolder, matchesWords } from "./folders.js?v=20261225x";
+import { componentName, typeName } from "./planner.js?v=20261225x";
 import {
   applyTemplate,
   changedSettings,
@@ -17,7 +17,7 @@ import {
   templateSummary,
   templatesOf,
   updateTemplate,
-} from "./templates.js?v=20261225w";
+} from "./templates.js?v=20261225x";
 
 const TEMPLATES_KEY = "mini4pro.templates";
 const FOLDED_KEY = "mini4pro.foldedFolders";

@@ -42,6 +42,11 @@ Metashape) o `geo.txt` (WebODM). Todo se calcula en el navegador.
 cuál es cada uno y en qué píxel está, y da el `gcp_list.txt` de WebODM y un CSV. También imprime los blancos al tamaño
 que pide la altura de vuelo. Las fotos no salen del navegador.
 
+Cada lectura lleva una confianza: lo bien que se ve el blanco en la foto (`evidence` en `cct.js`) más lo que se sabe del
+trabajo (`weighReadings` en `gcp-photos.js`): los números que se usan, la forma según el ángulo de la cámara, el tamaño de
+los demás y el sitio. Con 90 % o más se usa, con menos de 15 % se descarta y lo del medio se pregunta. Los números que se
+usan los escribe la persona en la página; sin escribirlos valen los 161.
+
 `mini4pro/hyperlapse.html` arma un video acelerado con las fotos de una órbita o de unos waypoints de hyperlapse: las
 ordena, quita el temblor y los saltos de luz, y da un MP4 en 1080p o 4K. El video lo hace el propio navegador
 (WebCodecs) y lo escribe mp4-muxer (`mini4pro/vendor/`, licencia MIT). Las fotos no salen del navegador.

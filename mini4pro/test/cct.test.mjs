@@ -104,6 +104,23 @@ test("unas manchas que se parecen a un blanco pero sin papel alrededor no se lee
   assert.deepEqual(doubtful.map((d) => [d.guess, d.reason]), [[1, "orilla"]]);
 });
 
+test("la evidencia separa los blancos de lo que se les parece", () => {
+  const rnd = random(515);
+  const good = [];
+  const bad = [];
+  for (let i = 0; i < 30; i++) {
+    const { gray, w, h, truth } = randomScene(rnd, { dot: [10, 14, 20][i % 3] });
+    for (const r of detectTargets(gray, w, h)) if (r.target === truth.target) good.push(r.evidence);
+    const kind = Object.keys(BACKGROUNDS)[i % Object.keys(BACKGROUNDS).length];
+    const doubtful = [];
+    const read = detectTargets(shoot(rnd, BACKGROUNDS[kind](rnd, 400, 400), { sigma: 0.7, noise: 3, quality: 90 }), 400, 400, { doubtful });
+    for (const r of [...read, ...doubtful]) bad.push(r.evidence);
+  }
+  good.sort((a, b) => a - b);
+  assert.ok(good.length >= 25 && good[Math.floor(good.length / 10)] > 5, `blancos: ${good.slice(0, 5)}`);
+  assert.ok(bad.every((e) => e < 3), `otras cosas: ${bad.sort((a, b) => b - a).slice(0, 5)}`);
+});
+
 test("los blancos con otra cantidad de sectores o con un código que no existe no se leen", () => {
   const rnd = random(8);
   for (const [sectors, code] of [[10, 0b1011000110], [14, 0b10110011100101], [16, 0b1010110011110001], [20, 0b10110100111000101101], [12, 0b000000001111 ^ 1], [12, 0b000000111101 ^ 2]]) {
