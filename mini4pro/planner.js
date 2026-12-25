@@ -2164,6 +2164,33 @@ export function newZoneComponent(shape = "polygon", boundary = []) {
   };
 }
 
+/**
+ * Puntos de control (GCP): los blancos en el suelo con coordenadas medidas, para que la fotogrametría
+ * salga con centímetros. No se vuelan. Lo que se calcula con ellos está en ground-control.js.
+ */
+export function newGcpComponent(points = []) {
+  return {
+    id: componentId(),
+    type: "gcp",
+    name: null,
+    enabled: true,
+    points,
+  };
+}
+
+/**
+ * Un blanco: check = de comprobación (no entra en el ajuste, sirve para medir el error), elevation en
+ * metros tal como la dio el agrimensor, target = el número del blanco codificado de 12 bits (1 a 161).
+ */
+export const newControlPoint = (name, position, { elevation = null, check = false, target = null } = {}) => ({ name, position, elevation, check, target });
+
+/** El primer nombre libre: GCP1, GCP2… */
+export function nextControlName(points) {
+  let n = points.length + 1;
+  while (points.some((p) => p.name === `GCP${n}`)) n++;
+  return `GCP${n}`;
+}
+
 const NEW_COMPONENTS = {
   map: newMapComponent,
   corridor: newCorridorComponent,
@@ -2174,7 +2201,11 @@ const NEW_COMPONENTS = {
   facade: newFacadeComponent,
   commands: newCommandsComponent,
   zone: newZoneComponent,
+  gcp: newGcpComponent,
 };
+
+/** Lo que se queda en el suelo: ni ruta, ni altura, ni tiempo. */
+export const neverFlies = (component) => component.type === "zone" || component.type === "gcp";
 
 /** Si esta versión sabe editar y volar el componente (uno de una versión más nueva se guarda tal cual). */
 export const isKnown = (component) => Object.hasOwn(NEW_COMPONENTS, component.type);
@@ -2190,6 +2221,15 @@ function normalizeWaypoint(json, altitude) {
   if (WAYPOINT_ACTIONS.some(([value]) => value === json.action)) point.action = json.action;
   if (Number.isFinite(json.hoverSeconds) && json.hoverSeconds >= 0) point.hoverSeconds = json.hoverSeconds;
   return point;
+}
+
+function normalizeControlPoint(json, index) {
+  if (!json || !isPoint(json.position)) return null;
+  return newControlPoint(typeof json.name === "string" && json.name.trim() ? json.name.trim() : `GCP${index + 1}`, json.position, {
+    elevation: optionalNumber(json.elevation),
+    check: json.check === true,
+    target: Number.isInteger(json.target) && json.target >= 1 && json.target <= 161 ? json.target : null,
+  });
 }
 
 /** Completa un componente leído de un archivo con los valores por defecto, como en Kotlin. */
@@ -2250,6 +2290,11 @@ export function normalizeComponent(json) {
     component.boundary = (Array.isArray(json.boundary) ? json.boundary : []).filter(isPoint);
     component.minAltitude = optionalNumber(component.minAltitude);
     component.maxAltitude = optionalNumber(component.maxAltitude);
+    delete component.altitude;
+    delete component.captureMode;
+  }
+  if (type === "gcp") {
+    component.points = (Array.isArray(json.points) ? json.points : []).map(normalizeControlPoint).filter(Boolean);
     delete component.altitude;
     delete component.captureMode;
   }
@@ -2335,7 +2380,7 @@ export function normalizePlan(json) {
 export function serializePlan(plan) {
   const compact = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== null && value !== undefined));
   // El dron va en la misión, no en cada componente; y sin el campo es un Mini 4 Pro.
-  const component = ({ drone, ...c }) => (c.type === "waypoints" && Array.isArray(c.points) ? { ...compact(c), points: c.points.map(compact) } : compact(c));
+  const component = ({ drone, ...c }) => ((c.type === "waypoints" || c.type === "gcp") && Array.isArray(c.points) ? { ...compact(c), points: c.points.map(compact) } : compact(c));
   const { drone, components, ...rest } = plan;
   const fields = compact(rest);
   if (drone && drone !== DEFAULT_DRONE) fields.drone = drone;
@@ -2362,7 +2407,7 @@ export function copyComponent(component, gap = 10) {
   } else if (copy.type === "orbit") {
     const radius = Math.max(copy.radius, copy.finalRadius ?? 0);
     copy.center = pr.toGeo({ x: 2 * radius + gap, y: 0 });
-  } else if (copy.type === "waypoints") {
+  } else if (copy.type === "waypoints" || copy.type === "gcp") {
     const xs = copy.points.map((p) => pr.toLocal(p.position).x);
     const to = pr.toGeo({ x: Math.max(...xs) - Math.min(...xs) + gap, y: 0 });
     const moved = Geo.translate(copy.points.map((p) => p.position), anchor, to);
@@ -2389,6 +2434,7 @@ const TYPE_NAMES = {
   facade: "Fachada",
   commands: "Comandos",
   zone: "Zona restringida",
+  gcp: "Puntos de control",
 };
 
 /** "Mapa", "Órbita"…: el nombre del tipo de componente. Alrededor de una estructura, la fachada es una inspección. */
@@ -2418,6 +2464,8 @@ export function anchorOf(component) {
     case "zone":
       if (!component.boundary.length) return null;
       return component.shape === "circle" ? component.boundary[0] : Geo.centroid(component.boundary);
+    case "gcp":
+      return component.points.length ? Geo.centroid(component.points.map((p) => p.position)) : null;
     default:
       return null;
   }
@@ -2431,8 +2479,8 @@ const POINT_TAKEOFF_METERS = 40;
 /** Despegue automático junto a un componente: al sur del área o de la órbita. */
 export function autoTakeoff(component) {
   const anchor = anchorOf(component);
-  // Una zona no se vuela: no se despega junto a ella.
-  if (!anchor || component.type === "zone") return null;
+  // Una zona o unos puntos de control no se vuelan: no se despega junto a ellos.
+  if (!anchor || neverFlies(component)) return null;
   const pr = projection(anchor);
   if (component.type === "map" || component.type === "corridor") {
     const points = component.type === "map" ? component.boundary : componentPoints(component);
@@ -2497,7 +2545,7 @@ export function endAltitude(component) {
   // En columnas, termina arriba o abajo según cuántas columnas haya.
   if (component.type === "facade") return FacadePlanner.plan(component)?.stations.at(-1)?.altitude ?? component.altitude;
   if (component.type === "commands") return commandAltitudes(component).at(-1);
-  if (component.type === "zone") return 0;
+  if (neverFlies(component)) return 0;
   return component.altitude;
 }
 
@@ -2506,7 +2554,7 @@ export function highestAltitude(component) {
   if (component.type === "waypoints") return component.points.length ? Math.max(...component.points.map((p) => p.altitude)) : component.altitude;
   if (component.type === "facade") return FacadePlanner.highest(component);
   if (component.type === "commands") return Math.max(...commandAltitudes(component));
-  if (component.type === "zone") return 0;
+  if (neverFlies(component)) return 0;
   return Math.max(component.altitude, endAltitude(component));
 }
 
@@ -2515,7 +2563,7 @@ export function lowestAltitude(component) {
   if (component.type === "waypoints") return component.points.length ? Math.min(...component.points.map((p) => p.altitude)) : component.altitude;
   if (component.type === "facade") return Math.min(component.altitude, component.finalAltitude);
   if (component.type === "commands") return Math.min(...commandAltitudes(component));
-  if (component.type === "zone") return 0;
+  if (neverFlies(component)) return 0;
   return Math.min(component.altitude, endAltitude(component));
 }
 
@@ -2632,6 +2680,7 @@ export function componentPoints(component) {
     case "orbit":
       return OrbitPlanner.plan(component)?.path ?? [];
     case "waypoints":
+    case "gcp":
       return component.points.map((p) => p.position);
     case "photo":
     case "pano":
@@ -3510,26 +3559,28 @@ export const PlanTransform = {
     const sin = Math.sin(rad(rotate));
     const r7 = (x) => Math.round(x * 1e7) / 1e7;
     const r6 = (x) => Math.round(x * 1e6) / 1e6;
-    const move = (p) => {
+    // Las coordenadas de un punto de control llevan dos decimales más (0.1 mm).
+    const r9 = (x) => Math.round(x * 1e9) / 1e9;
+    const move = (p, round = r7) => {
       if (!p) return p;
       const v = proj.toLocal(p);
       const x = (v.x * cos + v.y * sin) * k + east;
       const y = (-v.x * sin + v.y * cos) * k + north;
       const g = proj.toGeo({ x, y });
-      return [r7(g[0]), r7(g[1])];
+      return [round(g[0]), round(g[1])];
     };
     const turn = (bearing) => r6((((bearing + rotate) % 360) + 360) % 360);
     const size = (meters) => r6(meters * k);
     for (const c of copy.components) {
       switch (c.type) {
         case "map":
-          c.boundary = c.boundary.map(move);
+          c.boundary = c.boundary.map((p) => move(p));
           c.start = move(c.start ?? null);
           c.direction = turn(c.direction);
           if (c.heading === "custom" && c.headingReference !== "path") c.headingAngle = turn(c.headingAngle);
           break;
         case "corridor":
-          c.path = c.path.map(move);
+          c.path = c.path.map((p) => move(p));
           c.width = size(c.width);
           break;
         case "orbit":
@@ -3549,7 +3600,10 @@ export const PlanTransform = {
           break;
         case "facade":
         case "zone":
-          c.boundary = c.boundary.map(move);
+          c.boundary = c.boundary.map((p) => move(p));
+          break;
+        case "gcp":
+          c.points = c.points.map((p) => ({ ...p, position: move(p.position, r9) }));
           break;
         case "commands":
           c.position = move(c.position);
@@ -3603,7 +3657,10 @@ export function exportGpx(plan) {
   const wpts = [];
   if (timeline.takeoff) wpts.push(`<wpt lat="${fixed7(timeline.takeoff[0])}" lon="${fixed7(timeline.takeoff[1])}"><ele>0.0</ele><name>Despegue</name></wpt>`);
   plan.components.forEach((c, i) => {
-    const at = c.type === "zone" || !c.enabled ? null : anchorOf(c);
+    if (c.type === "gcp" && c.enabled) {
+      for (const p of c.points) wpts.push(`<wpt lat="${p.position[0].toFixed(9)}" lon="${p.position[1].toFixed(9)}"><name>${xmlEscape(p.name)}</name></wpt>`);
+    }
+    const at = neverFlies(c) || !c.enabled ? null : anchorOf(c);
     if (at) wpts.push(`<wpt lat="${fixed7(at[0])}" lon="${fixed7(at[1])}"><name>${xmlEscape(`${i + 1}. ${componentName(c)}`)}</name></wpt>`);
   });
   const trkpts = points.map((p) => `<trkpt lat="${fixed7(p.position[0])}" lon="${fixed7(p.position[1])}"><ele>${fixed1(p.altitude)}</ele></trkpt>`);
@@ -3659,6 +3716,13 @@ export function exportGeoJson(plan) {
       case "zone":
         if (c.shape === "circle" && c.boundary.length >= 2) feature({ type: "Point", coordinates: ll(c.boundary[0]) }, { ...properties, radius: Math.round(Geo.distance(c.boundary[0], c.boundary[1]) * 10) / 10 });
         else if (c.boundary.length >= 3) feature({ type: "Polygon", coordinates: [ring(c.boundary)] }, properties);
+        break;
+      case "gcp":
+        for (const p of c.points) {
+          const point = { ...properties, name: p.name, elevation: p.elevation, check: p.check, target: p.target };
+          for (const key of ["elevation", "target"]) if (point[key] === null) delete point[key];
+          feature({ type: "Point", coordinates: [Number(p.position[1].toFixed(9)), Number(p.position[0].toFixed(9))] }, point);
+        }
         break;
       default:
         break;
@@ -4462,6 +4526,13 @@ function componentDetails(component) {
     }
     return [zoneHeights(component), size, component.enabled ? null : "no cuenta"].filter(Boolean).join(" · ");
   }
+  if (component.type === "gcp") {
+    const check = component.points.filter((p) => p.check).length;
+    const control = component.points.length - check;
+    return [component.points.length ? null : "sin puntos", control ? `${control} de control` : null, check ? `${check} de comprobación` : null, component.enabled ? null : "no cuentan"]
+      .filter(Boolean)
+      .join(" · ");
+  }
   if (component.type === "map") {
     if (component.boundary.length < 3) return `${num(component.altitude)} m · sin área`;
     const area = Geo.area(component.boundary) / 10000;
@@ -4672,12 +4743,12 @@ export const MissionParts = {
     return index < 0 ? [id] : ids.slice(index);
   },
 
-  /** La misión con solo `parts` encendidos (las zonas quedan igual); null = la misión entera. */
+  /** La misión con solo `parts` encendidos (las zonas y los puntos de control quedan igual); null = la misión entera. */
   restrict(plan, parts) {
     if (!parts) return plan;
     return {
       ...plan,
-      components: plan.components.map((c) => (c.type === "zone" || parts.includes(c.id) ? c : { ...c, enabled: false })),
+      components: plan.components.map((c) => (neverFlies(c) || parts.includes(c.id) ? c : { ...c, enabled: false })),
     };
   },
 
@@ -5124,6 +5195,9 @@ export const Scene3d = {
       if (c.type === "zone") {
         const points = ZonePlanner.outline(c);
         if (points.length >= 3) shapes.push({ type: "zone", points, bottom: c.minAltitude ?? 0, top: c.maxAltitude ?? Math.max(Scene3d.ZONE_TOP, (c.minAltitude ?? 0) + 10) });
+      }
+      if (c.type === "gcp" && c.points.length) {
+        shapes.push({ type: "gcp", points: c.points.map((p) => p.position), names: c.points.map((p) => p.name), checks: c.points.map((p) => p.check) });
       }
       if (!route) continue;
       if (c.type === "map") shapes.push({ type: "area", points: c.boundary });
@@ -6235,6 +6309,13 @@ export function exportKml(plan, ground = null) {
     const name = `${componentName(component)} ${i + 1} · ${zoneHeights(component)}${component.enabled ? "" : " (no cuenta)"}`;
     placemark("areas", name, "zone", `<Polygon><outerBoundaryIs><LinearRing><coordinates>${kmlCoords([...shape, shape[0]])}</coordinates></LinearRing></outerBoundaryIs></Polygon>`);
   });
+  // Los puntos de control, cada uno con su nombre.
+  for (const component of plan.components) {
+    if (component.type !== "gcp" || !component.enabled) continue;
+    for (const p of component.points) {
+      placemark("points", `${p.name}${p.check ? " · comprobación" : ""}`, "gcp", `<Point><coordinates>${p.position[1].toFixed(9)},${p.position[0].toFixed(9)},0</coordinates></Point>`);
+    }
+  }
   if (result.takeoff) placemark("points", "Despegue", "takeoff", `<Point><coordinates>${kmlCoords([{ position: result.takeoff, altitude: 0 }])}</coordinates></Point>`);
 
   const folder = (title, items) => (items.length ? `<Folder><name>${title}</name>${items.join("")}</Folder>` : "");
@@ -6250,6 +6331,7 @@ ${style("transit", "<LineStyle><color>ccffffff</color><width>2</width></LineStyl
 ${style("area", "<LineStyle><color>ffffffff</color><width>2</width></LineStyle><PolyStyle><color>40f28f2b</color></PolyStyle>")}
 ${style("zone", "<LineStyle><color>ff3a45ff</color><width>2</width></LineStyle><PolyStyle><color>553a45ff</color></PolyStyle>")}
 ${style("point", "<IconStyle><scale>0.8</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/placemark_circle.png</href></Icon></IconStyle>")}
+${style("gcp", "<IconStyle><scale>0.8</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/target.png</href></Icon></IconStyle>")}
 ${style("takeoff", "<IconStyle><Icon><href>http://maps.google.com/mapfiles/kml/shapes/heliport.png</href></Icon></IconStyle>")}
 ${folder("Ruta", placemarks.route)}
 ${folder("Áreas", placemarks.areas)}
@@ -6378,15 +6460,15 @@ export const MissionSplit = {
    */
   splitPlan(plan, maxSeconds, at = Date.now()) {
     const takeoff = takeoffOf(plan);
-    // Las zonas restringidas van en todas: son por donde no pasar.
-    const zones = plan.components.filter((c) => c.type === "zone");
+    // Las zonas restringidas van en todas (son por donde no pasar) y los puntos de control también.
+    const zones = plan.components.filter(neverFlies);
     const base = { ...plan, takeoff };
     const seconds = (components) => PlanPlanner.plan({ ...base, components: [...zones, ...components] }).durationSeconds;
     const fits = (components) => seconds(components) <= maxSeconds + 1e-6;
 
     // Lo que se vuela: un componente o un trozo de un mapa (que recuerda el mapa y desde qué línea va).
     const queue = plan.components
-      .filter((c) => c.enabled && c.type !== "zone" && componentPlan(c)?.path?.length > 0)
+      .filter((c) => c.enabled && !neverFlies(c) && componentPlan(c)?.path?.length > 0)
       .map((c) => (c.type === "map" ? { component: c, map: c, lines: MissionSplit.lines(c), from: 0 } : { component: c, map: null, lines: null, from: 0 }));
     const groups = [];
     let current = [];
