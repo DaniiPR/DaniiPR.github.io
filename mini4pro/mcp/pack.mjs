@@ -18,6 +18,7 @@ export const SOURCES = [
   "folders.js",
   "ground-control.js",
   "waypoints.js",
+  "hyperlapse.js",
   "sync.js",
   "mcp/rpc.mjs",
   "mcp/store.mjs",

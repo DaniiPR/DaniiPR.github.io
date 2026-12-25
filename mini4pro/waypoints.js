@@ -4,7 +4,7 @@
  * Igual que WaypointPath.kt y WaypointPlan.kt en la app. No importa nada: planner.js le pasa sus
  * herramientas (Geo, MotionTimes…), para que los dos no se importen uno al otro.
  */
-export function waypointTools({ Geo, projection, MotionTimes, angleDifference, travelOffset, waypointHeading, photoSeconds, captureInterval, TURN_SECONDS }) {
+export function waypointTools({ Geo, projection, MotionTimes, angleDifference, travelOffset, waypointHeading, photoSeconds, captureInterval, slowestSpeed, TURN_SECONDS }) {
   const rad = (d) => (d * Math.PI) / 180;
   const deg = (r) => (r * 180) / Math.PI;
   const minus = (a, b) => ({ x: a.x - b.x, y: a.y - b.y });
@@ -79,7 +79,7 @@ export function waypointTools({ Geo, projection, MotionTimes, angleDifference, t
     },
 
     /** Velocidad del tramo que sale del punto `i`. */
-    speedFrom: (c, i) => clamp(c.points[i].speed ?? c.speed, 0.5, MotionTimes.MAX_SPEED),
+    speedFrom: (c, i) => clamp(c.points[i].speed ?? c.speed, slowestSpeed(c), MotionTimes.MAX_SPEED),
 
     /**
      * El recorrido al revés: cada tramo sigue con su velocidad, y se graba el mismo pedazo (donde
@@ -549,6 +549,7 @@ export function waypointTools({ Geo, projection, MotionTimes, angleDifference, t
     capture(c) {
       const photos = c.points.filter((p) => p.action === "photo").length;
       const records = c.points.some((p) => p.action === "videoStart");
+      if ((c.hyperlapse ?? null) !== null) return "Fotos parejas en todo el recorrido, despacio, para armar con ellas un video acelerado";
       if (c.captureMode === "photo") return "Fotos cada cierto tiempo, además de las de los puntos con foto";
       if (c.captureMode === "video") return photos ? "Graba todo el recorrido; los puntos con foto no toman foto" : "Graba todo el recorrido";
       if (records && photos) return `Solo las fotos de los puntos con foto (${photos}) y la grabación desde los puntos con «Empezar a grabar»`;

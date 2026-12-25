@@ -3891,6 +3891,10 @@ body.previewing .leaflet-right .leaflet-control-zoom {
   color: var(--warn);
 }
 
+.hyperlapse-note {
+  white-space: pre-line;
+}
+
 .tool-body > input[hidden] + .button {
   margin-top: 14px;
 }

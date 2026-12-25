@@ -42,5 +42,9 @@ Metashape) o `geo.txt` (WebODM). Todo se calcula en el navegador.
 cuál es cada uno y en qué píxel está, y da el `gcp_list.txt` de WebODM y un CSV. También imprime los blancos al tamaño
 que pide la altura de vuelo. Las fotos no salen del navegador.
 
+`mini4pro/hyperlapse.html` arma un video acelerado con las fotos de una órbita o de unos waypoints de hyperlapse: las
+ordena, quita el temblor y los saltos de luz, y da un MP4 en 1080p o 4K. El video lo hace el propio navegador
+(WebCodecs) y lo escribe mp4-muxer (`mini4pro/vendor/`, licencia MIT). Las fotos no salen del navegador.
+
 Pruebas: `node --test mini4pro/test/planner.test.mjs mini4pro/test/sync.test.mjs mini4pro/test/ppk.test.mjs`
 (o `node --test mini4pro/test/*.mjs` para todas; con `BLANCOS_TODO=1` prueba los 161 blancos en los 12 giros, unos dos minutos)

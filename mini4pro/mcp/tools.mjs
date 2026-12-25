@@ -17,6 +17,7 @@ import {
   FRAME_RATES,
   Geo,
   HEADING_REFERENCES,
+  Hyperlapse,
   ISO_VALUES,
   MAP_HEADINGS,
   MAP_PATTERNS,
@@ -144,6 +145,14 @@ const captureMode = choice(CAPTURE_MODES, "Qué graba: fotos, video o nada");
 const photoSize = choice(PHOTO_SIZES, "48 MP (lo más seguido: una foto cada 5 s) o 12 MP (cada 2 s)");
 const photoType = choice(PHOTO_TYPES, "Una foto o AEB de 3 o 5 exposiciones (HDR) en cada punto");
 const interval = (desc) => num(2, 60, "s", `${desc}. Nunca menos de 5 s con 48 MP ni de 2 s con 12 MP`);
+const hyperlapse = num(
+  Hyperlapse.MIN_SECONDS,
+  Hyperlapse.MAX_SECONDS,
+  "s",
+  `Hyperlapse: segundos que debe durar el video que se arma después con las fotos, a ${Hyperlapse.FPS} por segundo (null = no es un hyperlapse; lo normal son ${Hyperlapse.DEFAULT_SECONDS}). ` +
+    "La velocidad y las fotos salen solas: no des speed, captureMode, photoInterval ni photoSize. Queda mejor con exposición manual y balance de blancos fijo, y mirando siempre a un punto",
+  { nullable: true },
+);
 const targetDistance = num(1, 500, "m", "De la cámara a lo fotografiado (por ejemplo hasta un techo), para el GSD y la separación; null = la altura", {
   nullable: true,
 });
@@ -247,6 +256,7 @@ export const SPEC = {
     captureMode,
     photoInterval: interval("Una foto cada tantos segundos"),
     photoSize,
+    hyperlapse,
     ...CAMERA,
   },
   waypoints: {
@@ -269,6 +279,7 @@ export const SPEC = {
     captureMode,
     photoInterval: interval("Con captureMode photo: una foto cada tantos segundos"),
     photoSize,
+    hyperlapse,
     ...CAMERA,
   },
   photo: {
@@ -556,6 +567,24 @@ function missingGeometry(c) {
   }
 }
 
+/** Lo que un hyperlapse calcula solo: si el asistente lo da a la vez, se le dice que no cuenta. */
+function readHyperlapse(component, input, existing, notes) {
+  const was = existing ? Hyperlapse.secondsOf(existing) : null;
+  if (was !== null && input.hyperlapse === undefined && input.captureMode !== undefined && input.captureMode !== "photo") {
+    component.hyperlapse = null;
+    notes.push("dejó de ser un hyperlapse, porque captureMode ya no es photo");
+  }
+  if (Hyperlapse.secondsOf(component) === null) {
+    // La del hyperlapse es demasiado lenta para lo demás.
+    if (was !== null && input.speed === undefined) component.speed = NEW[component.type]().speed;
+    return;
+  }
+  const ignored = ["speed", "captureMode", "photoInterval", "photoSize"].filter((key) => input[key] !== undefined && !(key === "captureMode" && input[key] === "photo"));
+  if (component.type === "waypoints" && component.points.some((p) => p.speed !== null)) ignored.push("speed de los puntos");
+  Hyperlapse.apply(component);
+  if (ignored.length) notes.push(`con hyperlapse no cuenta ${ignored.join(", ")}: la velocidad y las fotos salen de los segundos del video`);
+}
+
 /**
  * Un componente nuevo (existing = null) o uno cambiado, a partir de lo que mandó el asistente.
  * Revisa cada campo (nombre, rango, opciones) para que un error vuelva con una explicación en vez de
@@ -608,6 +637,8 @@ export function buildComponent(input, existing = null, where = "componente") {
     if (type === "facade") component.face = "circle";
     if (type === "zone") component.shape = "circle";
   }
+
+  if (type === "orbit" || type === "waypoints") readHyperlapse(component, input, existing, notes);
 
   // Como en el editor: nunca más fotos de las que aguanta la cámara.
   for (const key of ["minPhotoInterval", "photoInterval"]) {
@@ -698,6 +729,11 @@ export function estimate(plan) {
       if (r.speed) out.velocidad_m_s = round(r.speed, 1);
       if (item.approach) out.llegada = formatDuration(item.approach.durationSeconds);
       if (c.type === "waypoints" && WaypointRuns.flows(c)) out.pasa_sin_detenerse = `${c.points.filter((_, i) => WaypointRuns.passes(c, i)).length} de ${c.points.length} puntos`;
+    }
+    if (c.enabled && r && Hyperlapse.secondsOf(c) !== null) {
+      out.hyperlapse = Hyperlapse.result(c, r);
+      out.video_s = round(Hyperlapse.videoSeconds(r), 1);
+      for (const text of [...Hyperlapse.warnings(c, r), ...Hyperlapse.tips(c)]) warnings.push(`${label}: ${text}`);
     }
     if (c.enabled && c.type === "waypoints") {
       if (c.heading === "poi" && !c.poi) warnings.push(`${label} mira a un punto, pero falta poi: mientras tanto mira hacia donde vuela`);
@@ -806,8 +842,8 @@ const POINT_SCHEMA = { type: "array", items: { type: "number" }, minItems: 2, ma
 const MAIN_FIELDS = {
   map: ["boundary", "rectangle", "exclusions", "altitude", "frontOverlap", "sideOverlap", "direction", "pattern", "gimbalPitch", "maxSpeed", "photoSize", "terrainFollow"],
   corridor: ["path", "width", "altitude", "frontOverlap", "sideOverlap", "gimbalPitch"],
-  orbit: ["center", "radius", "altitude", "finalAltitude", "finalRadius", "rotations", "clockwise", "speed", "heading", "gimbalPitch", "captureMode", "photoInterval"],
-  waypoints: ["points", "altitude", "speed", "curve", "heading", "poi", "gimbalPitch", "captureMode"],
+  orbit: ["center", "radius", "altitude", "finalAltitude", "finalRadius", "rotations", "clockwise", "speed", "heading", "gimbalPitch", "captureMode", "photoInterval", "hyperlapse"],
+  waypoints: ["points", "altitude", "speed", "curve", "heading", "poi", "gimbalPitch", "captureMode", "hyperlapse"],
   photo: ["position", "altitude", "heading", "gimbalPitch", "photoType"],
   pano: ["position", "altitude", "panoType", "heading"],
   facade: ["face", "boundary", "circle", "rectangle", "side", "distance", "altitude", "finalAltitude", "pattern"],
