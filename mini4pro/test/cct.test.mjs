@@ -183,8 +183,8 @@ test("con mucho sol tampoco lee lo que no es: ni los fondos ni las ruedas de otr
     const kind = Object.keys(BACKGROUNDS)[i % 9];
     assert.deepEqual(detectTargets(shoot(rnd, BACKGROUNDS[kind](rnd, 256, 256), REAL_SCENE.camera(rnd)), 256, 256), [], `${kind} ${i}`);
   }
-  for (const [sectors, code] of [[8, 0b10101010], [8, 0b11010010], [10, 0b1010101010], [10, 0b1011000110], [14, 0b10110011100101], [16, 0b1010110011110001]]) {
-    for (const dot of [8, 14]) {
+  for (const [sectors, code] of [[8, 0b10101010], [8, 0b01010100], [8, 0b11010010], [10, 0b1100010011], [10, 0b0101110100], [10, 0b1011000110], [14, 0b00101111111100], [14, 0b10110011100101], [16, 0b1010110011110001]]) {
+    for (const dot of [7, 10, 14]) {
       const im = BACKGROUNDS.concrete(rnd, 160, 160);
       drawTarget(im, { x: 80, y: 80, code, sectors, dot, turn: rnd.range(0, 360), ring: METASHAPE, margin: 2 });
       assert.deepEqual(detectTargets(shoot(rnd, im, REAL_SCENE.camera(rnd)), 160, 160), [], `${sectors} sectores a ${dot} px`);
