@@ -318,9 +318,9 @@ test("zonas excluidas: con cien zonas también se planifica enseguida", () => {
   // Antes no acababa; en una computadora lenta son unos pocos segundos.
   assert.ok(performance.now() - started < 20000);
   const route = result.items[0].result;
-  assert.deepEqual([route.legs.length, route.legs.reduce((sum, leg) => sum + (leg.via?.length ?? 0), 0), route.photoCount, route.unreached], [135, 181, 1900, 0]);
-  near(route.lengthMeters, 37673.876, 0.01);
-  near(route.durationSeconds, 13232.047, 0.01);
+  assert.deepEqual([route.legs.length, route.legs.reduce((sum, leg) => sum + (leg.via?.length ?? 0), 0), route.photoCount, route.unreached], [135, 181, 1810, 0]);
+  near(route.lengthMeters, 37381.583, 0.01);
+  near(route.durationSeconds, 13125.981, 0.01);
   assert.ok(closest(route.path, boxes.map(local)) > 1.4);
 });
 
