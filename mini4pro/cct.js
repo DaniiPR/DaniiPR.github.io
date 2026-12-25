@@ -100,6 +100,8 @@ export const LIMITS = {
   minPattern: 0.89,
   /** Lo lejos que queda el sector más dudoso del gris del medio (1 = negro o blanco perfecto). */
   minMargin: 0.8,
+  /** De los 12 lados, cuántos tienen que tener papel blanco por fuera del anillo. */
+  minSides: 8,
 };
 
 /** Valor de una tabla [[tamaño, valor], …] para un tamaño cualquiera. */
@@ -1085,7 +1087,8 @@ function whiteMargin(img, p, bits, px, light) {
 /**
  * Decide si lo leído es de verdad un blanco. Todo tiene que cuadrar; ante la duda, no. Da la lectura, con
  * `reason` si no pasa: «forma» (no se parece bastante), «sectores» (alguno no es claramente
- * negro ni blanco), «tapado» (algo cubre un pedazo), «código» (no es uno de los 161) o «contraste».
+ * negro ni blanco), «tapado» (algo cubre un pedazo), «orilla» (no se ve papel por fuera del anillo),
+ * «código» (no es uno de los 161) o «contraste».
  */
 function judge(img, { p, bits, ink, px, fit, flat }) {
   const el = ellipseOf(p);
@@ -1098,9 +1101,10 @@ function judge(img, { p, bits, ink, px, fit, flat }) {
   const zone = worstZone(px, p, fit.res, ink.ink, noise);
   // Si casi todo alrededor hay papel pero junto a un sector negro no, algo oscuro lo tapa.
   const rim = whiteMargin(img, p, bits, px, fit.light);
-  const covered = rim.filter(Boolean).length >= 4 && rim.some((white, k) => !white && (bits >> k) & 1);
+  const sides = rim.filter(Boolean).length;
+  const covered = sides >= 4 && rim.some((white, k) => !white && (bits >> k) & 1);
   const size = 2 * Math.sqrt(el.a * el.b);
-  const reading = { p, el, size, bits, target: targetOf(bits), fit: fitness, pattern, margin, zone, contrast: ink.ink };
+  const reading = { p, el, size, bits, target: targetOf(bits), fit: fitness, pattern, margin, zone, contrast: ink.ink, sides };
   const fail = (reason) => ({ ...reading, reason });
   if (el.b / el.a < LIMITS.minAxisRatio || size < LIMITS.minDiameter) return fail("forma");
   // Con mucho sol lo blanco se come el borde de lo negro (menos de medio píxel): en los pequeños se nota.
@@ -1117,6 +1121,8 @@ function judge(img, { p, bits, ink, px, fit, flat }) {
   const wide = (Math.abs(adjust(px, bits, p, [0, 1, 2, 3, 4, 5, 6, 7, 8, 11], { rounds: 4 }).p[11]) * 180) / Math.PI;
   if (wide > bySize(LIMITS.maxWide, size)) return fail("forma");
   if (lookalike(bits) && (fitness < LIMITS.minFitEasy || pattern < LIMITS.minPatternEasy)) return fail("forma");
+  // Sin papel blanco por fuera del anillo, unas manchas al azar pueden parecer un blanco pequeño.
+  if (sides < LIMITS.minSides) return fail("orilla");
   return reading;
 }
 

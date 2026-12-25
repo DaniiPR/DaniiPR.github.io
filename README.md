@@ -38,4 +38,9 @@ app Mini4Pro. Se abre en `https://daniipr.github.io/mini4pro/`. Las misiones se 
 archivo `.pos` de un receptor GNSS (RTKLIB o Emlid Studio) y da la posición corregida de cada foto en CSV (Pix4D,
 Metashape) o `geo.txt` (WebODM). Todo se calcula en el navegador.
 
+`mini4pro/gcp.html` busca en las fotos del dron los blancos circulares codificados de 12 bits (los de Metashape), dice
+cuál es cada uno y en qué píxel está, y da el `gcp_list.txt` de WebODM y un CSV. También imprime los blancos al tamaño
+que pide la altura de vuelo. Las fotos no salen del navegador.
+
 Pruebas: `node --test mini4pro/test/planner.test.mjs mini4pro/test/sync.test.mjs mini4pro/test/ppk.test.mjs`
+(o `node --test mini4pro/test/*.mjs` para todas; con `BLANCOS_TODO=1` prueba los 161 blancos en los 12 giros, unos dos minutos)

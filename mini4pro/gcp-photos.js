@@ -333,8 +333,9 @@ export function judgeReadings(points, readings, cameras, twins = new Set()) {
       if (known) {
         if (metersBetween(g.ground, known) > g.limit) problem = "lejos";
       } else {
-        const others = readings.filter((o) => o.target === r.target && o.id !== r.id && grounds.has(o.id)).map((o) => grounds.get(o.id).ground);
-        if (others.length >= 2 && metersBetween(g.ground, [median(others.map((o) => o[0])), median(others.map((o) => o[1]))]) > g.limit) problem = "lejos";
+        // Sin coordenadas, se compara con el medio de donde sale en las demás fotos.
+        const all = readings.filter((o) => o.target === r.target && grounds.has(o.id)).map((o) => grounds.get(o.id).ground);
+        if (all.length >= 3 && metersBetween(g.ground, [median(all.map((o) => o[0])), median(all.map((o) => o[1]))]) > g.limit) problem = "lejos";
       }
     }
     if (!problem && twice.has(r.target)) problem = "dos puntos";
@@ -547,8 +548,8 @@ export function targetPath(target, r, { clockwise = false, ring = PRINT_RING } =
 /** «1-5, 8, 12» → [1, 2, 3, 4, 5, 8, 12]; se saltan los que no existen. */
 export function parseNumbers(text) {
   const set = new Set();
-  for (const part of String(text).split(/[\s,;]+(?![\s]*-)/)) {
-    const m = /^(\d+)(?:\s*[-–a]\s*(\d+))?$/.exec(part.trim());
+  for (const part of String(text).replace(/\s*[-–]\s*/g, "-").split(/[\s,;]+/)) {
+    const m = /^(\d+)(?:-(\d+))?$/.exec(part);
     if (!m) continue;
     const from = Number(m[1]);
     const to = Math.min(CODES.length, Number(m[2] ?? m[1]));
