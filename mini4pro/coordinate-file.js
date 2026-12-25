@@ -81,6 +81,12 @@ const LOOKS_ANGLE = /[°º]|^[NSEWO]\s*\d+[.,]\d+$|^\d+[.,]\d+\s*[NSEWO]$/i;
 
 /** El número de un campo: con punto o coma decimal, con miles, o un ángulo en grados, minutos y segundos. */
 function numberOf(field, separator) {
+  const number = readNumber(field, separator);
+  // Ninguna coordenada, en ningún sistema, llega a esto: es otra cosa.
+  return number !== null && Math.abs(number) < 1e9 ? number : null;
+}
+
+function readNumber(field, separator) {
   const text = field.replace("−", "-");
   if (/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(text)) return Number(text);
   if (/^[+-]?\d{1,3}(,\d{3})+\.\d+$/.test(text) || (separator === "," && /^[+-]?\d{1,3}(,\d{3})+$/.test(text))) return Number(text.replaceAll(",", ""));

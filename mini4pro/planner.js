@@ -4193,10 +4193,10 @@ export function importLitchiCsv(text) {
   const skipped = [];
   for (const line of lines.slice(1)) {
     const v = line.split(",").map((x) => x.trim());
-    const n = (i) => (i >= 0 && v[i] !== undefined && v[i] !== "" ? Number(v[i]) : null);
-    const position = [n(lat), n(lon)];
-    if (!Number.isFinite(position[0]) || !Number.isFinite(position[1]) || n(alt) === null) continue;
-    const point = newWaypoint([Math.round(position[0] * 1e7) / 1e7, Math.round(position[1] * 1e7) / 1e7], Math.round(n(alt) * 10) / 10);
+    const n = (i) => fileNumber(v[i]);
+    const position = filePosition(v[lat], v[lon]);
+    if (!position || n(alt) === null) continue;
+    const point = newWaypoint(position, Math.round(n(alt) * 10) / 10);
     const h = n(heading);
     if (h !== null) point.heading = Math.round((((h % 360) + 360) % 360) * 10) / 10;
     // Modo 2 = el gimbal pasa de un ángulo al siguiente entre puntos.
@@ -4215,16 +4215,16 @@ export function importLitchiCsv(text) {
     if (n(altitudeMode) === 1) terrain = true;
     const sp = n(speedCol);
     if (speed === null && sp > 0) speed = sp;
-    const poi = [n(poiLat), n(poiLon)];
+    const poi = filePosition(v[poiLat], v[poiLon]);
     // Sin punto de interés, Litchi deja 0,0.
-    const target = Number.isFinite(poi[0]) && Number.isFinite(poi[1]) && poi[0] !== null && poi[1] !== null && (poi[0] !== 0 || poi[1] !== 0) ? poi.map((x) => Math.round(x * 1e7) / 1e7) : null;
+    const target = poi && (poi[0] !== 0 || poi[1] !== 0) ? poi : null;
     // Modo 1 = la cámara apunta al punto de interés; su altura puede ser sobre el suelo, que aquí no se sabe.
     const aim = target && n(gimbalMode) === 1 && !n(col("poi_altitudemode")) ? n(col("poi_altitude(m)")) : null;
     points.push(point);
     speeds.push(sp);
     curves.push(n(curveCol));
     targets.push(target);
-    aims.push(Number.isFinite(aim) ? aim : null);
+    aims.push(aim);
   }
   if (!points.length) return null;
   let component = newWaypointsComponent(points);
@@ -4258,11 +4258,9 @@ export function importGpx(text) {
   const name = text.match(/<metadata>[\s\S]*?<name>([\s\S]*?)<\/name>/i)?.[1]?.trim() ?? text.match(/<name>([\s\S]*?)<\/name>/i)?.[1]?.trim() ?? null;
   const read = (tag) =>
     [...text.matchAll(new RegExp(`<${tag}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</${tag}>)`, "gi"))].map((m) => {
-      const lat = Number(m[1].match(/lat\s*=\s*["']([^"']+)/i)?.[1]);
-      const lon = Number(m[1].match(/lon\s*=\s*["']([^"']+)/i)?.[1]);
-      const ele = m[2]?.match(/<ele>([^<]+)<\/ele>/i)?.[1];
-      return { position: [lat, lon], ele: ele === undefined ? null : Number(ele) };
-    }).filter((p) => Number.isFinite(p.position[0]) && Number.isFinite(p.position[1]));
+      const position = filePosition(m[1].match(/lat\s*=\s*["']([^"']+)/i)?.[1], m[1].match(/lon\s*=\s*["']([^"']+)/i)?.[1]);
+      return { position, ele: fileNumber(m[2]?.match(/<ele>([^<]+)<\/ele>/i)?.[1]) };
+    }).filter((p) => p.position);
   // Una ruta; si no, una traza (hasta 99 puntos repartidos); si no, los puntos sueltos.
   let pts = read("rtept");
   if (!pts.length) {
@@ -4273,7 +4271,7 @@ export function importGpx(text) {
   }
   if (!pts.length) pts = read("wpt");
   if (!pts.length) return null;
-  const points = pts.map((p) => newWaypoint([Math.round(p.position[0] * 1e7) / 1e7, Math.round(p.position[1] * 1e7) / 1e7], relative && p.ele !== null && Number.isFinite(p.ele) ? Math.max(5, Math.round(p.ele * 10) / 10) : 30));
+  const points = pts.map((p) => newWaypoint(p.position, relative && p.ele !== null ? Math.max(5, Math.round(p.ele * 10) / 10) : 30));
   const component = newWaypointsComponent(points);
   component.altitude = points[0].altitude;
   return { name: name ? kmlText(name) : null, plan: null, components: [component], skipped: [] };
@@ -5750,6 +5748,18 @@ const kmlTag = (name) => `(?:\\w+:)?${name}`;
 const kmlBlocks = (text, name) => [...text.matchAll(new RegExp(`<${kmlTag(name)}\\b[^>]*>([\\s\\S]*?)</${kmlTag(name)}>`, "g"))].map((m) => m[1]);
 const kmlFirst = (text, name) => kmlBlocks(text, name)[0] ?? null;
 
+/** La letra de ese código; nada si ninguna lo tiene (un archivo dañado). */
+const character = (code) => (code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : "");
+
+/** Un número escrito en un archivo (KML, GPX o CSV); null si no lo es o es absurdo. */
+const fileNumber = (text) => (/^\s*[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?\s*$/i.test(text ?? "") ? optionalNumber(text) : null);
+
+/** El punto de un archivo, con 7 decimales; null si no son una latitud y una longitud. */
+function filePosition(latitude, longitude) {
+  const [lat, lon] = [fileNumber(latitude), fileNumber(longitude)];
+  return lat === null || lon === null || Math.abs(lat) > 90 || Math.abs(lon) > 180 ? null : [round7(lat), round7(lon)];
+}
+
 /** El texto de un elemento: lo de adentro de CDATA tal cual, o con las entidades de XML convertidas. */
 function kmlText(raw) {
   if (raw === null) return null;
@@ -5760,16 +5770,13 @@ function kmlText(raw) {
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&#(\d+);/g, (_, n) => character(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => character(parseInt(n, 16)))
     .replace(/&amp;/g, "&")
     .trim();
 }
 
-const kmlNumber = (text, name) => {
-  const value = Number(kmlText(kmlFirst(text, name)));
-  return kmlFirst(text, name) !== null && Number.isFinite(value) ? value : null;
-};
+const kmlNumber = (text, name) => fileNumber(kmlText(kmlFirst(text, name)));
 
 /** Los puntos de <coordinates>: [lat, lon] y la altura (o null). */
 function kmlCoordinates(text) {
@@ -5778,9 +5785,9 @@ function kmlCoordinates(text) {
   return raw
     .trim()
     .split(/\s+/)
-    .map((tuple) => tuple.split(",").map(Number))
-    .filter((p) => p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]))
-    .map(([lon, lat, alt]) => ({ position: [round7(lat), round7(lon)], altitude: Number.isFinite(alt) ? alt : null }));
+    .map((tuple) => tuple.split(","))
+    .map(([lon, lat, alt]) => ({ position: filePosition(lat, lon), altitude: fileNumber(alt) }))
+    .filter((p) => p.position);
 }
 
 const round7 = (x) => Math.round(x * 1e7) / 1e7;
@@ -6097,7 +6104,7 @@ export function dronelinkBearing(a, b) {
 }
 
 const dlObjects = (array) => (Array.isArray(array) ? array.filter((x) => x && typeof x === "object" && !Array.isArray(x)) : []);
-const dlNumber = (json, name) => (json && typeof json[name] === "number" && Number.isFinite(json[name]) ? json[name] : null);
+const dlNumber = (json, name) => optionalNumber(json?.[name]);
 const dlPath = (json, ...names) => names.reduce((j, name) => (j && typeof j[name] === "object" && j[name] !== null ? j[name] : null), json);
 const dlString = (json, name, fallback = "") => (json && typeof json[name] === "string" ? json[name] : fallback);
 
@@ -6133,6 +6140,7 @@ export function importDronelink(text) {
     const lat = dlNumber(c, "latitude");
     const lon = dlNumber(c, "longitude");
     if (lat === null || lon === null || (Math.abs(lat) < 1e-6 && Math.abs(lon) < 1e-6)) return null;
+    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
     return [round7(lat), round7(lon)];
   };
   const origin = coordinate(plan.coordinate);
