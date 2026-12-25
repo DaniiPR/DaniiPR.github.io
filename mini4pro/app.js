@@ -80,6 +80,7 @@ import {
   exportDronelink,
   dronelinkFileName,
   FlightPreview,
+  Scene3d,
   MissionParts,
   exportKml,
   planPoints,
@@ -94,9 +95,9 @@ import {
   zoneHeights,
   TerrainFollow,
   MotionTimes,
-} from "./planner.js?v=20261225a";
-import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225a";
-import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225a";
+} from "./planner.js?v=20261225b";
+import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225b";
+import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225b";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
@@ -200,15 +201,16 @@ const isPointType = (component) => component?.type === "photo" || component?.typ
 const map = L.map("map", { zoomControl: false, maxZoom: 21, worldCopyJump: true, attributionControl: true });
 
 /** Imágenes de Bing: los mosaicos se piden por "quadkey" en vez de z/x/y. */
+const bingUrl = (z, x, y) => {
+  let quadkey = "";
+  for (let i = z; i > 0; i--) {
+    const mask = 1 << (i - 1);
+    quadkey += ((x & mask) ? 1 : 0) + ((y & mask) ? 2 : 0);
+  }
+  return `https://ecn.t${(x + y) % 4}.tiles.virtualearth.net/tiles/a${quadkey}.jpeg?g=14000`;
+};
 const BingLayer = L.TileLayer.extend({
-  getTileUrl(coords) {
-    let quadkey = "";
-    for (let i = coords.z; i > 0; i--) {
-      const mask = 1 << (i - 1);
-      quadkey += ((coords.x & mask) ? 1 : 0) + ((coords.y & mask) ? 2 : 0);
-    }
-    return `https://ecn.t${(coords.x + coords.y) % 4}.tiles.virtualearth.net/tiles/a${quadkey}.jpeg?g=14000`;
-  },
+  getTileUrl: ({ z, x, y }) => bingUrl(z, x, y),
 });
 
 const baseLayers = {
@@ -4347,9 +4349,16 @@ const preview = {
   // Las fotos ya tomadas, una marca por cada una.
   shots: L.layerGroup(),
   shown: 0,
+  // "map" (desde arriba), o la cámara de la vista 3D: "free", "follow" o "camera".
+  view: "map",
+  view3d: null,
+  scene: null,
 };
 const PREVIEW_SPEED_KEY = "mini4pro.previewSpeed";
 preview.speed = Number(storage.get(PREVIEW_SPEED_KEY)) || 30;
+const PREVIEW_VIEW_KEY = "mini4pro.previewView";
+const PREVIEW_VIEWS = [...document.querySelectorAll("#preview-views [data-view]")].map((b) => b.dataset.view);
+if (PREVIEW_VIEWS.includes(storage.get(PREVIEW_VIEW_KEY))) preview.view = storage.get(PREVIEW_VIEW_KEY);
 
 const clock = (seconds) => {
   const s = Math.max(0, Math.round(seconds));
@@ -4360,10 +4369,12 @@ const clock = (seconds) => {
 function openPreview(parts = null) {
   if (!current) return;
   closePreview();
-  const timeline = FlightPreview.timeline(MissionParts.restrict(current, parts));
+  const flown = MissionParts.restrict(current, parts);
+  const timeline = FlightPreview.timeline(flown);
   if (!timeline.segments.length) return toast("La misión todavía no tiene nada que volar", true);
   if (parts) toast(`Vista previa: ${MissionParts.describe(current, parts)} · ${clock(timeline.duration)}`);
   preview.timeline = timeline;
+  preview.scene = Scene3d.of(flown, timeline);
   preview.time = 0;
   const path = [timeline.segments[0].from.position, ...timeline.segments.map((s) => s.to.position)];
   // Toda la ruta tenue y lo ya volado en blanco, que se distinga de las líneas de los componentes.
@@ -4391,21 +4402,92 @@ function openPreview(parts = null) {
   preview.layer.addTo(map);
   $("map-hint").hidden = true;
   $("preview-bar").hidden = false;
+  $("preview-views").hidden = false;
   document.body.classList.add("previewing");
   $("preview-total").textContent = clock(timeline.duration);
   document.querySelectorAll("#preview-bar [data-speed]").forEach((b) => b.classList.toggle("selected", Number(b.dataset.speed) === preview.speed));
   fitTo(planPoints(current));
   showPreviewFrame();
   playPreview(true);
+  setPreviewView(preview.view);
 }
+
+/** Cambia entre el mapa y la vista 3D (view3d.js, que se carga la primera vez que se usa). */
+async function setPreviewView(view) {
+  preview.view = view;
+  document.querySelectorAll("#preview-views [data-view]").forEach((b) => {
+    b.classList.toggle("selected", b.dataset.view === view);
+    b.setAttribute("aria-pressed", String(b.dataset.view === view));
+  });
+  if (view === "map") {
+    close3d();
+    if (preview.timeline) fitTo(planPoints(current));
+    return;
+  }
+  if (preview.view3d) return preview.view3d.setMode(view);
+  try {
+    const { createView3d } = await import("./view3d.js?v=20261225b");
+    // Mientras cargaba se pudo cerrar la vista previa o volver al mapa.
+    if (!preview.timeline || preview.view === "map" || preview.view3d) return;
+    const layer = map.hasLayer(baseLayers.esri) ? baseLayers.esri : baseLayers.bing;
+    $("view3d").hidden = false;
+    document.body.classList.add("preview3d");
+    preview.view3d = createView3d($("view3d"), {
+      mode: preview.view,
+      imagery: (z, x, y) => (layer === baseLayers.bing ? bingUrl(z, x, y) : L.Util.template(layer._url, { z, x, y })),
+      elevation: (z, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`,
+      credit: layer.getAttribution(),
+    });
+    place3d();
+    preview.view3d.setScene(preview.scene);
+    showPreviewFrame();
+  } catch (error) {
+    console.warn("Vista 3D:", error);
+    close3d();
+    if (!preview.timeline) return;
+    toast("Este navegador no puede mostrar la vista 3D", true);
+    setPreviewView("map");
+  }
+}
+
+function close3d() {
+  preview.view3d?.dispose();
+  preview.view3d = null;
+  $("view3d").hidden = true;
+  $("view3d").replaceChildren();
+  document.body.classList.remove("preview3d");
+}
+
+/** Lo que tapan los paneles y las barras sobre la vista 3D. */
+function place3d() {
+  if (!preview.view3d) return;
+  preview.view3d.setInsets({
+    left: panelsRight(),
+    top: $("preview-views").getBoundingClientRect().bottom,
+    bottom: window.innerHeight - $("preview-bar").getBoundingClientRect().top,
+  });
+}
+window.addEventListener("resize", place3d);
+// Al abrir o cerrar un panel cambia la parte libre.
+const panelObserver = new ResizeObserver(place3d);
+document.querySelectorAll(".panel").forEach((panel) => panelObserver.observe(panel));
+document.querySelectorAll("#preview-views [data-view]").forEach((button) =>
+  button.addEventListener("click", () => {
+    storage.set(PREVIEW_VIEW_KEY, button.dataset.view);
+    setPreviewView(button.dataset.view);
+  }),
+);
 
 function closePreview() {
   if (!preview.timeline) return;
   playPreview(false);
+  close3d();
   preview.timeline = null;
+  preview.scene = null;
   preview.layer.clearLayers();
   map.removeLayer(preview.layer);
   $("preview-bar").hidden = true;
+  $("preview-views").hidden = true;
   document.body.classList.remove("previewing");
   if (current) updateHint();
 }
@@ -4469,7 +4551,8 @@ function showPreviewFrame(follow = false) {
   $("preview-stats").textContent = FlightPreview.stats(timeline, state);
   $("preview-time").textContent = clock(preview.time);
   $("preview-scrub").value = String(Math.round((preview.time / timeline.duration) * 1000));
-  if (follow) keepInView(state.position);
+  if (preview.view3d) preview.view3d.setState({ ...state, time: preview.time, playing: preview.playing });
+  else if (follow) keepInView(state.position);
 }
 
 /**

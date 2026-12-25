@@ -1,0 +1,965 @@
+// La vista previa del vuelo en 3D: el relieve con la imagen de satélite, la ruta a su altura, el dron
+// y lo que ve su cámara. La usan la web (app.js) y la app (en un WebView, assets/view3d/): este
+// archivo es el mismo en los dos repositorios y no depende de ninguno.
+//
+// La escena llega armada por Scene3d (planner.js y Scene3d.kt) y cada cuadro por FlightPreview.at.
+import {
+  WebGLRenderer, Scene, PerspectiveCamera, Group, Mesh, Points, Sprite, LineSegments, BufferGeometry, Float32BufferAttribute,
+  MeshBasicMaterial, ShaderMaterial, PointsMaterial, SpriteMaterial, LineBasicMaterial, CanvasTexture, SphereGeometry,
+  BoxGeometry, CylinderGeometry, CircleGeometry, RingGeometry, Vector2, Vector3, ShapeUtils, SRGBColorSpace,
+  LinearMipmapLinearFilter, BackSide, DoubleSide, OrbitControls, LineSegments2, LineSegmentsGeometry, LineMaterial,
+} from "./vendor/three-lite.js?v=188";
+
+const rad = (d) => (d * Math.PI) / 180;
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+
+const METERS_PER_DEGREE = 6371000 * rad(1);
+const TILE = 256;
+/** Zoom de los mosaicos de altura (unos 9 m por píxel), como TerrariumTiles. */
+const ELEVATION_ZOOM = 14;
+/** Si el relieve no llega en este tiempo, se dibuja plano (ms). */
+const ELEVATION_WAIT = 8000;
+/** Celdas del suelo de lejos y, como mucho, del de cerca. */
+const FAR_CELLS = 96;
+const NEAR_CELLS = 192;
+/** Ángulo de la cámara en las vistas libres, en grados. */
+const VIEW_FOV = 50;
+/** Siguiendo el terreno, los tránsitos pasan a esto del suelo más alto, como TerrainFollow. */
+const TRANSIT_CLEARANCE = 30;
+const COMPASS = ["N", "NE", "E", "SE", "S", "SO", "O", "NO"];
+/** Las cámaras: «free» se mueve a mano, «follow» va con el dron y «camera» es lo que ve el dron. */
+const MODES = ["free", "follow", "camera"];
+/** Lugar para la línea de datos de arriba, en píxeles. */
+const INFO_SPACE = 44;
+
+const COLORS = { route: 0x2f9bff, transit: 0xe8eef4, flown: 0xffffff, danger: 0xff453a };
+
+const STYLE = `
+.v3 { position: absolute; inset: 0; overflow: hidden; background: #c9d6df; touch-action: none; user-select: none; -webkit-user-select: none; font-family: Inter, system-ui, sans-serif; }
+.v3 canvas { position: absolute; inset: 0; display: block; outline: none; }
+.v3-top { position: absolute; display: flex; justify-content: center; pointer-events: none; }
+.v3-info { padding: 6px 12px; border-radius: 10px; background: rgba(18, 22, 28, 0.7); color: #fff; font-size: 12px; line-height: 1.35; text-align: center; font-variant-numeric: tabular-nums; }
+.v3-info:empty { display: none; }
+.v3-credit { position: absolute; padding: 1px 6px; border-radius: 4px; background: rgba(18, 22, 28, 0.5); color: rgba(255, 255, 255, 0.85); font-size: 10px; pointer-events: none; }
+.v3-frame { position: absolute; border: 2px solid rgba(255, 255, 255, 0.9); border-radius: 4px; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45); pointer-events: none; }
+.v3-frame.shot { animation: v3-shot 0.35s ease-out; }
+@keyframes v3-shot { 0% { background: rgba(255, 255, 255, 0.4); } 100% { background: rgba(255, 255, 255, 0); } }
+`;
+
+/** Posición en píxeles del mundo (Mercator) a `zoom`. */
+function worldPixel(lat, lon, zoom) {
+  const n = TILE * 2 ** zoom;
+  const a = rad(clamp(lat, -85, 85));
+  return [((lon + 180) / 360) * n, ((1 - Math.log(Math.tan(a) + 1 / Math.cos(a)) / Math.PI) / 2) * n];
+}
+
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.crossOrigin = "anonymous";
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error(url));
+    image.src = url;
+  });
+}
+
+/** Las alturas del suelo alrededor de una caja [sur, oeste, norte, este], de mosaicos Terrarium. */
+async function loadElevation(box, url) {
+  let zoom = ELEVATION_ZOOM;
+  let range;
+  for (; ; zoom--) {
+    const [x0, y0] = worldPixel(box[2], box[1], zoom).map((v) => Math.floor(v / TILE));
+    const [x1, y1] = worldPixel(box[0], box[3], zoom).map((v) => Math.floor(v / TILE));
+    range = { x0, y0, x1, y1 };
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) <= 16 || zoom <= 8) break;
+  }
+  const tiles = new Map();
+  const jobs = [];
+  for (let x = range.x0; x <= range.x1; x++) {
+    for (let y = range.y0; y <= range.y1; y++) {
+      jobs.push(
+        (async () => {
+          const response = await fetch(url(zoom, x, y));
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          // Sin corrección de color: cada píxel es un número.
+          const bitmap = await createImageBitmap(await response.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = TILE;
+          const context = canvas.getContext("2d", { willReadFrequently: true });
+          context.drawImage(bitmap, 0, 0);
+          bitmap.close();
+          const { data } = context.getImageData(0, 0, TILE, TILE);
+          const heights = new Float32Array(TILE * TILE);
+          // El mar cuenta como 0: los datos traen la profundidad del fondo.
+          for (let i = 0; i < heights.length; i++) heights[i] = Math.max(0, data[4 * i] * 256 + data[4 * i + 1] + data[4 * i + 2] / 256 - 32768);
+          tiles.set(`${x}/${y}`, heights);
+        })().catch(() => null),
+      );
+    }
+  }
+  await Promise.race([Promise.all(jobs), new Promise((resolve) => setTimeout(resolve, ELEVATION_WAIT))]);
+  const at = (x, y) => tiles.get(`${Math.floor(x / TILE)}/${Math.floor(y / TILE)}`)?.[(((y % TILE) + TILE) % TILE) * TILE + (((x % TILE) + TILE) % TILE)];
+  /** Metros sobre el mar, o null si falta el mosaico. */
+  return (lat, lon) => {
+    const [px, py] = worldPixel(lat, lon, zoom);
+    const fx = px - 0.5;
+    const fy = py - 0.5;
+    const x = Math.floor(fx);
+    const y = Math.floor(fy);
+    const [a, b, c, d] = [at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)];
+    if (a === undefined || b === undefined || c === undefined || d === undefined) return null;
+    return lerp(lerp(a, b, fx - x), lerp(c, d, fx - x), fy - y);
+  };
+}
+
+/** Un pin redondo con un texto, como los del mapa. */
+function pinTexture(text, color) {
+  const size = 96;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const g = canvas.getContext("2d");
+  g.beginPath();
+  g.arc(size / 2, size / 2, size / 2 - 6, 0, 2 * Math.PI);
+  g.fillStyle = color;
+  g.fill();
+  g.lineWidth = 7;
+  g.strokeStyle = "#fff";
+  g.stroke();
+  g.fillStyle = "#fff";
+  g.font = `700 ${text.length > 2 ? 34 : 46}px Inter, system-ui, sans-serif`;
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText(text, size / 2, size / 2 + 3);
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  return texture;
+}
+
+/** Una foto ya tomada: blanca con borde amarillo, como en el mapa. */
+function photoTexture() {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 64;
+  const g = canvas.getContext("2d");
+  g.beginPath();
+  g.arc(32, 32, 22, 0, 2 * Math.PI);
+  g.fillStyle = "#fff";
+  g.fill();
+  g.lineWidth = 12;
+  g.strokeStyle = "#ffd60a";
+  g.stroke();
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  return texture;
+}
+
+/**
+ * Pone la vista 3D dentro de `container`.
+ *
+ * `imagery(z, x, y)` y `elevation(z, x, y)` dan la dirección de cada mosaico (satélite y altura del
+ * suelo en formato Terrarium), `maxImageryZoom` el más cercano que hay y `credit` de quién son.
+ * Los botones para cambiar de cámara (`setMode`) los pone quien la usa. Lanza un error si el navegador no tiene WebGL.
+ */
+export function createView3d(container, { imagery, elevation, maxImageryZoom = 19, credit = "", mode: firstMode = "free" }) {
+  const root = document.createElement("div");
+  root.className = "v3";
+  root.innerHTML = `<style>${STYLE}</style><div class="v3-frame" hidden></div><div class="v3-top"><div class="v3-info"></div></div><div class="v3-credit"></div>`;
+  const small = window.matchMedia?.("(pointer: coarse)").matches ?? false;
+  const renderer = new WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  root.prepend(renderer.domElement);
+  container.append(root);
+  const el = (name) => root.querySelector(`.v3-${name}`);
+  el("credit").textContent = credit;
+
+  const scene = new Scene();
+  const camera = new PerspectiveCamera(VIEW_FOV, 1, 0.5, 30000);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.12;
+  controls.maxPolarAngle = rad(88);
+  controls.screenSpacePanning = false;
+  controls.minDistance = 4;
+
+  // El cielo: azul arriba y bruma en el horizonte, del mismo color con el que se desvanece el suelo.
+  const sky = new Mesh(
+    new SphereGeometry(1, 24, 16),
+    new ShaderMaterial({
+      side: BackSide,
+      depthWrite: false,
+      depthTest: false,
+      vertexShader: "varying vec3 v; void main() { v = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
+      fragmentShader: `varying vec3 v; void main() { float k = smoothstep(0.0, 0.55, normalize(v).y); gl_FragColor = vec4(mix(vec3(0.788, 0.839, 0.875), vec3(0.31, 0.525, 0.722), k), 1.0); }`,
+    }),
+  );
+  sky.renderOrder = -10;
+  sky.scale.setScalar(1000);
+  scene.add(sky);
+
+  let disposed = false;
+  let dirty = true;
+  let frame = 0;
+  let mode = MODES.includes(firstMode) ? firstMode : "free";
+  let insets = { left: 0, top: 0, right: 0, bottom: 0 };
+  let size = { width: 1, height: 1 };
+  let world = null;
+  let state = null;
+  let shown = 0;
+  /** Cada escena nueva deja sin efecto lo que se estaba bajando para la anterior. */
+  let version = 0;
+  const redraw = () => {
+    dirty = true;
+  };
+  controls.addEventListener("change", redraw);
+
+  // ---------- Tamaño y encuadre ----------
+
+  /** La parte de la pantalla que no tapan los paneles. */
+  const free = () => ({
+    left: insets.left,
+    top: insets.top,
+    width: Math.max(40, size.width - insets.left - insets.right),
+    height: Math.max(40, size.height - insets.top - insets.bottom),
+  });
+
+  /** El recuadro de la foto (4:3), lo más grande que cabe en la parte libre. */
+  function photoFrame() {
+    const area = free();
+    const ratio = world ? world.lens[0] / world.lens[1] : 4 / 3;
+    const top = INFO_SPACE;
+    const width = Math.min(area.width - 24, (area.height - top - 12) * ratio);
+    const height = width / ratio;
+    return { left: area.left + (area.width - width) / 2, top: area.top + top + (area.height - top - 12 - height) / 2, width, height };
+  }
+
+  function layout() {
+    const { clientWidth: width, clientHeight: height } = root;
+    if (!width || !height) return;
+    if (width !== size.width || height !== size.height) {
+      size = { width, height };
+      renderer.setSize(width, height, false);
+      renderer.domElement.style.width = `${width}px`;
+      renderer.domElement.style.height = `${height}px`;
+    }
+    const area = free();
+    camera.aspect = width / height;
+    let center = [area.left + area.width / 2, area.top + area.height / 2];
+    const box = el("frame");
+    box.hidden = mode !== "camera" || !world;
+    if (mode === "camera" && world) {
+      const f = photoFrame();
+      center = [f.left + f.width / 2, f.top + f.height / 2];
+      Object.assign(box.style, { left: `${f.left}px`, top: `${f.top}px`, width: `${f.width}px`, height: `${f.height}px` });
+      camera.fov = (2 * Math.atan(((height / f.height) * world.lens[1]) / 2) * 180) / Math.PI;
+    } else {
+      camera.fov = VIEW_FOV;
+    }
+    // El centro de la imagen va al centro de la parte libre.
+    camera.setViewOffset(width, height, width / 2 - center[0], height / 2 - center[1], width, height);
+    camera.updateProjectionMatrix();
+    Object.assign(el("top").style, { left: `${area.left}px`, width: `${area.width}px`, top: `${area.top + 6}px` });
+    Object.assign(el("credit").style, { right: `${insets.right + 6}px`, bottom: `${insets.bottom + 4}px` });
+    redraw();
+  }
+
+  /** Cuántos metros mide un píxel a `distance` metros de la cámara. */
+  const metersPerPixel = (distance) => (2 * distance * Math.tan(rad(camera.fov) / 2)) / size.height;
+
+  // ---------- La escena ----------
+
+  function clear() {
+    if (!world) return;
+    scene.remove(world.group);
+    world.group.traverse((object) => {
+      object.geometry?.dispose();
+      for (const material of [object.material].flat()) {
+        material?.map?.dispose();
+        material?.dispose();
+      }
+    });
+    world = null;
+    shown = 0;
+  }
+
+  /** Líneas de grosor en píxeles. `points` y `colors`: dos puntos (y dos colores) por tramo. */
+  function fatLines(points, { color = 0xffffff, colors = null, width = 2, opacity = 1, order = 0, onTop = false }) {
+    const geometry = new LineSegmentsGeometry();
+    geometry.setPositions(points);
+    if (colors) geometry.setColors(colors);
+    const material = new LineMaterial({ color, linewidth: width, vertexColors: Boolean(colors), transparent: true, opacity, depthTest: !onTop, depthWrite: false });
+    const line = new LineSegments2(geometry, material);
+    line.renderOrder = order;
+    line.frustumCulled = false;
+    return line;
+  }
+
+  async function setScene(data) {
+    const mine = ++version;
+    clear();
+    layout();
+    if (!data.segments.length) return;
+
+    // Metros hacia el este (x), arriba (y) y hacia el sur (z), desde el centro de la ruta.
+    const all = data.segments.flatMap((s) => [s[2], s[3]]).concat(data.shapes.flatMap((s) => (s.points ?? [s.position]).map((p) => [p[0], p[1], 0])));
+    const lats = all.map((p) => p[0]);
+    const lons = all.map((p) => p[1]);
+    const [south, north, west, east] = [Math.min(...bounds(lats)), Math.max(...bounds(lats)), Math.min(...bounds(lons)), Math.max(...bounds(lons))];
+    const origin = [(south + north) / 2, (west + east) / 2];
+    const perLon = METERS_PER_DEGREE * Math.cos(rad(origin[0]));
+    const toX = (lon) => (lon - origin[1]) * perLon;
+    const toZ = (lat) => (origin[0] - lat) * METERS_PER_DEGREE;
+    const toLat = (z) => origin[0] - z / METERS_PER_DEGREE;
+    const toLon = (x) => origin[1] + x / perLon;
+    const reach = Math.max(toX(east), toZ(south), 40);
+
+    // Dos suelos: uno detallado alrededor de la misión y otro grande y sencillo para el horizonte.
+    const farHalf = clamp(reach * 6, 1500, 14000);
+    const cell = (2 * farHalf) / FAR_CELLS;
+    const nearCellsFar = Math.min(FAR_CELLS / 2 - 1, Math.ceil((reach * 1.3 + 60) / cell));
+    const nearHalf = nearCellsFar * cell;
+
+    el("info").textContent = "Cargando el relieve…";
+    const margin = farHalf * 1.02;
+    const height = await loadElevation([toLat(margin), toLon(-margin), toLat(-margin), toLon(margin)], elevation);
+    if (disposed || mine !== version) return;
+    el("info").textContent = "";
+    const first = data.segments[0][2];
+    const base = height(...(data.takeoff ?? first)) ?? 0;
+    /** El suelo sobre el despegue en un punto de la escena. Sin datos, plano. */
+    const ground = (x, z) => (height(toLat(z), toLon(x)) ?? base) - base;
+
+    const group = new Group();
+    const lens = data.lens;
+    world = { group, ground, toX, toZ, lens, data, reach, nearHalf, farHalf };
+
+    // ----- Suelo -----
+    const coarse = [];
+    for (let j = 0; j <= FAR_CELLS; j++) for (let i = 0; i <= FAR_CELLS; i++) coarse.push(ground(-farHalf + i * cell, -farHalf + j * cell));
+    const coarseAt = (x, z) => {
+      const fx = clamp((x + farHalf) / cell, 0, FAR_CELLS - 1e-6);
+      const fz = clamp((z + farHalf) / cell, 0, FAR_CELLS - 1e-6);
+      const i = Math.floor(fx);
+      const j = Math.floor(fz);
+      const at = (a, b) => coarse[b * (FAR_CELLS + 1) + a];
+      return lerp(lerp(at(i, j), at(i + 1, j), fx - i), lerp(at(i, j + 1), at(i + 1, j + 1), fx - i), fz - j);
+    };
+    const terrain = (half, cells, heightAt, { hole = 0, maxPixels, fade = false }) => {
+      const texture = groundTexture(half, maxPixels);
+      const positions = [];
+      const uvs = [];
+      const colors = [];
+      const step = (2 * half) / cells;
+      const heights = [];
+      for (let j = 0; j <= cells; j++) for (let i = 0; i <= cells; i++) heights.push(heightAt(-half + i * step, -half + j * step, i === 0 || j === 0 || i === cells || j === cells));
+      const h = (i, j) => heights[clamp(j, 0, cells) * (cells + 1) + clamp(i, 0, cells)];
+      for (let j = 0; j <= cells; j++) {
+        for (let i = 0; i <= cells; i++) {
+          const x = -half + i * step;
+          const z = -half + j * step;
+          positions.push(x, h(i, j), z);
+          uvs.push(...texture.uv(x, z));
+          // El sol, del noroeste: las laderas que miran hacia allá, más claras.
+          const nx = (h(i - 1, j) - h(i + 1, j)) / (2 * step);
+          const nz = (h(i, j - 1) - h(i, j + 1)) / (2 * step);
+          const light = clamp(0.94 + (0.3 * (-nx - nz)) / Math.sqrt(nx * nx + nz * nz + 1), 0.6, 1.12);
+          const edge = fade ? clamp((1 - Math.hypot(x, z) / half) / 0.35, 0, 1) : 1;
+          colors.push(light, light, light, edge);
+        }
+      }
+      const index = [];
+      for (let j = 0; j < cells; j++) {
+        for (let i = 0; i < cells; i++) {
+          const x = -half + (i + 0.5) * step;
+          const z = -half + (j + 0.5) * step;
+          if (Math.abs(x) < hole && Math.abs(z) < hole) continue;
+          const a = j * (cells + 1) + i;
+          index.push(a, a + cells + 1, a + 1, a + 1, a + cells + 1, a + cells + 2);
+        }
+      }
+      const geometry = new BufferGeometry();
+      geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
+      geometry.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
+      geometry.setAttribute("color", new Float32BufferAttribute(colors, 4));
+      geometry.setIndex(index);
+      const mesh = new Mesh(geometry, new MeshBasicMaterial({ map: texture.map, vertexColors: true, transparent: fade, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }));
+      mesh.renderOrder = fade ? -5 : -4;
+      return mesh;
+    };
+
+    /** La imagen de satélite de un cuadrado de `half` metros a cada lado, que se va completando. */
+    function groundTexture(half, maxPixels) {
+      let zoom = maxImageryZoom;
+      const corners = (z) => [worldPixel(toLat(-half), toLon(-half), z), worldPixel(toLat(half), toLon(half), z)];
+      while (zoom > 3) {
+        const [[ax, ay], [bx, by]] = corners(zoom);
+        if (Math.max(bx - ax, by - ay) <= maxPixels) break;
+        zoom--;
+      }
+      const [[ax, ay], [bx, by]] = corners(zoom);
+      const x0 = Math.floor(ax / TILE);
+      const y0 = Math.floor(ay / TILE);
+      const x1 = Math.floor(bx / TILE);
+      const y1 = Math.floor(by / TILE);
+      const canvas = document.createElement("canvas");
+      canvas.width = (x1 - x0 + 1) * TILE;
+      canvas.height = (y1 - y0 + 1) * TILE;
+      const g = canvas.getContext("2d");
+      g.fillStyle = "#5d6b58";
+      g.fillRect(0, 0, canvas.width, canvas.height);
+      const map = new CanvasTexture(canvas);
+      map.colorSpace = SRGBColorSpace;
+      map.minFilter = LinearMipmapLinearFilter;
+      map.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+      let timer = 0;
+      const refresh = () => {
+        timer = 0;
+        if (disposed || mine !== version) return;
+        map.needsUpdate = true;
+        redraw();
+      };
+      for (let x = x0; x <= x1; x++) {
+        for (let y = y0; y <= y1; y++) {
+          loadImage(imagery(zoom, x, y)).then(
+            (image) => {
+              if (disposed || mine !== version) return;
+              g.drawImage(image, (x - x0) * TILE, (y - y0) * TILE, TILE, TILE);
+              // Subir la imagen entera cuesta: de a varios mosaicos.
+              timer ||= setTimeout(refresh, 250);
+            },
+            () => {},
+          );
+        }
+      }
+      return {
+        map,
+        uv: (x, z) => {
+          const [px, py] = worldPixel(toLat(z), toLon(x), zoom);
+          return [(px - x0 * TILE) / canvas.width, 1 - (py - y0 * TILE) / canvas.height];
+        },
+      };
+    }
+
+    /** Lo que está de verdad en el lugar, o hace falta ver desde la cámara: el suelo, las áreas y las paredes. */
+    const scenery = new Set();
+    const addScenery = (...parts) => {
+      for (const part of parts) scenery.add(part);
+      group.add(...parts);
+    };
+    addScenery(terrain(farHalf, FAR_CELLS, coarseAt, { hole: nearHalf, maxPixels: small ? 1536 : 2048, fade: true }));
+    const nearCells = 2 * nearCellsFar * Math.max(1, Math.floor(NEAR_CELLS / (2 * nearCellsFar)));
+    // En el borde, la misma altura que el suelo de lejos: que no quede una rendija.
+    addScenery(terrain(nearHalf, nearCells, (x, z, border) => (border ? coarseAt(x, z) : ground(x, z)), { maxPixels: small ? 2560 : 3072 }));
+
+    // ----- Ruta -----
+    const heights = routeHeights(data.segments, (p) => ground(toX(p[1]), toZ(p[0])));
+    const place = ([lat, lon], y) => [toX(lon), y, toZ(lat)];
+    const route = [];
+    const colors = [];
+    const shadow = [];
+    /** Cuántos pedazos de línea hay antes de cada tramo. */
+    const before = [];
+    const tint = (hex) => [((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255].map((v) => v ** 2.2);
+    const routeColor = tint(COLORS.route);
+    const transitColor = tint(COLORS.transit);
+    data.segments.forEach(([, , from, to, transit, follows], k) => {
+      before.push(route.length / 6);
+      const flat = Math.hypot(toX(to[1]) - toX(from[1]), toZ(to[0]) - toZ(from[0]));
+      if (flat < 0.05 && Math.abs(heights.at(k, 1) - heights.at(k, 0)) < 0.05) return;
+      // Sobre el terreno la línea sube y baja con él: se corta cada 5 m.
+      const pieces = follows ? clamp(Math.ceil(flat / 5), 1, 200) : 1;
+      for (let n = 0; n < pieces; n++) {
+        const at = (f) => place([lerp(from[0], to[0], f), lerp(from[1], to[1], f)], heights.at(k, f));
+        route.push(...at(n / pieces), ...at((n + 1) / pieces));
+        const color = transit ? transitColor : routeColor;
+        colors.push(...color, ...color);
+      }
+      drape(shadow, from, to);
+    });
+    before.push(route.length / 6);
+
+    /** Pega al suelo la línea de `a` a `b`, cortada para seguir el relieve. */
+    function drape(target, a, b, step = 10, lift = 0.4) {
+      const [ax, az, bx, bz] = [toX(a[1]), toZ(a[0]), toX(b[1]), toZ(b[0])];
+      const length = Math.hypot(bx - ax, bz - az);
+      if (length < 0.05) return;
+      const n = clamp(Math.ceil(length / step), 1, 400);
+      for (let i = 0; i < n; i++) {
+        for (const f of [i / n, (i + 1) / n]) {
+          const x = lerp(ax, bx, f);
+          const z = lerp(az, bz, f);
+          target.push(x, ground(x, z) + lift, z);
+        }
+      }
+    }
+
+    if (shadow.length) group.add(fatLines(shadow, { color: 0x000000, width: 3, opacity: 0.28, order: 1 }));
+    if (route.length) {
+      group.add(fatLines(route, { colors, width: 2.5, opacity: 0.95, order: 3 }));
+      world.flown = fatLines(route, { color: COLORS.flown, width: 4, order: 4 });
+      world.flown.geometry.instanceCount = 0;
+      group.add(world.flown);
+      world.step = fatLines([0, 0, 0, 0, 0, 0], { color: COLORS.flown, width: 4, order: 4 });
+      group.add(world.step);
+    }
+    Object.assign(world, { heights, before, route });
+
+    // ----- Formas de la misión -----
+    const outline = [];
+    const poles = [];
+    for (const shape of data.shapes) {
+      if (shape.type === "area") {
+        shape.points.forEach((p, i) => drape(outline, p, shape.points[(i + 1) % shape.points.length], 6, 0.5));
+      } else if (shape.type === "pole") {
+        const [x, , z] = place(shape.position, 0);
+        const y = ground(x, z);
+        poles.push(x, y, z, x, Math.max(y + 2, shape.top), z);
+        const ring = new Mesh(new RingGeometry(1.4, 2, 32), new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, side: DoubleSide, depthTest: false }));
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(x, y + 0.4, z);
+        ring.renderOrder = 2;
+        group.add(ring);
+      } else if (shape.type === "wall") {
+        addScenery(...prism(shape.points, { closed: shape.closed, bottom: null, top: shape.top, color: 0xffffff, opacity: 0.2, cap: shape.closed }));
+      } else if (shape.type === "zone") {
+        addScenery(...prism(shape.points, { closed: true, bottom: shape.bottom > 0 ? shape.bottom : null, top: shape.top, color: COLORS.danger, opacity: 0.22, cap: true }));
+      }
+    }
+    if (outline.length) addScenery(fatLines(outline, { width: 2.5, order: 2 }));
+
+    /** Paredes sobre un contorno, desde el suelo (`bottom` null) o desde una altura, y su tapa. */
+    function prism(points, { closed, bottom, top, color, opacity, cap }) {
+      const base3 = points.map((p) => place(p, 0)).map(([x, , z]) => [x, bottom ?? ground(x, z), z]);
+      const roof = Math.max(top, ...base3.map((p) => p[1] + 1));
+      const walls = [];
+      const edges = [];
+      for (let i = 0; i < points.length - (closed ? 0 : 1); i++) {
+        const a = base3[i];
+        const b = base3[(i + 1) % points.length];
+        const A = [a[0], roof, a[2]];
+        const B = [b[0], roof, b[2]];
+        walls.push(...a, ...b, ...A, ...A, ...b, ...B);
+        edges.push(...a, ...b, ...A, ...B, ...a, ...A);
+        if (!closed && i === points.length - 2) edges.push(...b, ...B);
+      }
+      if (cap && points.length >= 3) {
+        for (const triangle of ShapeUtils.triangulateShape(base3.map((p) => new Vector2(p[0], p[2])), [])) {
+          for (const i of triangle) walls.push(base3[i][0], roof, base3[i][2]);
+        }
+      }
+      const geometry = new BufferGeometry();
+      geometry.setAttribute("position", new Float32BufferAttribute(walls, 3));
+      const mesh = new Mesh(geometry, new MeshBasicMaterial({ color, transparent: true, opacity, side: DoubleSide, depthWrite: false }));
+      mesh.renderOrder = 2;
+      return [mesh, fatLines(edges, { color, width: 1.8, opacity: 0.9, order: 2 })];
+    }
+
+    // ----- Pines y fotos -----
+    world.pins = [];
+    const addPin = (text, position, y, color) => {
+      const [x, , z] = place(position, 0);
+      const pin = new Sprite(new SpriteMaterial({ map: pinTexture(text, color), sizeAttenuation: false, depthTest: false, transparent: true }));
+      pin.position.set(x, y, z);
+      pin.center.set(0.5, -0.1);
+      pin.renderOrder = 8;
+      group.add(pin);
+      world.pins.push(pin);
+      const floor = ground(x, z);
+      if (y - floor > 1) poles.push(x, floor, z, x, y, z);
+    };
+    if (data.takeoff) addPin("H", data.takeoff, 0, "#1e40af");
+    for (const label of data.labels) {
+      const [x, , z] = place(label.position, 0);
+      addPin(label.text, label.position, label.follows ? ground(x, z) + label.altitude : label.altitude, "#2563eb");
+    }
+    if (poles.length) group.add(fatLines(poles, { width: 1.5, opacity: 0.75, order: 2 }));
+
+    if (data.shots.length) {
+      const positions = [];
+      let k = 0;
+      for (const [time, lat, lon] of data.shots) {
+        while (k < data.segments.length - 1 && data.segments[k][1] < time - 1e-6) k++;
+        const [t0, t1] = data.segments[k];
+        const [x, , z] = place([lat, lon], 0);
+        const [, , from, to, , follows] = data.segments[k];
+        const f = clamp((time - t0) / Math.max(1e-6, t1 - t0), 0, 1);
+        positions.push(x, follows ? ground(x, z) + lerp(from[2], to[2], f) : heights.at(k, f), z);
+      }
+      const geometry = new BufferGeometry();
+      geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
+      geometry.setDrawRange(0, 0);
+      world.photos = new Points(geometry, new PointsMaterial({ map: photoTexture(), size: 11, sizeAttenuation: false, transparent: true, alphaTest: 0.3, depthWrite: false }));
+      world.photos.renderOrder = 5;
+      world.photos.frustumCulled = false;
+      group.add(world.photos);
+    }
+
+    world.drone = droneModel();
+    group.add(world.drone);
+    world.drop = fatLines([0, 0, 0, 0, 1, 0], { width: 1.5, opacity: 0.8, order: 5 });
+    group.add(world.drop);
+    world.spot = new Mesh(new CircleGeometry(1, 32), new MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.4, depthTest: false, depthWrite: false }));
+    world.spot.rotation.x = -Math.PI / 2;
+    world.spot.renderOrder = 2;
+    group.add(world.spot);
+    world.cone = viewCone();
+    group.add(world.cone.group);
+
+    world.marks = group.children.filter((part) => !scenery.has(part));
+    scene.add(group);
+    controls.maxDistance = farHalf * 1.2;
+    setMode(mode, true);
+    if (state) setState(state);
+    layout();
+    if (mode !== "camera") fit();
+  }
+
+  /** Los extremos de una lista larga sin pasarle miles de argumentos a Math.min. */
+  function bounds(values) {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const v of values) {
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    return [lo, hi];
+  }
+
+  /**
+   * La altura (sobre el despegue) en cada tramo: `at(k, f)`. Los que siguen el terreno van sobre el
+   * suelo de cada punto; un tránsito que llega o sale de uno, por encima de lo más alto del camino.
+   */
+  function routeHeights(segments, groundAt) {
+    const from = segments.map((s) => s[2][2]);
+    const to = segments.map((s) => s[3][2]);
+    const above = (point) => groundAt(point) + point[2];
+    for (let a = 0; a < segments.length; a++) {
+      if (!segments[a][4]) continue;
+      let b = a;
+      while (segments[b + 1]?.[4]) b++;
+      const leaves = segments[a - 1]?.[5] ?? false;
+      const arrives = segments[b + 1]?.[5] ?? false;
+      if (leaves || arrives) {
+        const start = leaves ? above(segments[a][2]) : from[a];
+        const end = arrives ? above(segments[b][3]) : to[b];
+        let top = Math.max(start, end);
+        for (let k = a; k <= b; k++) {
+          const [, , p, q] = segments[k];
+          if (p[0] === q[0] && p[1] === q[1]) continue;
+          for (let i = 0; i <= 8; i++) top = Math.max(top, groundAt([lerp(p[0], q[0], i / 8), lerp(p[1], q[1], i / 8)]) + TRANSIT_CLEARANCE);
+        }
+        for (let k = a; k <= b; k++) {
+          from[k] = k === a ? start : top;
+          to[k] = k === b ? end : top;
+        }
+      }
+      a = b;
+    }
+    return {
+      at: (k, f) => {
+        const s = segments[k];
+        if (!s[5]) return lerp(from[k], to[k], f);
+        return groundAt([lerp(s[2][0], s[3][0], f), lerp(s[2][1], s[3][1], f)]) + lerp(s[2][2], s[3][2], f);
+      },
+      time: (k, time) => {
+        const s = segments[k];
+        return lerp(from[k], to[k], clamp((time - s[0]) / Math.max(1e-6, s[1] - s[0]), 0, 1));
+      },
+    };
+  }
+
+  /** El dron, de unos 30 cm, mirando hacia el norte (−z). Se agranda para que se vea de lejos. */
+  function droneModel() {
+    const drone = new Group();
+    const add = (geometry, color, [x, y, z], extra = {}) => {
+      const mesh = new Mesh(geometry, new MeshBasicMaterial({ color, ...extra }));
+      mesh.position.set(x, y, z);
+      mesh.renderOrder = 6;
+      drone.add(mesh);
+      return mesh;
+    };
+    add(new BoxGeometry(0.1, 0.07, 0.2), 0xe9edf1, [0, 0, 0]);
+    add(new BoxGeometry(0.09, 0.02, 0.17), 0xc3ccd4, [0, 0.045, 0.005]);
+    add(new BoxGeometry(0.05, 0.045, 0.05), 0x22272d, [0, -0.02, -0.12]);
+    drone.rotors = [];
+    for (const [x, z] of [
+      [-0.15, -0.13],
+      [0.15, -0.13],
+      [-0.15, 0.13],
+      [0.15, 0.13],
+    ]) {
+      const arm = add(new BoxGeometry(Math.hypot(x, z) * 0.95, 0.022, 0.026), 0xaab4bd, [x / 2, 0.015, z / 2]);
+      arm.rotation.y = -Math.atan2(z, x);
+      add(new CylinderGeometry(0.018, 0.018, 0.05, 10), 0x4b535b, [x, 0.03, z]);
+      // Adelante, azul: así se ve hacia dónde mira.
+      add(new CylinderGeometry(0.11, 0.11, 0.004, 24), z < 0 ? COLORS.route : 0xffffff, [x, 0.06, z], { transparent: true, opacity: z < 0 ? 0.75 : 0.5 });
+    }
+    return drone;
+  }
+
+  /** Lo que ve la cámara: una pirámide desde el dron hasta el suelo. */
+  function viewCone() {
+    const cone = new Group();
+    const sides = new BufferGeometry();
+    sides.setAttribute("position", new Float32BufferAttribute(new Float32Array(12 * 3), 3));
+    const floor = new BufferGeometry();
+    floor.setAttribute("position", new Float32BufferAttribute(new Float32Array(6 * 3), 3));
+    const edges = new BufferGeometry();
+    edges.setAttribute("position", new Float32BufferAttribute(new Float32Array(16 * 3), 3));
+    const fill = (geometry, opacity, depthTest) => {
+      const mesh = new Mesh(geometry, new MeshBasicMaterial({ color: COLORS.route, transparent: true, opacity, side: DoubleSide, depthWrite: false, depthTest }));
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 5;
+      return mesh;
+    };
+    const lines = new LineSegments(edges, new LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 }));
+    lines.frustumCulled = false;
+    lines.renderOrder = 5;
+    cone.add(fill(sides, 0.1, true), fill(floor, 0.28, false), lines);
+    return { group: cone, sides, floor, edges };
+  }
+
+  const direction = new Vector3();
+
+  /** Dónde toca el suelo un rayo desde `p`, o a `limit` metros si no lo toca. */
+  function hit(p, dir, limit) {
+    let near = 0;
+    const step = Math.max(1, limit / 120);
+    for (let t = step; t <= limit; t += step) {
+      if (p.y + dir.y * t < world.ground(p.x + dir.x * t, p.z + dir.z * t)) {
+        let far = t;
+        for (let i = 0; i < 8; i++) {
+          const mid = (near + far) / 2;
+          if (p.y + dir.y * mid < world.ground(p.x + dir.x * mid, p.z + dir.z * mid)) far = mid;
+          else near = mid;
+        }
+        return far;
+      }
+      near = t;
+    }
+    return limit;
+  }
+
+  function aimCone(p, heading, pitch) {
+    const { sides, floor, edges } = world.cone;
+    const above = Math.max(1, p.y - world.ground(p.x, p.z));
+    const limit = clamp(above * 3, 20, 250);
+    const corners = [
+      [-1, 1],
+      [1, 1],
+      [1, -1],
+      [-1, -1],
+    ].map(([u, v]) => {
+      direction.set((u * world.lens[0]) / 2, (v * world.lens[1]) / 2, -1).normalize();
+      direction.applyAxisAngle(X_AXIS, rad(pitch)).applyAxisAngle(Y_AXIS, -rad(heading));
+      const t = hit(p, direction, limit);
+      return [p.x + direction.x * t, p.y + direction.y * t, p.z + direction.z * t];
+    });
+    const apex = [p.x, p.y, p.z];
+    const write = (geometry, values) => {
+      geometry.attributes.position.array.set(values);
+      geometry.attributes.position.needsUpdate = true;
+    };
+    write(sides, corners.flatMap((c, i) => [...apex, ...c, ...corners[(i + 1) % 4]]));
+    write(floor, [corners[0], corners[1], corners[2], corners[0], corners[2], corners[3]].flat());
+    write(edges, corners.flatMap((c, i) => [...apex, ...c, ...c, ...corners[(i + 1) % 4]]));
+  }
+
+  // ---------- Cada cuadro ----------
+
+  /**
+   * Pone el dron donde va: {index, time, position: [lat, lon], altitude, heading, pitch, photos},
+   * de FlightPreview.at. Con la cámara en «Seguir» o «Cámara», la vista va con él.
+   */
+  function setState(next) {
+    state = next;
+    if (!world) return;
+    const { index, time, position, altitude, heading, pitch, photos } = next;
+    const segment = world.data.segments[index];
+    if (!segment) return;
+    const x = world.toX(position[1]);
+    const z = world.toZ(position[0]);
+    const floor = world.ground(x, z);
+    const y = segment[5] ? floor + altitude : world.heights.time(index, time);
+    const previous = world.at;
+    world.at = new Vector3(x, y, z);
+    world.drone.position.copy(world.at);
+    world.drone.rotation.y = -rad(heading);
+    if (world.flown) {
+      // Los tramos completos, y el que va volando hasta donde está el dron.
+      const flat = segment[5] ? Math.hypot(world.toX(segment[3][1]) - world.toX(segment[2][1]), world.toZ(segment[3][0]) - world.toZ(segment[2][0])) : 0;
+      const pieces = world.before[index + 1] - world.before[index];
+      const walked = flat > 0 ? Math.hypot(x - world.toX(segment[2][1]), z - world.toZ(segment[2][0])) / flat : 0;
+      const done = world.before[index] + (pieces > 1 ? Math.min(pieces - 1, Math.floor(walked * pieces)) : 0);
+      world.flown.geometry.instanceCount = done;
+      const start = done < world.route.length / 6 && pieces ? world.route.slice(done * 6, done * 6 + 3) : [x, y, z];
+      world.step.geometry.setPositions([...start, x, y, z]);
+    }
+    world.drop.geometry.setPositions([x, floor, z, x, Math.max(floor + 0.01, y), z]);
+    world.spot.position.set(x, floor + 0.3, z);
+    aimCone(world.at, heading, pitch);
+    if (world.photos) world.photos.geometry.setDrawRange(0, photos);
+    if (photos > shown && next.playing) flash();
+    shown = photos;
+
+    if (mode === "follow" && previous) {
+      const move = world.at.clone().sub(previous);
+      camera.position.add(move);
+      controls.target.add(move);
+    }
+    const side = COMPASS[Math.round(heading / 45) % 8];
+    el("info").textContent = `Mira al ${side} · cámara ${Math.round(pitch)}° · ${Math.max(0, Math.round(y - floor))} m sobre el suelo`.replace("-", "−");
+    redraw();
+  }
+
+  /** El destello de una foto. */
+  function flash() {
+    world.flash = performance.now();
+    if (mode === "camera") {
+      const box = el("frame");
+      box.classList.remove("shot");
+      void box.offsetWidth;
+      box.classList.add("shot");
+    }
+  }
+
+  /** Pone la cámara detrás y encima del dron, mirándolo. */
+  function chase() {
+    if (!world?.at || !state) return;
+    const distance = clamp((world.at.y - world.ground(world.at.x, world.at.z)) * 1.6, 35, 220);
+    const back = rad(state.heading);
+    controls.target.copy(world.at);
+    camera.position.set(world.at.x - Math.sin(back) * distance, world.at.y + distance * 0.55, world.at.z + Math.cos(back) * distance);
+  }
+
+  /** Toda la ruta a la vista, desde el sur y un poco de lado. */
+  function fit() {
+    if (!world) return;
+    const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < world.route.length; i += 3) {
+      for (let k = 0; k < 3; k++) {
+        box[k] = Math.min(box[k], world.route[i + k]);
+        box[k + 3] = Math.max(box[k + 3], world.route[i + k]);
+      }
+    }
+    if (!Number.isFinite(box[0])) box.splice(0, 6, -10, 0, -10, 10, 20, 10);
+    const center = new Vector3((box[0] + box[3]) / 2, (box[1] + box[4]) / 2, (box[2] + box[5]) / 2);
+    const area = free();
+    // Lo que se ve a cada lado del centro a 1 m, sin contar un margen ni, arriba, los datos y los números.
+    const unit = Math.tan(rad(VIEW_FOV) / 2) / (size.height / 2);
+    const [above, below] = [INFO_SPACE + 40, 30];
+    const across = Math.max(30, area.width / 2 - 36) * unit;
+    const half = Math.max(30, (area.height - above - below) / 2) * unit;
+    const [azimuth, tilt] = [rad(-22), rad(42)];
+    const back = new Vector3(Math.sin(azimuth) * Math.cos(tilt), Math.sin(tilt), Math.cos(azimuth) * Math.cos(tilt));
+    const right = new Vector3(Math.cos(azimuth), 0, -Math.sin(azimuth));
+    const up = new Vector3().crossVectors(back, right);
+    // El medio de la ruta tal como se ve desde ahí, que no es el de la caja.
+    const p = new Vector3();
+    const seen = [0, 0, 0, 0];
+    for (let i = 0; i < world.route.length; i += 3) {
+      p.fromArray(world.route, i).sub(center);
+      const [x, y] = [p.dot(right), p.dot(up)];
+      seen.splice(0, 4, Math.min(seen[0], x), Math.min(seen[1], y), Math.max(seen[2], x), Math.max(seen[3], y));
+    }
+    center.addScaledVector(right, (seen[0] + seen[2]) / 2).addScaledVector(up, (seen[1] + seen[3]) / 2);
+    // La distancia más corta con la que toda la ruta cae dentro.
+    let distance = 25;
+    for (let i = 0; i < world.route.length; i += 3) {
+      p.fromArray(world.route, i).sub(center);
+      distance = Math.max(distance, p.dot(back) + Math.abs(p.dot(right)) / across, p.dot(back) + Math.abs(p.dot(up)) / half);
+    }
+    // Un poco más abajo que el medio de la pantalla: arriba van los datos.
+    center.addScaledVector(up, ((above - below) / 2) * unit * distance);
+    controls.target.copy(center);
+    camera.position.copy(center).addScaledVector(back, distance);
+    controls.update();
+    redraw();
+  }
+
+  function setMode(next, quiet = false) {
+    const again = next === mode;
+    mode = next;
+    controls.enabled = mode !== "camera";
+    controls.enablePan = mode === "free";
+    layout();
+    if (quiet) return;
+    if (mode === "follow") chase();
+    // Elegirla otra vez (o al salir de la cámara del dron) vuelve a encuadrar todo.
+    if (mode === "free" && (again || !cameraReady)) fit();
+    cameraReady = mode !== "camera";
+    redraw();
+  }
+  let cameraReady = true;
+
+  function render(now) {
+    if (disposed) return;
+    frame = requestAnimationFrame(render);
+    if (controls.enabled) controls.update();
+    const flashing = world?.flash && now - world.flash < 500;
+    if (!dirty && !flashing) return;
+    dirty = false;
+    if (world?.at) {
+      const inside = mode === "camera";
+      if (inside) {
+        camera.position.copy(world.at);
+        camera.rotation.set(rad(state.pitch), -rad(state.heading), 0, "YXZ");
+      } else {
+        // Que la cámara no se meta debajo del suelo.
+        const floor = world.ground(camera.position.x, camera.position.z) + 1.5;
+        if (camera.position.y < floor) {
+          camera.position.y = floor;
+          camera.lookAt(controls.target);
+        }
+      }
+      // Desde la cámara del dron no se ven ni las líneas ni el dron: solo lo que saldría en la foto.
+      for (const part of world.marks) part.visible = !inside;
+      const distance = camera.position.distanceTo(world.at);
+      const scale = Math.max(1, (metersPerPixel(distance) * 46) / 0.5);
+      world.drone.scale.setScalar(scale * (flashing ? 1.25 : 1));
+      world.spot.scale.setScalar(Math.max(0.3, scale * 0.16));
+      const pin = (2 * Math.tan(rad(camera.fov) / 2) * 30) / size.height;
+      for (const sprite of world.pins) sprite.scale.set(pin, pin, 1);
+      camera.near = inside ? 0.3 : clamp(camera.position.distanceTo(controls.target) / 200, 0.2, 8);
+      camera.far = world.farHalf * 4;
+      camera.updateProjectionMatrix();
+    }
+    sky.position.copy(camera.position);
+    renderer.render(scene, camera);
+  }
+
+  const observer = new ResizeObserver(layout);
+  observer.observe(root);
+  setMode(mode, true);
+  frame = requestAnimationFrame(render);
+
+  return {
+    setScene,
+    setState,
+    setMode: (next) => setMode(next),
+    get mode() {
+      return mode;
+    },
+    fit,
+    /** Lo que tapan los paneles en cada borde, en píxeles. */
+    setInsets(next) {
+      insets = { ...insets, ...next };
+      layout();
+    },
+    dispose() {
+      disposed = true;
+      version++;
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      controls.dispose();
+      clear();
+      sky.geometry.dispose();
+      sky.material.dispose();
+      renderer.dispose();
+      renderer.forceContextLoss();
+      root.remove();
+    },
+  };
+}
+
+const X_AXIS = new Vector3(1, 0, 0);
+const Y_AXIS = new Vector3(0, 1, 0);

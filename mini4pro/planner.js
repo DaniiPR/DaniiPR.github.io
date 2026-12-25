@@ -3269,9 +3269,11 @@ export const FlightPreview = {
     // Cada foto, en orden: {time, position}.
     const shots = [];
     let time = 0;
+    // El ángulo de la cámara ahora: el piloto automático lo pone antes de ir hacia cada componente.
+    let gimbal = 0;
     const push = (from, to, seconds, info) => {
       if (!(seconds > 0)) return;
-      segments.push({ t0: time, t1: time + seconds, from, to, ...info });
+      segments.push({ t0: time, t1: time + seconds, from, to, pitch: gimbal, ...info });
       time += seconds;
     };
     /** `count` fotos en `at`, repartidas en el tramo que acaba de terminar (desde `start`); la última al final. */
@@ -3305,6 +3307,7 @@ export const FlightPreview = {
       if (!component.enabled || !route) continue;
       const label = `${item.number}. ${componentName(component)}`;
       const points = routePoints(component, route);
+      gimbal = FlightPreview.initialGimbal(component);
       if (here) transit(here, points[0], `Hacia ${label}`, item.approach?.via ?? []);
       const info = { label, kind: "route", component };
       if (component.type === "facade") {
@@ -3331,7 +3334,8 @@ export const FlightPreview = {
             const start = time;
             push(at, at, photoSeconds(component.photoSize), { ...info, kind: "shot" });
             shoot(1, at.position, start);
-          } else if (command.type === "heading") push(at, at, TURN_SECONDS, { ...info, spinTo: command.value });
+          } else if (command.type === "gimbal") gimbal = Math.min(30, Math.max(-90, command.value));
+          else if (command.type === "heading") push(at, at, TURN_SECONDS, { ...info, spinTo: command.value });
           else if (command.type === "altitude") {
             const to = { ...at, altitude: command.value };
             push(at, to, Math.abs(command.value - at.altitude) / VERTICAL_SPEED, info);
@@ -3355,6 +3359,8 @@ export const FlightPreview = {
         let k = 0;
         route.legs.forEach((leg, i) => {
           const turn = route.turnSeconds?.[i] ?? 0;
+          // En las oblicuas, cada pasada tiene su ángulo.
+          gimbal = leg.gimbalPitch ?? component.gimbalPitch;
           const first = { position: leg.start, altitude };
           if (i > 0) {
             const from = { position: route.legs[i - 1].end, altitude };
@@ -3389,7 +3395,14 @@ export const FlightPreview = {
             : lengths.map((length) => route.durationSeconds * (total > 0 ? length / total : 1 / lengths.length));
         const starts = [0];
         for (const s of seconds) starts.push(starts.at(-1) + s);
-        lengths.forEach((_, i) => push(points[i], points[i + 1], seconds[i], info));
+        const waypoints = component.type === "waypoints" && component.points.length === points.length ? component.points : null;
+        const sideways = waypoints ? travelOffset(component.heading) : 0;
+        lengths.forEach((length, i) => {
+          if (waypoints) gimbal = waypoints[i].gimbalPitch ?? component.gimbalPitch;
+          // De lado, el rumbo va a 90° de hacia donde vuela.
+          const facing = sideways && length > 2 ? { facing: Geo.normalize(Geo.bearing(points[i].position, points[i + 1].position) + sideways) } : {};
+          push(points[i], points[i + 1], seconds[i], { ...info, ...facing });
+        });
         // Cada foto cuando el dron pasa por su punto (dentro de cada tramo, a ritmo parejo).
         const walked = [0];
         for (const length of lengths) walked.push(walked.at(-1) + length);
@@ -3449,6 +3462,14 @@ export const FlightPreview = {
     return { duration: time, segments, photoCount: result.photoCount, takeoff: result.takeoff, shots };
   },
 
+  /** El ángulo con el que la cámara llega a un componente. Igual que initialGimbal en Autopilot.kt. */
+  initialGimbal(c) {
+    if (c.type === "orbit") return OrbitPlanner.gimbalPitch(c);
+    if (c.type === "waypoints") return c.points[0]?.gimbalPitch ?? c.gimbalPitch;
+    if (c.type === "pano") return PanoPlan.shots(c.panoType, c.heading, c.gimbalPitch)[0].pitch;
+    return c.gimbalPitch ?? 0;
+  },
+
   /** Dónde está el dron a los `time` segundos: posición, altura, rumbo, qué hace y cuántas fotos lleva. */
   at(timeline, time) {
     const { segments } = timeline;
@@ -3484,11 +3505,28 @@ export const FlightPreview = {
       else if (c.heading === "backward") heading += 180;
       else if (c.heading === "custom") heading = c.headingAngle;
     }
+    const altitude = lerp(segment.from.altitude, segment.to.altitude);
+    let { pitch } = segment;
+    if (c?.type === "orbit" && c.center && segment.kind === "route" && c.poiAltitude !== null && c.poiAltitude !== undefined) {
+      // Apunta al punto de interés aunque el dron cambie de altura o de radio.
+      pitch = -deg(Math.atan2(altitude - c.poiAltitude, Math.max(1, Geo.distance(position, c.center))));
+    } else if (c?.type === "pano" && segment.kind === "shot") {
+      // Foto por foto, como la hace: gira hasta la siguiente y se queda quieto para tomarla.
+      const views = PanoPlan.shots(c.panoType, c.heading, c.gimbalPitch);
+      const at = f * views.length;
+      const k = Math.min(views.length - 1, Math.floor(at));
+      const from = views[Math.max(0, k - 1)];
+      const u = Math.min(1, (at - k) / PANO_TURN);
+      heading = from.heading + angleDifference(from.heading, views[k].heading) * u;
+      pitch = lerp(from.pitch, views[k].pitch, u);
+    }
     return {
       index: lo,
       position,
-      altitude: lerp(segment.from.altitude, segment.to.altitude),
+      altitude,
       heading: ((heading % 360) + 360) % 360,
+      // Inclinación de la cámara: 0 = al horizonte, −90 = hacia abajo.
+      pitch,
       label: segment.label,
       kind: segment.kind,
       component: c ?? null,
@@ -3523,6 +3561,56 @@ export const FlightPreview = {
       else hi = mid;
     }
     return lo;
+  },
+};
+
+/** La parte de cada foto de una panorámica en la que el dron gira; el resto se queda quieto. */
+const PANO_TURN = 0.5;
+
+/**
+ * Lo que dibuja la vista previa en 3D (view3d.js), sin nada de la web ni de la app: los tramos del
+ * vuelo, las fotos y las formas de la misión. Igual que Scene3d en Kotlin. Las alturas son sobre el
+ * despegue, o sobre el suelo de cada punto donde `follows` es verdadero.
+ */
+export const Scene3d = {
+  /** Una zona sin tope se dibuja hasta aquí, en metros. */
+  ZONE_TOP: 120,
+
+  of(plan, timeline) {
+    const point = ({ position, altitude }) => [position[0], position[1], altitude];
+    const shapes = [];
+    const labels = [];
+    for (const { component: c, number, result: route } of PlanPlanner.plan(plan).items) {
+      if (!c.enabled) continue;
+      if (c.type === "zone") {
+        const points = ZonePlanner.outline(c);
+        if (points.length >= 3) shapes.push({ type: "zone", points, bottom: c.minAltitude ?? 0, top: c.maxAltitude ?? Math.max(Scene3d.ZONE_TOP, (c.minAltitude ?? 0) + 10) });
+      }
+      if (!route) continue;
+      if (c.type === "map") shapes.push({ type: "area", points: c.boundary });
+      else if (c.type === "corridor") {
+        const points = CorridorPlanner.outline(c);
+        if (points.length >= 3) shapes.push({ type: "area", points });
+      } else if (c.type === "orbit") shapes.push({ type: "pole", position: c.center, top: c.poiAltitude ?? 0 });
+      else if (c.type === "facade") {
+        shapes.push({ type: "wall", points: FacadePlanner.points(c), closed: c.face !== "line", bottom: 0, top: FacadePlanner.highest(c) });
+      }
+      const start = routePoints(c, route)[0];
+      if (start) labels.push({ text: String(number), position: start.position, altitude: start.altitude, follows: TerrainFollow.follows(c) });
+    }
+    return {
+      takeoff: timeline.takeoff ?? null,
+      // [desde (s), hasta (s), desde dónde, hasta dónde, si es un tránsito, si va sobre el suelo]
+      segments: timeline.segments.map((segment) => {
+        const transit = segment.kind === "transit";
+        return [segment.t0, segment.t1, point(segment.from), point(segment.to), transit, !transit && segment.component ? TerrainFollow.follows(segment.component) : false];
+      }),
+      shots: timeline.shots.map((shot) => [shot.time, shot.position[0], shot.position[1]]),
+      shapes,
+      labels,
+      // Lo que ve la cámara a 1 m, de ancho y de alto.
+      lens: [MINI_4_PRO.sensorWidthMm / MINI_4_PRO.focalLengthMm, MINI_4_PRO.sensorHeightMm / MINI_4_PRO.focalLengthMm],
+    };
   },
 };
 
