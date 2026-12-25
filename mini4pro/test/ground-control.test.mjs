@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import {
   FlightPreview, Geo, MissionParts, MissionSplit, PhotoCoverage, PlanPlanner, PlanTransform, Scene3d, cameraFor, componentName, componentPoints, componentSummary,
   copyComponent, exportDronelink, exportGeoJson, exportGpx, exportKml, importKml, newControlPoint, newCorridorComponent, newFacadeComponent, newGcpComponent,
-  newMapComponent, newOrbitComponent, newPanoComponent, newPhotoComponent, newPlan, newZoneComponent, nextControlName, normalizePlan, projection, serializePlan, summary, takeoffOf,
+  newMapComponent, newOrbitComponent, newPanoComponent, newPhotoComponent, newPlan, newZoneComponent, nextControlName, normalizePlan, planPoints, projection, serializePlan, summary, takeoffOf,
 } from "../planner.js";
 import { GroundControl } from "../ground-control.js";
 
@@ -65,6 +65,14 @@ test("no se vuelan: la ruta, el tiempo, las fotos y el despegue son los de siemp
   const split = MissionSplit.splitPlan(plan, alone.durationSeconds * 0.7);
   assert.ok(split.plans.length > 1);
   for (const part of split.plans) assert.equal(part.components[0].type, "gcp");
+});
+
+test("uno mal copiado, que cae lejos, no cambia el encuadre ni el suelo que se baja", () => {
+  const map = lot();
+  const far = newGcpComponent([newControlPoint("GCP1", [18.4, -67.1])]);
+  assert.deepEqual(planPoints(newPlan("Con uno lejos", [far, map])), planPoints(newPlan("Sola", [map])));
+  // Si la misión no tiene nada más, el mapa va a los puntos.
+  assert.deepEqual(planPoints(newPlan("Solo puntos", [far])), [[18.4, -67.1]]);
 });
 
 test("mover la misión mueve los puntos, y la copia va al lado", () => {

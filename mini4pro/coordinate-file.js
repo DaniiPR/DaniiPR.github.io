@@ -13,6 +13,8 @@ import { Geodesy, US_FOOT, coordinateSystem } from "./geodesy.js?v=20261225u";
 export const MAX_POINTS = 500;
 /** Los blancos codificados de 12 bits de Metashape van del 1 al 161. */
 export const MAX_TARGET = 161;
+/** Un archivo de coordenadas más grande que esto (en bytes) es otra cosa. */
+export const MAX_BYTES = 2_000_000;
 const NAME_LENGTH = 40;
 
 /** Lo que cae aquí es de Puerto Rico o las Islas Vírgenes. */
@@ -139,6 +141,17 @@ const inRegion = ([lat, lon]) => lat >= REGION.south && lat <= REGION.north && l
 const mostly = (count, total) => total > 0 && count >= total * 0.8;
 
 export const CoordinateFile = {
+  /** El texto de un archivo (un Uint8Array), venga en UTF-8, en UTF-16 (el «Unicode» de Excel) o en la codificación de Windows. */
+  decode(bytes) {
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes);
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      return new TextDecoder("windows-1252").decode(bytes);
+    }
+  },
+
   /**
    * Los puntos de un archivo. near: por dónde queda la misión ([lat, lon]), para escoger entre dos
    * maneras de leerlo. system, order («ne» = primero el norte o la latitud, «en» = al revés) y
@@ -163,6 +176,8 @@ export const CoordinateFile = {
       if (count > best) [separator, best] = [candidate, count];
     }
     const empty = { points: [], system: null, order: "ne", elevationUnit: "m", header: false, ambiguous: false, skipped: 0, notes, has: { elevation: false, check: false, target: false } };
+    // Un .xlsx es un ZIP: empieza con PK.
+    if (text.startsWith("PK\u0003\u0004")) return { ...empty, notes: ["Es un libro de Excel: ábrelo y guárdalo como CSV."] };
     if (!best) return empty;
 
     // El encabezado es la última línea con nombres de columnas antes del primer punto.

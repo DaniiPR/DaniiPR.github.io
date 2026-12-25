@@ -2976,9 +2976,14 @@ function firstInside(area, path) {
   return null;
 }
 
-/** Todos los puntos del plan, con el despegue aunque sea automático, para encuadrarlo en el mapa. */
+/**
+ * Todos los puntos del plan, con el despegue aunque sea automático, para encuadrarlo en el mapa y bajar
+ * el suelo de la zona. Los puntos de control solo cuentan si no hay nada más: uno mal copiado, que cae a
+ * kilómetros, no debe estorbar.
+ */
 export function planPoints(plan) {
-  const points = plan.components.flatMap(componentPoints);
+  const flown = plan.components.filter((c) => c.type !== "gcp").flatMap(componentPoints);
+  const points = flown.length ? flown : plan.components.flatMap(componentPoints);
   const takeoff = takeoffOf(plan);
   if (takeoff) points.push(takeoff);
   return points;

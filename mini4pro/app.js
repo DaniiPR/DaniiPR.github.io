@@ -4787,7 +4787,7 @@ function splitPlanDialog() {
           out.append(el);
         };
         line(`Quedan ${split.plans.length} misiones nuevas; la más larga, ${formatDuration(split.longest)}.`);
-        split.plans.forEach((p, i) => line(`${p.name}: ${p.components.filter((c) => c.type !== "zone").map(componentName).join(", ")} · ${formatDuration(split.seconds[i])}`, "tool-row"));
+        split.plans.forEach((p, i) => line(`${p.name}: ${p.components.filter((c) => !neverFlies(c)).map(componentName).join(", ")} · ${formatDuration(split.seconds[i])}`, "tool-row"));
         if (split.over > 0) line(`${split.over} pasan del tiempo: una línea sola es muy larga, está muy lejos del despegue o un componente no se puede cortar.`, "tool-warn");
         line("Esta misión queda igual.", "tool-note");
       };

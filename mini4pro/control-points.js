@@ -7,7 +7,7 @@
  * campos del panel.
  */
 import { Geo, compass, componentPoints, neverFlies, newControlPoint, nextControlName, num } from "./planner.js?v=20261225u";
-import { CoordinateFile, MAX_TARGET, trimmed } from "./coordinate-file.js?v=20261225u";
+import { CoordinateFile, MAX_BYTES, MAX_TARGET, trimmed } from "./coordinate-file.js?v=20261225u";
 import { COORDINATE_SYSTEMS, Geodesy, coordinateSystem } from "./geodesy.js?v=20261225u";
 import { GroundControl } from "./ground-control.js?v=20261225u";
 
@@ -30,18 +30,6 @@ const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const round9 = (x) => Math.round(x * 1e9) / 1e9;
 /** Donde sirve el State Plane de Puerto Rico. */
 const inPuertoRico = ([lat, lon]) => lat > 17.6 && lat < 18.7 && lon > -68.1 && lon < -65;
-
-/** El texto de un archivo, venga en UTF-8, en UTF-16 (el «Unicode» de Excel) o en la codificación de Windows. */
-async function textOf(file) {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes);
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    return new TextDecoder("windows-1252").decode(bytes);
-  }
-}
 
 /** Un campo con una lista desplegable, para los diálogos. */
 function selectField(label, options, value, onChange) {
@@ -408,10 +396,12 @@ export function createControlPoints(editor) {
           update();
         };
         file.addEventListener("change", async () => {
-          if (!file.files[0]) return;
-          const value = await textOf(file.files[0]);
-          pick.textContent = file.files[0].name;
+          const [chosenFile] = file.files;
+          if (!chosenFile) return;
           file.value = "";
+          if (chosenFile.size > MAX_BYTES) return toast("Ese archivo es demasiado grande para ser una lista de puntos", true);
+          const value = CoordinateFile.decode(new Uint8Array(await chosenFile.arrayBuffer()));
+          pick.textContent = chosenFile.name;
           area.value = value;
           load(value);
         });

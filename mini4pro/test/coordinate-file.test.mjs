@@ -148,3 +148,19 @@ test("juntar con los que ya había: el mismo nombre se actualiza sin perder lo q
     added: 1,
   });
 });
+
+test("los acentos llegan bien en UTF-8, en UTF-16 y en la codificación de Windows; un .xlsx se dice", () => {
+  const text = "Señal 1,18.2,-66.5\n";
+  const utf16 = (little) => {
+    const bytes = [0xfeff, ...[...text].map((c) => c.charCodeAt(0))].flatMap((n) => (little ? [n & 255, n >> 8] : [n >> 8, n & 255]));
+    return Uint8Array.from(bytes);
+  };
+  assert.equal(CoordinateFile.decode(new TextEncoder().encode(text)), text);
+  assert.equal(CoordinateFile.decode(utf16(true)), text);
+  assert.equal(CoordinateFile.decode(utf16(false)), text);
+  assert.equal(CoordinateFile.decode(Uint8Array.from([...text].map((c) => c.charCodeAt(0)))), text);
+  assert.equal(CoordinateFile.read(text).points[0].name, "Señal 1");
+  const excel = CoordinateFile.read("PK\u0003\u0004 1,18.2,-66.5\n");
+  assert.equal(excel.points.length, 0);
+  assert.deepEqual(excel.notes, ["Es un libro de Excel: ábrelo y guárdalo como CSV."]);
+});
