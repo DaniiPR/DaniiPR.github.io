@@ -1,6 +1,8 @@
 // Cálculos de misiones: los mismos que la app del teléfono (mission/Planner.kt y Geo.kt).
 // Los puntos son [latitud, longitud]; las distancias en metros, velocidades en m/s y ángulos en grados.
 
+import { CLEARANCE, cellsOf, centeredPhotos, coveredArea, freePieces, linker, minimumPiece, orderCells } from "./exclusions.js?v=20261225u";
+
 const EARTH_RADIUS = 6371000;
 const METERS_PER_DEG = 111320;
 const rad = (d) => (d * Math.PI) / 180;
@@ -164,6 +166,7 @@ export function switchedInterval(interval, fromSize, toSize, fromDrone, toDrone 
 export function bindDrone(plan) {
   const key = droneOf(plan.drone).key;
   for (const c of plan.components) if (c.drone !== key) c.drone = key;
+  Exclusions.bind(plan);
   return plan;
 }
 
@@ -806,10 +809,12 @@ export const MapPlanner = {
     const cameraStops = photos && PhotoPace.mustStop(photoSpacing, interval);
     const speed = photos ? PhotoPace.speed(mission.maxSpeed, photoSpacing, interval) : mission.maxSpeed;
     // Las fotos en los cruces van siempre por distancia.
-    const byTime = photos && mission.capturePriority === "time" && !cameraStops && !crossings;
+    let byTime = photos && mission.capturePriority === "time" && !cameraStops && !crossings;
 
     let legs = [];
     let positions = 0;
+    // Las líneas enteras de cada pasada, por si hay que cortarlas (zonas excluidas).
+    const uncut = [];
     if (mission.boundary.length >= 3) {
       const byPass = [];
       passes.forEach((it, pass) => {
@@ -818,6 +823,7 @@ export const MapPlanner = {
         const area = oblique ? MapPlanner.shifted(mission.boundary, it.facing, -MapPlanner.obliqueShift(mission.altitude, it.pitch)) : mission.boundary;
         let passLegs = MapPlanner.gridLegs(area, it.direction, spacings[pass].line);
         if (oblique) passLegs = passLegs.map((leg) => ({ ...leg, heading: it.facing, gimbalPitch: it.pitch }));
+        uncut.push(passLegs);
         // La primera pasada empieza donde se puso el inicio (o lo más cerca de donde viene el dron);
         // las demás, cerca de donde acabó la anterior.
         const near = pass === 0 ? (mission.start ?? from) : legs.at(-1)?.end;
@@ -843,12 +849,23 @@ export const MapPlanner = {
     const tooLarge = legs.length > MapPlanner.MAX_LEGS;
     if (tooLarge) photos = false;
     // Con prioridad por tiempo, el dron arranca antes del área para llegar a velocidad.
-    const runUp = byTime ? Math.max(3, speed * 2) : 0;
+    let runUp = byTime ? Math.max(3, speed * 2) : 0;
     if (runUp > 0) legs = legs.map((leg) => extendLeg(leg, runUp));
-    const path = legs.flatMap((leg) => [leg.start, leg.end]);
+    // Si la ruta toca una zona excluida, las líneas se cortan y se ordenan de nuevo, con las fotos
+    // por distancia. Si no toca ninguna, el mapa queda como si no hubiera zonas.
+    const cut = !tooLarge && Exclusions.touched(mission, mapPath(legs));
+    let unreached = 0;
+    if (cut) {
+      const grid = crossings ? { directions: passes.map((it) => it.direction), lines: spacings.map((sp) => sp.line), divisions } : null;
+      ({ legs, unreached } = Exclusions.cutLegs(mission, uncut, passes, photos ? photoSpacing : null, grid, from));
+      positions = legs.length;
+      byTime = false;
+      runUp = 0;
+    }
+    const path = mapPath(legs);
     const length = Geo.pathLength(path);
     // AEB solo por distancia (la cámara se pone en AEB así).
-    const byDistance = photos && (mission.capturePriority !== "time" || crossings);
+    const byDistance = photos && (mission.capturePriority !== "time" || crossings || cut);
     const captureSpeed = cameraStops ? 0 : byTime || !photos ? null : mission.captureSpeed;
     const draft = {
       legs,
@@ -861,13 +878,17 @@ export const MapPlanner = {
       lengthMeters: length,
       durationSeconds: 0,
       gsdCmPerPx: MapPlanner.gsd(camera, captureDistance(mission)),
-      areaHectares: Geo.area(mission.boundary) / 10000,
+      areaHectares: Exclusions.freeArea(mission) / 10000,
       runUp,
       byTime,
       captureSpeed,
       cameraStops,
       // Más de MAX_LEGS líneas: demasiado grande para un vuelo, sin fotos calculadas.
       tooLarge,
+      // Si alguna zona excluida corta las líneas, y cuántos pedazos de línea no se vuelan por quedar
+      // encerrados entre zonas.
+      cut,
+      unreached,
     };
     // Las fotos que de verdad toma el piloto automático en cada tramo.
     if (photos) positions = legs.reduce((sum, leg) => sum + MapPlanner.photoDistances(draft, leg).length, 0);
@@ -923,6 +944,7 @@ export const MapPlanner = {
    * fotos, entre una y otra pasa al menos el tiempo mínimo de la cámara. `arrival`: el rumbo con el
    * que llega al primer tramo (null = ya mirando hacia él). Devuelve {segments, photos, turns}: los
    * segundos de cada parte de `path`, cuándo toma cada foto y cuánto gira quieto antes de cada tramo.
+   * Si para llegar a un tramo rodea una zona, ese giro ya va en el propio tramo (como en el primero).
    */
   timing(mission, plan, arrival) {
     const segments = [];
@@ -935,10 +957,23 @@ export const MapPlanner = {
     const headings = MapPlanner.headings(mission, plan.legs);
     plan.legs.forEach((leg, i) => {
       const legHeading = headings[i];
+      // Rodeando una zona: trozo a trozo, girando quieto hacia donde vuela en cada esquina.
+      const around = leg.via?.length ? [plan.legs[i - 1].end, ...leg.via, leg.start] : [];
+      for (let k = 1; k < around.length; k++) {
+        const gap = Geo.distance(around[k - 1], around[k]);
+        let hop = 0;
+        if (gap > MotionTimes.ARRIVAL) {
+          const bearing = Geo.bearing(around[k - 1], around[k]);
+          hop = (heading === null || heading === undefined ? 0 : MotionTimes.turn(angleDifference(heading, bearing))) + MotionTimes.straight(gap, mission.maxSpeed);
+          heading = bearing;
+        }
+        segments.push(hop);
+        clock += hop;
+      }
       let seconds = heading === null || heading === undefined ? 0 : MotionTimes.turn(angleDifference(heading, legHeading));
       turns.push(seconds);
       heading = legHeading;
-      if (i > 0) {
+      if (i > 0 && !around.length) {
         const gap = Geo.distance(plan.legs[i - 1].end, leg.start);
         if (gap > MotionTimes.ARRIVAL) seconds += MotionTimes.straight(gap, mission.maxSpeed);
         segments.push(seconds);
@@ -1046,7 +1081,7 @@ export const MapPlanner = {
     const acrosses = directions.map((d) => ({ x: Math.cos(rad(d)), y: -Math.sin(rad(d)) }));
     const firsts = directions.map((d, i) => lineLayout(polygon, acrosses[i], lines[i])[0]);
     // Los cruces que fotografía la primera pasada: por línea, de qué foto a qué foto (contadas
-    // desde la primera línea de la otra pasada).
+    // desde la primera línea de la otra pasada) en cada pedazo de la línea.
     const shot = new Map();
 
     const photos = (pass, leg) => {
@@ -1067,14 +1102,13 @@ export const MapPlanner = {
       for (let k = from; k <= to; k++) {
         if (pass === 1 && k % divisions[1] === 0) {
           // Un cruce con la línea k / divisiones de la primera pasada: si ya tiene foto, no se repite.
-          const range = shot.get(k / divisions[1]);
           const crossing = line * divisions[0];
-          if (range && crossing >= range[0] && crossing <= range[1]) continue;
+          if (shot.get(k / divisions[1])?.some((range) => crossing >= range[0] && crossing <= range[1])) continue;
         }
         const u = (firsts[other] + k * step) / sign;
         fractions.push(length > 0 ? Math.min(1, Math.abs(u - ua) / length) : 0);
       }
-      if (pass === 0) shot.set(line, [from, to]);
+      if (pass === 0) shot.set(line, [...(shot.get(line) ?? []), [from, to]]);
       return { ...leg, photos: fractions.sort((p, q) => p - q) };
     };
 
@@ -1122,6 +1156,9 @@ function startNearest(point, legs) {
     Geo.distance(point, option[0].start) < Geo.distance(point, best[0].start) ? option : best,
   );
 }
+
+/** El camino de los tramos de un mapa: cada uno con lo que rodea para llegar a él (`via`). */
+const mapPath = (legs) => legs.flatMap((leg) => [...(leg.via ?? []), leg.start, leg.end]);
 
 /** Alarga un tramo `meters` metros por cada extremo. */
 function extendLeg(leg, meters) {
@@ -1949,6 +1986,8 @@ export function newMapComponent(boundary = []) {
     headingReference: "north",
     // Con el dron de lado, separar las líneas para la foto girada (mantiene el traslape con más líneas).
     headingSpacing: false,
+    // Zonas excluidas: polígonos donde no se vuela ni se toman fotos (el dron los rodea).
+    exclusions: [],
     verifyFileCreated: false,
     highWindTolerance: false,
     ...emptyCameraSettings(),
@@ -2214,6 +2253,11 @@ export function normalizeComponent(json) {
     component.obliquePitch = finite(component.obliquePitch, base.obliquePitch);
     component.gridPhotos = component.gridPhotos === true;
     component.headingSpacing = component.headingSpacing === true;
+    component.exclusions = (Array.isArray(json.exclusions) ? json.exclusions : [])
+      .map((polygon) => (Array.isArray(polygon) ? polygon.filter(isPoint) : []))
+      .filter((polygon) => polygon.length > 0);
+    // Lo pone la misión (bindDrone), no el archivo.
+    delete component.avoid;
   }
   if (type === "waypoints") {
     component.altitude = finite(component.altitude, base.altitude);
@@ -2335,7 +2379,11 @@ export function normalizePlan(json) {
 export function serializePlan(plan) {
   const compact = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== null && value !== undefined));
   // El dron va en la misión, no en cada componente; y sin el campo es un Mini 4 Pro.
-  const component = ({ drone, ...c }) => (c.type === "waypoints" && Array.isArray(c.points) ? { ...compact(c), points: c.points.map(compact) } : compact(c));
+  // Tampoco las zonas que esquiva cada mapa (`avoid`), ni las excluidas si no tiene.
+  const component = ({ drone, avoid, ...c }) => {
+    if (c.type === "map" && !c.exclusions?.length) delete c.exclusions;
+    return c.type === "waypoints" && Array.isArray(c.points) ? { ...compact(c), points: c.points.map(compact) } : compact(c);
+  };
   const { drone, components, ...rest } = plan;
   const fields = compact(rest);
   if (drone && drone !== DEFAULT_DRONE) fields.drone = drone;
@@ -2356,6 +2404,8 @@ export function copyComponent(component, gap = 10) {
     const to = pr.toGeo({ x: Math.max(...xs) - Math.min(...xs) + gap, y: 0 });
     copy.boundary = Geo.translate(copy.boundary, anchor, to);
     if (copy.start) copy.start = Geo.translate([copy.start], anchor, to)[0];
+    if (copy.exclusions?.length) copy.exclusions = copy.exclusions.map((polygon) => Geo.translate(polygon, anchor, to));
+    delete copy.avoid;
   } else if (copy.type === "corridor") {
     const xs = copy.path.map((p) => pr.toLocal(p).x);
     copy.path = Geo.translate(copy.path, anchor, pr.toGeo({ x: Math.max(...xs) - Math.min(...xs) + copy.width + gap, y: 0 }));
@@ -2804,20 +2854,26 @@ export const ZonePlanner = {
   /**
    * Por dónde ir de `from` a `to` (en metros) sin entrar en las zonas que alcanzan alturas entre
    * `bottom` y `top`: los puntos intermedios (vacío si se puede ir derecho), o null si no hay forma.
-   * Es el camino más corto por fuera, a MARGIN m de las esquinas.
+   * Es el camino más corto por fuera, a `margin` m de las esquinas. Con `room` (las zonas excluidas
+   * de un mapa), tampoco pasa a menos de esos metros de una zona, ni derecho ni por una esquina.
    */
-  route(areas, from, to, bottom, top) {
+  route(areas, from, to, bottom, top, margin = ZonePlanner.MARGIN, room = 0) {
     const blocking = areas.filter((area) => area.reaches(bottom, top));
-    if (!blocking.some((area) => area.crosses(from, to))) return [];
+    if (room === 0 && !blocking.some((area) => area.crosses(from, to))) return [];
     if (blocking.some((area) => area.contains(from) || area.contains(to))) return null;
-    const corners = blocking.flatMap((area) => area.corners(ZonePlanner.MARGIN)).filter((p) => !blocking.some((area) => area.contains(p)));
+    const corners = blocking
+      .flatMap((area) => area.corners(margin))
+      .filter((p) => !blocking.some((area) => area.contains(p) || (room > 0 && area.distance(p, p) < room)));
     const nodes = [from, to, ...corners];
     // Cada tramo pasa al menos a la mitad del margen de las zonas (o tan cerca como ya estén sus puntas).
-    const clearance = nodes.map((p) => Math.min(ZonePlanner.MARGIN / 2, Math.min(...blocking.map((area) => area.distance(p, p)))));
+    const clearance = nodes.map((p) => Math.min(margin / 2, Math.min(...blocking.map((area) => area.distance(p, p)))));
     const open = (i, j) => {
       const need = Math.min(clearance[i], clearance[j]) - 1e-6;
-      return blocking.every((area) => !area.crosses(nodes[i], nodes[j]) && area.distance(nodes[i], nodes[j]) >= need);
+      // Si el tramo entra en la zona, la distancia es 0: solo hace falta mirarlo aparte sin margen.
+      return blocking.every((area) => area.distance(nodes[i], nodes[j]) >= need && (need > 0 || !area.crosses(nodes[i], nodes[j])));
     };
+    // Dos caminos igual de largos no se deciden por el redondeo: el mapa sale igual en el teléfono.
+    const tie = room > 0 ? 1e-6 : 0;
     const count = nodes.length;
     const best = new Array(count).fill(Infinity);
     const previous = new Array(count).fill(-1);
@@ -2825,14 +2881,14 @@ export const ZonePlanner = {
     best[0] = 0;
     for (;;) {
       let u = -1;
-      for (let i = 0; i < count; i++) if (!done[i] && best[i] < Infinity && (u < 0 || best[i] < best[u])) u = i;
+      for (let i = 0; i < count; i++) if (!done[i] && best[i] < Infinity && (u < 0 || best[i] < best[u] - tie)) u = i;
       if (u < 0) return null;
       if (u === 1) break;
       done[u] = true;
       for (let v = 0; v < count; v++) {
         if (done[v]) continue;
         const length = best[u] + norm(sub(nodes[v], nodes[u]));
-        if (length < best[v] && open(u, v)) {
+        if (length < best[v] - tie && open(u, v)) {
           best[v] = length;
           previous[v] = u;
         }
@@ -2860,7 +2916,8 @@ export const ZonePlanner = {
   violations(plan, result) {
     const zones = ZonePlanner.active(plan);
     const origin = result.takeoff;
-    if (!zones.length || !origin || result.flown === 0) return [];
+    const covered = Exclusions.covered(result);
+    if (!zones.length || !origin || (result.flown === 0 && !covered.length)) return [];
     const pr = projection(origin);
     const out = [];
     const home = { x: 0, y: 0 };
@@ -2869,6 +2926,12 @@ export const ZonePlanner = {
       const area = new ZoneArea(zone, pr);
       const zoneName = `«${componentName(zone)} ${plan.components.indexOf(zone) + 1}»`;
       const push = (message, at) => out.push({ zone, message, at: pr.toGeo(at) });
+      // Un mapa que las zonas tapan entero no tiene ruta, pero hay que decir por qué.
+      for (const item of covered) {
+        const at = area.reaches(...ZonePlanner.band(item.component)) ? Exclusions.overlap(item.component, zone) : null;
+        if (at) push(`${componentName(item.component)} ${item.number} no se vuela: queda dentro de ${zoneName}`, pr.toLocal(at));
+      }
+      if (!flown.length) continue;
       const cruises = [flown[0].approach, result.home].filter(Boolean).map((t) => Math.max(t.fromAltitude, t.toAltitude));
       if (area.contains(home) && area.reaches(0, cruises.length ? Math.max(...cruises) : 0)) push(`El despegue está dentro de ${zoneName}`, home);
 
@@ -2897,6 +2960,201 @@ export const ZonePlanner = {
     return out;
   },
 };
+
+/**
+ * Lo que un mapa tiene que esquivar: sus zonas excluidas (`exclusions`: polígonos dibujados en el
+ * mapa) y las zonas restringidas de la misión que alcanzan su altura (`avoid`, que pone `bind` y no
+ * se guarda). Las cuentas están en exclusions.js. Igual que Exclusions en Kotlin.
+ */
+export const Exclusions = {
+  /** Una zona excluida cuenta con tres esquinas y algo de área (m²): antes se está dibujando. */
+  MIN_AREA: 0.1,
+
+  counts: (polygon) => polygon.length >= 3 && Geo.area(polygon) >= Exclusions.MIN_AREA,
+
+  /** Las zonas excluidas del mapa que cuentan, como zonas restringidas a cualquier altura. */
+  own: (mission) =>
+    (mission.exclusions ?? [])
+      .filter(Exclusions.counts)
+      .map((polygon) => Exclusions.shape({ shape: "polygon", boundary: polygon.filter((p, i) => Geo.distance(p, polygon.at(i - 1)) > 0.01) })),
+
+  /** Solo la figura de una zona, sin su nombre ni su identificador. */
+  shape: ({ shape, boundary, minAltitude = null, maxAltitude = null }) => ({ type: "zone", shape, boundary, minAltitude, maxAltitude }),
+
+  /** Todo lo que esquiva el mapa: sus zonas excluidas y las restringidas que lo alcanzan. */
+  of: (mission) => [...Exclusions.own(mission), ...(mission.avoid ?? [])],
+
+  /** Le da a cada mapa las zonas restringidas encendidas que alcanzan su altura; siguiendo el terreno, todas. */
+  bind(plan) {
+    const zones = ZonePlanner.active(plan);
+    for (const c of plan.components) {
+      if (c.type !== "map") continue;
+      const [bottom, top] = ZonePlanner.band(c);
+      const avoid = zones.filter((zone) => bottom <= (zone.maxAltitude ?? Infinity) && top >= (zone.minAltitude ?? -Infinity)).map(Exclusions.shape);
+      if (avoid.length) c.avoid = avoid;
+      else if (c.avoid) delete c.avoid;
+    }
+  },
+
+  /**
+   * Si la ruta `path` del mapa toca lo que tiene que esquivar: pasa a menos de CLEARANCE m de una
+   * zona excluida o entra en una restringida.
+   */
+  touched(mission, path) {
+    const own = Exclusions.own(mission);
+    const avoid = mission.avoid ?? [];
+    if (!path.length || own.length + avoid.length === 0) return false;
+    const pr = projection(Geo.centroid(mission.boundary));
+    const points = path.map(pr.toLocal);
+    const some = (check) => points.some((p, i) => i > 0 && check(points[i - 1], p));
+    return (
+      ZonePlanner.areas(own, pr).some((area) => some((a, b) => area.distance(a, b) < CLEARANCE)) ||
+      ZonePlanner.areas(avoid, pr).some((area) => some((a, b) => area.crosses(a, b)))
+    );
+  },
+
+  /**
+   * Las líneas de un mapa cortadas para no entrar en las zonas, en el orden en que se vuelan:
+   * {legs, unreached}. `lines`: las líneas enteras de cada pasada, como salen de gridLegs;
+   * `spacing`: metros entre fotos (null = sin fotos); `grid`: con las fotos en los cruces, el rumbo,
+   * la separación y las divisiones de cada pasada; `from`: de dónde viene el dron.
+   */
+  cutLegs(mission, lines, passes, spacing, grid, from) {
+    const pr = projection(Geo.centroid(mission.boundary));
+    const areas = ZonePlanner.areas(Exclusions.of(mission), pr);
+    const link = linker(areas, (a, b, margin, room) => ZonePlanner.route(areas, a, b, 0, 0, margin, room));
+    const minimum = minimumPiece(spacing ?? MapPlanner.spacing(mission, mission.direction).photo);
+    const start = mission.start ?? from;
+    let near = start ? pr.toLocal(start) : null;
+    let legs = [];
+    let unreached = 0;
+    lines.forEach((passLines, pass) => {
+      const heading = rad(passes[pass].direction);
+      const axis = { x: Math.sin(heading), y: Math.cos(heading) };
+      let pieces = passLines.map((line, i) => {
+        // gridLegs alterna el sentido de las líneas; aquí todas van hacia el rumbo de la pasada.
+        const [first, last] = i % 2 === 1 ? [line.end, line.start] : [line.start, line.end];
+        const a = pr.toLocal(first);
+        const b = pr.toLocal(last);
+        const length = lengthV(sub(b, a));
+        const along = length > 0 ? scale(sub(b, a), 1 / length) : axis;
+        const at = (u) => add(a, scale(along, u));
+        const base = dotV(a, axis);
+        return freePieces(areas, a, along, 0, length, minimum)
+          .map((it) => ({
+            from: base + it.from,
+            to: base + it.to,
+            cut: it.cut,
+            a: at(it.from),
+            b: at(it.to),
+            leg: it.cut ? { ...line, start: pr.toGeo(at(it.from)), end: pr.toGeo(at(it.to)) } : { ...line, start: first, end: last },
+          }))
+          // Por si acaso: un pedazo que no quede bien afuera no se vuela.
+          .filter((it) => areas.every((area) => area.distance(it.a, it.b) >= CLEARANCE / 2));
+      });
+      if (grid) pieces = crossingPieces(mission.boundary, grid, pass, legs, pieces);
+      else if (spacing) for (const it of pieces.flat()) if (it.cut) it.leg.photos = centeredPhotos(it.to - it.from, spacing);
+      const ordered = orderCells(cellsOf(pieces), near, legs.length > 0, link);
+      unreached += ordered.unreached;
+      legs = legs.concat(
+        ordered.legs.map(({ piece: { leg }, flipped, via }) => {
+          if (!flipped) return { ...leg, via: via.map(pr.toGeo) };
+          const photos = leg.photos ? { photos: leg.photos.map((f) => 1 - f).reverse() } : null;
+          return { ...leg, start: leg.end, end: leg.start, ...photos, via: via.map(pr.toGeo) };
+        }),
+      );
+      if (ordered.legs.length) near = ordered.legs.at(-1).end;
+    });
+    return { legs, unreached };
+  },
+
+  /** Los m² del mapa sin lo que tapan las zonas que esquiva. */
+  freeArea(mission) {
+    const holes = Exclusions.of(mission);
+    const area = Geo.area(mission.boundary);
+    if (!holes.length || mission.boundary.length < 3) return area;
+    const pr = projection(Geo.centroid(mission.boundary));
+    const covered = coveredArea(mission.boundary.map(pr.toLocal), holes.map((zone) => ZonePlanner.outline(zone).map(pr.toLocal)));
+    return Math.max(0, area - covered);
+  },
+
+  /**
+   * Las zonas excluidas para exportar el área: `holes`, las que quedan enteras adentro y sin
+   * tocarse, que van como huecos del polígono (dando la vuelta al revés que el borde); `apart`, las
+   * demás.
+   */
+  rings(mission) {
+    const polygons = Exclusions.own(mission).map((zone) => zone.boundary);
+    if (!polygons.length || mission.boundary.length < 3) return { holes: [], apart: polygons };
+    const pr = projection(Geo.centroid(mission.boundary));
+    const local = polygons.map((polygon) => polygon.map(pr.toLocal));
+    const outer = mission.boundary.map(pr.toLocal);
+    const touch = (p, q) => p.some((a, i) => q.some((c, j) => ZoneGeometry.segmentsDistance(a, p[(i + 1) % p.length], c, q[(j + 1) % q.length]) === 0));
+    const turn = (p) => p.reduce((sum, a, i) => sum + cross(a, p[(i + 1) % p.length]), 0);
+    const holes = [];
+    const apart = [];
+    polygons.forEach((polygon, i) => {
+      const own = local[i];
+      const alone = local.every((other, j) => j === i || (!touch(own, other) && !ZoneGeometry.inside(other, own[0]) && !ZoneGeometry.inside(own, other[0])));
+      if (!alone || touch(own, outer) || !ZoneGeometry.inside(outer, own[0])) apart.push(polygon);
+      else holes.push(turn(own) > 0 === turn(outer) > 0 ? [...polygon].reverse() : polygon);
+    });
+    return { holes, apart };
+  },
+
+  /** Un punto del mapa dentro de la zona restringida, o null si no se tocan. */
+  overlap(mission, zone) {
+    const outline = ZonePlanner.outline(zone);
+    const pr = projection(Geo.centroid(mission.boundary));
+    if (coveredArea(mission.boundary.map(pr.toLocal), [outline.map(pr.toLocal)]) <= 0) return null;
+    const area = new ZoneArea(zone, pr);
+    return mission.boundary.find((p) => area.contains(pr.toLocal(p))) ?? Geo.centroid(outline);
+  },
+
+  /** Los mapas encendidos que no se vuelan porque lo que tienen que esquivar los tapa enteros. */
+  covered: (result) =>
+    result.items.filter(
+      ({ component: c, result: route }) => c.type === "map" && c.enabled && !route && c.boundary.length >= 3 && Exclusions.of(c).length > 0 && MapPlanner.plan(c).cut,
+    ),
+
+  /** Lo que hay que decir de los mapas con zonas excluidas: {component, message}. */
+  warnings(result) {
+    const out = [];
+    for (const { component, number, result: route } of result.items) {
+      if (component.type !== "map" || !component.enabled || !route?.unreached) continue;
+      out.push({ component, message: `${componentName(component)} ${number}: ${Exclusions.unreachedText(route.unreached)}` });
+    }
+    for (const { component, number } of Exclusions.covered(result)) {
+      // Dentro de una zona restringida ya lo dice ZonePlanner.violations.
+      if ((component.avoid ?? []).some((zone) => Exclusions.overlap(component, zone))) continue;
+      out.push({ component, message: `${componentName(component)} ${number} no se vuela: sus zonas excluidas lo tapan entero` });
+    }
+    return out;
+  },
+
+  unreachedText: (count) =>
+    count === 1
+      ? "un pedazo de línea queda encerrado entre zonas excluidas y no se vuela"
+      : `${count} pedazos de línea quedan encerrados entre zonas excluidas y no se vuelan`,
+};
+
+/**
+ * Las fotos en los cruces para los pedazos de una pasada cortada (0 = la primera), en `leg.photos`.
+ * `flown`: los tramos de la primera pasada, ya ordenados. Un pedazo tan corto que no tiene ningún
+ * cruce lleva una foto a la mitad; uno al que la otra pasada ya le tomó todas no se vuela.
+ */
+function crossingPieces(boundary, grid, pass, flown, lines) {
+  const photosOf = (first, second) =>
+    MapPlanner.crossingPhotos(boundary, grid.directions, grid.lines, grid.divisions, first, second).slice(pass === 1 ? first.length : 0);
+  const pieces = lines.flat();
+  const whole = pieces.map((it) => it.leg);
+  const all = pass === 0 ? photosOf(whole, []) : photosOf([], whole);
+  const left = pass === 0 ? all : photosOf(flown, whole);
+  pieces.forEach((piece, i) => {
+    piece.leg = { ...piece.leg, photos: all[i].photos.length ? left[i].photos : [0.5] };
+  });
+  return lines.map((line) => line.filter((piece) => !piece.cut || piece.leg.photos.length > 0));
+}
 
 /**
  * Dónde entra un tránsito en la zona: en su tramo recto a la altura de crucero (el regreso a casa
@@ -3525,6 +3783,8 @@ export const PlanTransform = {
         case "map":
           c.boundary = c.boundary.map(move);
           c.start = move(c.start ?? null);
+          // Las zonas excluidas se mueven con su mapa.
+          if (c.exclusions?.length) c.exclusions = c.exclusions.map((polygon) => polygon.map(move));
           c.direction = turn(c.direction);
           if (c.heading === "custom" && c.headingReference !== "path") c.headingAngle = turn(c.headingAngle);
           break;
@@ -3560,6 +3820,7 @@ export const PlanTransform = {
       }
     }
     if (copy.takeoff) copy.takeoff = move(copy.takeoff);
+    Exclusions.bind(copy);
     return copy;
   },
 
@@ -3635,7 +3896,12 @@ export function exportGeoJson(plan) {
     const ring = (pts) => [...pts.map(ll), ll(pts[0])];
     switch (c.type) {
       case "map":
-        if (c.boundary.length >= 3) feature({ type: "Polygon", coordinates: [ring(c.boundary)] }, properties);
+        if (c.boundary.length >= 3) {
+          // Las zonas excluidas de adentro son huecos del área; las que se salen, polígonos aparte.
+          const { holes, apart } = Exclusions.rings(c);
+          feature({ type: "Polygon", coordinates: [ring(c.boundary), ...holes.map(ring)] }, properties);
+          for (const polygon of apart) feature({ type: "Polygon", coordinates: [ring(polygon)] }, { name: `${properties.name} · zona excluida`, type: "exclusion", index: i + 1 });
+        }
         break;
       case "corridor":
         if (c.path.length >= 2) feature({ type: "LineString", coordinates: c.path.map(ll) }, { ...properties, width: c.width });
@@ -3835,8 +4101,8 @@ export const PhotoCoverage = {
     return { counts, used };
   },
 
-  /** La cuadrícula del área de un mapa: celdas, cuáles caen adentro y su tamaño. */
-  grid(boundary) {
+  /** La cuadrícula del área de un mapa: celdas, cuáles caen adentro (y fuera de `holes`, por donde no vuela) y su tamaño. */
+  grid(boundary, holes = []) {
     const proj = projection(boundary[0]);
     const pts = boundary.map((p) => proj.toLocal(p));
     const xs = pts.map((p) => p.x);
@@ -3849,6 +4115,7 @@ export const PhotoCoverage = {
     const nx = Math.max(1, Math.ceil(w / cell));
     const ny = Math.max(1, Math.ceil(h / cell));
     const inside = new Uint8Array(nx * ny);
+    const out = ZonePlanner.areas(holes, proj);
     for (let j = 0; j < ny; j++) {
       const y = y0 + (j + 0.5) * cell;
       for (let i = 0; i < nx; i++) {
@@ -3857,7 +4124,7 @@ export const PhotoCoverage = {
         for (let a = 0, b = pts.length - 1; a < pts.length; b = a++) {
           if (pts[a].y > y !== pts[b].y > y && x < ((pts[b].x - pts[a].x) * (y - pts[a].y)) / (pts[b].y - pts[a].y) + pts[a].x) hit = !hit;
         }
-        if (hit) inside[j * nx + i] = 1;
+        if (hit && !out.some((area) => area.contains({ x, y }))) inside[j * nx + i] = 1;
       }
     }
     return { proj, x0, y0, cell, nx, ny, inside };
@@ -3875,7 +4142,7 @@ export const PhotoCoverage = {
     if (!maps.length) return null;
     let used = 0;
     const results = maps.map((map) => {
-      const grid = PhotoCoverage.grid(map.boundary);
+      const grid = PhotoCoverage.grid(map.boundary, Exclusions.of(map));
       const camera = cameraFor(map);
       const wanted = PhotoCoverage.count(grid, planned.filter((p) => p.componentId === map.id), camera, map.altitude).counts;
       const real = PhotoCoverage.count(grid, photos, camera, map.altitude);
@@ -3986,6 +4253,8 @@ export const PhotoCoverage = {
       });
     }
     if (!components.length) return null;
+    // Las zonas restringidas van también: por ahí no se pasa, ni al ir ni al repetir.
+    for (const zone of ZonePlanner.active(plan)) components.push(structuredClone(zone));
     const refly = newPlan(`${plan.name} · huecos`, components, plan.drone);
     refly.takeoff = plan.takeoff ? [...plan.takeoff] : null;
     refly.finishAction = plan.finishAction;
@@ -4464,7 +4733,7 @@ function componentDetails(component) {
   }
   if (component.type === "map") {
     if (component.boundary.length < 3) return `${num(component.altitude)} m · sin área`;
-    const area = Geo.area(component.boundary) / 10000;
+    const area = Exclusions.freeArea(component) / 10000;
     const pattern = MAP_PATTERNS.find(([key]) => key === component.pattern)?.[1] ?? "Normal";
     const spacing =
       component.spacing === "distance"
@@ -4575,7 +4844,7 @@ export const PhotoPoints = {
     const points = [];
     let walked = 0;
     plan.legs.forEach((leg, i) => {
-      if (i > 0) walked += Geo.distance(plan.legs[i - 1].end, leg.start);
+      if (i > 0) walked += Geo.pathLength([plan.legs[i - 1].end, ...(leg.via ?? []), leg.start]);
       const length = Geo.distance(leg.start, leg.end);
       for (const d of MapPlanner.photoDistances(plan, leg)) {
         points.push({ position: interpolate(leg.start, leg.end, length > 0 ? d / length : 0), along: walked + d, shots });
@@ -4806,20 +5075,34 @@ export const FlightPreview = {
         const photos = PhotoPoints.of(component, route);
         const headings = MapPlanner.headings(component, route.legs);
         let k = 0;
+        // Por qué parte de `path` va: un tramo por línea, y de una a otra uno o, rodeando una zona, varios.
+        let piece = 0;
         route.legs.forEach((leg, i) => {
           const turn = route.turnSeconds?.[i] ?? 0;
           // En las oblicuas, cada pasada tiene su ángulo.
           gimbal = leg.gimbalPitch ?? component.gimbalPitch;
           const first = { position: leg.start, altitude };
-          if (i > 0) {
+          const around = leg.via?.length ? [route.legs[i - 1].end, ...leg.via, leg.start] : [];
+          let facing = headings[i - 1];
+          for (let j = 1; j < around.length; j++) {
+            // Rodeando una zona: en cada esquina gira quieto hacia donde sigue y vuela mirando adelante.
+            const from = { position: around[j - 1], altitude };
+            const to = { position: around[j], altitude };
+            const gap = Geo.distance(around[j - 1], around[j]);
+            const fly = gap > MotionTimes.ARRIVAL ? MotionTimes.straight(gap, component.maxSpeed) : 0;
+            if (fly > 0) facing = Geo.bearing(around[j - 1], around[j]);
+            push(from, from, route.segmentSeconds[piece++] - fly, { ...info, spinTo: facing });
+            push(from, to, fly, { ...info, facing, cruise: component.maxSpeed });
+          }
+          if (i > 0 && !around.length) {
             const from = { position: route.legs[i - 1].end, altitude };
-            const gap = route.segmentSeconds[2 * i - 1] - turn;
+            const gap = route.segmentSeconds[piece++] - turn;
             // Si no hay cambio de línea que volar, el giro lleva al inicio del tramo.
             push(from, gap > 0 ? from : first, turn, { ...info, spinTo: headings[i] });
             push(from, first, gap, { ...info, facing: headings[i], cruise: component.maxSpeed });
           }
-          const end = time + route.segmentSeconds[2 * i];
-          if (i === 0) push(first, first, turn, { ...info, spinTo: headings[0] });
+          const end = time + route.segmentSeconds[piece++];
+          if (i === 0 || around.length) push(first, first, turn, { ...info, spinTo: headings[i] });
           let at = first;
           const count = MapPlanner.photoDistances(route, leg).length;
           for (let n = 0; n < count; n++, k++) {
@@ -5126,7 +5409,10 @@ export const Scene3d = {
         if (points.length >= 3) shapes.push({ type: "zone", points, bottom: c.minAltitude ?? 0, top: c.maxAltitude ?? Math.max(Scene3d.ZONE_TOP, (c.minAltitude ?? 0) + 10) });
       }
       if (!route) continue;
-      if (c.type === "map") shapes.push({ type: "area", points: c.boundary });
+      if (c.type === "map") {
+        shapes.push({ type: "area", points: c.boundary });
+        for (const zone of Exclusions.own(c)) shapes.push({ type: "exclusion", points: zone.boundary });
+      }
       else if (c.type === "corridor") {
         const points = CorridorPlanner.outline(c);
         if (points.length >= 3) shapes.push({ type: "area", points });
@@ -5198,11 +5484,14 @@ function kmlCoordinates(text) {
 
 const round7 = (x) => Math.round(x * 1e7) / 1e7;
 
+/** El KML repite el primer punto al final para cerrar el polígono: sin ese. */
+const openRing = (ring) => (ring.length > 1 && ring[0][0] === ring.at(-1)[0] && ring[0][1] === ring.at(-1)[1] ? ring.slice(0, -1) : ring);
+
 /**
  * Lee un KML (de Google Earth, de Dronelink, de DJI o de esta app). Devuelve {name, plan,
  * components}: `plan` si el archivo es de esta app (trae la misión entera); si no, los
  * componentes que salen de él:
- * - cada polígono, un mapa;
+ * - cada polígono, un mapa (sus huecos, zonas excluidas);
  * - cada línea, un corredor;
  * - los puntos, un recorrido de waypoints (o, si es uno solo, el centro de una órbita).
  * Los waypoints de DJI (WPML) traen su altura y su velocidad.
@@ -5231,11 +5520,14 @@ export function importKml(text) {
   for (const placemark of kmlBlocks(text, "Placemark")) {
     const label = kmlText(kmlFirst(placemark, "name")) || null;
     for (const polygon of kmlBlocks(placemark, "Polygon")) {
-      let ring = kmlCoordinates(kmlFirst(polygon, "outerBoundaryIs") ?? polygon).map((c) => c.position);
-      // El KML repite el primer punto al final para cerrar el polígono.
-      if (ring.length > 1 && ring[0][0] === ring.at(-1)[0] && ring[0][1] === ring.at(-1)[1]) ring = ring.slice(0, -1);
+      const ring = openRing(kmlCoordinates(kmlFirst(polygon, "outerBoundaryIs") ?? polygon).map((c) => c.position));
       if (ring.length < 3) continue;
       const map = { ...newMapComponent(ring), name: label };
+      // Los huecos del polígono son zonas excluidas.
+      map.exclusions = kmlBlocks(polygon, "innerBoundaryIs")
+        .flatMap((inner) => (kmlBlocks(inner, "LinearRing").length ? kmlBlocks(inner, "LinearRing") : [inner]))
+        .map((inner) => openRing(kmlCoordinates(inner).map((c) => c.position)))
+        .filter((hole) => hole.length >= 3);
       map.direction = MapPlanner.longestEdgeDirection(ring) ?? 0;
       components.push(map);
     }
@@ -5841,6 +6133,7 @@ const dlCapture = (mode) =>
       ? [dlTyped("CameraCaptureConfiguration", { channel: 0, captureType: "video" })]
       : null;
 const dlPhotoMode = (photoType) => (photoType === "single" ? "single" : "aeb");
+const DL_EXCLUSIONS_NOTE = "Dronelink no tiene zonas excluidas en un mapa, ahí las líneas las cruzan.";
 const DL_AEB_NOTE = "Dronelink usa el AEB de la cámara (sale como AEB 3).";
 
 /**
@@ -5934,6 +6227,7 @@ export function exportDronelink(plan, takeoff = takeoffOf(plan), ids = () => cry
     if (c.boundary.length < 3) return null;
     if (c.pattern === "oblique") notes.push(`${label(c)}: Dronelink no tiene el patrón oblicuo, sale como normal.`);
     if (c.photoType === "aeb5") notes.push(`${label(c)}: ${DL_AEB_NOTE}`);
+    if (Exclusions.own(c).length) notes.push(`${label(c)}: ${DL_EXCLUSIONS_NOTE}`);
     const start = c.start ?? c.boundary[0];
     const json = motionComponent("MapComponent", c.name, c.maxSpeed, start, c.altitude, c.terrainFollow);
     mapFields(json, c);
@@ -6205,7 +6499,12 @@ export function exportKml(plan, ground = null) {
 
     // Lo que se dibujó en el mapa.
     if (component.type === "map") {
-      placemark("areas", `${name} · área`, "area", `<Polygon><outerBoundaryIs><LinearRing><coordinates>${kmlCoords([...component.boundary, component.boundary[0]].map((position) => ({ position, altitude: 0 })))}</coordinates></LinearRing></outerBoundaryIs></Polygon>`);
+      // Las zonas excluidas de adentro son huecos del área; las que se salen, polígonos aparte.
+      const ring = (points) => `<LinearRing><coordinates>${kmlCoords([...points, points[0]].map((position) => ({ position, altitude: 0 })))}</coordinates></LinearRing>`;
+      const { holes, apart } = Exclusions.rings(component);
+      const inner = holes.map((hole) => `<innerBoundaryIs>${ring(hole)}</innerBoundaryIs>`).join("");
+      placemark("areas", `${name} · área`, "area", `<Polygon><outerBoundaryIs>${ring(component.boundary)}</outerBoundaryIs>${inner}</Polygon>`);
+      for (const polygon of apart) placemark("areas", `${name} · zona excluida`, "zone", `<Polygon><outerBoundaryIs>${ring(polygon)}</outerBoundaryIs></Polygon>`);
     } else if (component.type === "corridor") {
       const outline = CorridorPlanner.outline(component);
       const shape = outline.length ? [...outline, outline[0]] : component.path;
@@ -6324,6 +6623,12 @@ export const MissionSplit = {
   /** "Mapa · 2 de 3". */
   partName: (component, index, count) => `${componentName(component)} · ${index + 1} de ${count}`,
 
+  /**
+   * Si la parte tiene algo que volar: una que queda entera dentro de una zona excluida no va. Cada
+   * parte lleva todas las zonas del mapa, aunque no la toquen: son por donde no pasar.
+   */
+  flies: (map) => Exclusions.of(map).length === 0 || MapPlanner.plan(map).legs.length > 0,
+
   /** Cuántas partes puede tener un mapa: una por línea de la primera pasada. */
   maxParts: (map) => MissionSplit.lines(map)?.count ?? 1,
 
@@ -6336,8 +6641,9 @@ export const MissionSplit = {
     const pieces = [];
     for (let i = 0; i < n; i++) {
       const piece = MissionSplit.part(map, lines, Math.floor((i * lines.count) / n), Math.floor(((i + 1) * lines.count) / n) - 1);
-      if (piece) pieces.push(piece);
+      if (piece && MissionSplit.flies(piece)) pieces.push(piece);
     }
+    if (!pieces.length) return [map];
     return pieces.map((piece, i) => ({ ...piece, name: MissionSplit.partName(map, i, pieces.length) }));
   },
 
@@ -6377,6 +6683,7 @@ export const MissionSplit = {
    * más (una línea sola muy larga o muy lejos, o un componente que no es un mapa).
    */
   splitPlan(plan, maxSeconds, at = Date.now()) {
+    bindDrone(plan);
     const takeoff = takeoffOf(plan);
     // Las zonas restringidas van en todas: son por donde no pasar.
     const zones = plan.components.filter((c) => c.type === "zone");
@@ -6431,10 +6738,10 @@ export const MissionSplit = {
         const k = lo >= 1 ? lo : current.length === 0 ? 1 : 0;
         if (k >= 1) {
           const h = head(k);
-          if (h) take(h, map);
+          if (h && MissionSplit.flies(h)) take(h, map);
           close();
           const r = rest(k);
-          if (r) queue.unshift({ component: r, map, lines, from: piece.from + k });
+          if (r && MissionSplit.flies(r)) queue.unshift({ component: r, map, lines, from: piece.from + k });
           continue;
         }
       }
