@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0b0e11" />
+    <script>
+      // El mismo tema que el planificador: Sistema (por defecto), Claro u Oscuro.
+      try {
+        const theme = localStorage.getItem("mini4pro.theme");
+        const dark = theme === "dark" || (theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        document.querySelector('meta[name="theme-color"]').content = dark ? "#0b0e11" : "#eef1f5";
+      } catch {}
+    </script>
+    <meta name="robots" content="noindex" />
+    <title>Mini 4 Pro · Hyperlapse</title>
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="styles.css?v=20261225u" />
+    <link rel="stylesheet" href="ppk.css?v=20261028a" />
+    <link rel="stylesheet" href="hyperlapse.css?v=20261225a" />
+  </head>
+  <body class="ppk-page hyper-page">
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <symbol id="i-video" viewBox="0 0 24 24"><path d="M17,10.5V7c0,-0.55 -0.45,-1 -1,-1H4c-0.55,0 -1,0.45 -1,1v10c0,0.55 0.45,1 1,1h12c0.55,0 1,-0.45 1,-1v-3.5l4,4v-11l-4,4z" /></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z" /></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M19,9h-4V3H9v6H5l7,7 7,-7zM5,18v2h14v-2H5z" /></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M8,5v14l11,-7z" /></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6,19h4V5H6v14zM14,5v14h4V5h-4z" /></symbol>
+      <symbol id="i-warn" viewBox="0 0 24 24"><path d="M1,21h22L12,2 1,21zM13,18h-2v-2h2v2zM13,14h-2v-4h2v4z" /></symbol>
+      <symbol id="i-photo" viewBox="0 0 24 24"><path d="M21,19V5c0,-1.1 -0.9,-2 -2,-2H5c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h14c1.1,0 2,-0.9 2,-2zM8.5,13.5l2.5,3.01L14.5,12l4.5,6H5l3.5,-4.5z" /></symbol>
+    </svg>
+
+    <aside id="panel" class="panel">
+      <section class="view">
+        <header class="panel-header">
+          <div class="brand">
+            <div class="brand-mark"><svg><use href="#i-video" /></svg></div>
+            <div>
+              <h1>Hyperlapse</h1>
+              <p>De las fotos del dron al video</p>
+            </div>
+          </div>
+          <a class="button text small" href="index.html"><svg><use href="#i-back" /></svg>Misiones</a>
+        </header>
+
+        <div class="params">
+          <p class="summary">
+            Junta las fotos de una órbita o de un recorrido en un video acelerado. Todo pasa en este navegador: las fotos
+            no se suben a ningún sitio.
+          </p>
+
+          <div class="ppk-step" id="step-photos">
+            <span class="ppk-n">1</span>
+            <div class="ppk-step-body">
+              <div class="ppk-step-title">Fotos del vuelo</div>
+              <p class="ppk-step-status" id="photos-status">Las JPG de la tarjeta del dron. También puedes arrastrarlas aquí.</p>
+              <div id="photos-bar" class="hyper-bar" hidden><span></span></div>
+              <div class="hyper-buttons">
+                <button id="photos-button" class="button outline small" type="button">Fotos</button>
+                <button id="folder-button" class="button outline small" type="button">Carpeta</button>
+              </div>
+            </div>
+            <input id="photos-file" type="file" accept=".jpg,.jpeg,image/jpeg" multiple hidden />
+            <input id="folder-file" type="file" webkitdirectory multiple hidden />
+          </div>
+
+          <div class="ppk-step" id="step-video">
+            <span class="ppk-n">2</span>
+            <div class="ppk-step-body">
+              <div class="ppk-step-title">El video</div>
+              <p class="ppk-step-status" id="video-status">Se arma cuando estén las fotos.</p>
+              <div id="video-bar" class="hyper-bar" hidden><span></span></div>
+              <div class="hyper-buttons">
+                <button id="make-button" class="button primary small" type="button" disabled>Armar el video</button>
+                <button id="cancel-button" class="button outline small" type="button" hidden>Cancelar</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="section-title">VIDEO</div>
+          <div class="param">
+            <div class="label">Fotos por segundo</div>
+            <div id="fps" class="segmented">
+              <button type="button" data-value="25" class="selected">25</button>
+              <button type="button" data-value="30">30</button>
+            </div>
+            <div class="help" id="fps-help"></div>
+          </div>
+          <div class="param">
+            <div class="label">Tamaño</div>
+            <div id="size" class="segmented">
+              <button type="button" data-value="1080p" class="selected">1080p</button>
+              <button type="button" data-value="4k">4K</button>
+            </div>
+            <div class="help" id="size-help"></div>
+          </div>
+          <div class="param" id="position-row">
+            <div class="label">Qué parte de la foto se ve</div>
+            <input id="position" type="range" min="0" max="100" step="1" value="50" aria-label="Qué parte de la foto se ve, de arriba abajo" />
+            <div class="hyper-ends"><span>Arriba</span><span>Abajo</span></div>
+          </div>
+
+          <div class="section-title">ARREGLOS</div>
+          <label class="param toggle">
+            <span class="toggle-text"><span class="label">Estabilizar</span><span class="help" id="steady-help"></span></span>
+            <input id="steady" type="checkbox" checked />
+          </label>
+          <label class="param toggle">
+            <span class="toggle-text"><span class="label">Emparejar la luz</span><span class="help" id="light-help"></span></span>
+            <input id="light" type="checkbox" checked />
+          </label>
+
+          <div class="section-title">ORDEN DE LAS FOTOS</div>
+          <div id="order" class="segmented">
+            <button type="button" data-value="time" class="selected">Por la hora</button>
+            <button type="button" data-value="name">Por el nombre</button>
+          </div>
+          <p class="section-note" id="order-note"></p>
+        </div>
+
+        <footer class="ppk-footer hyper-footer">
+          <a id="download" class="button primary" aria-disabled="true"><svg><use href="#i-download" /></svg><span>Descargar el video</span></a>
+        </footer>
+      </section>
+    </aside>
+
+    <main id="work" class="hyper-work">
+      <button id="drop" class="hyper-drop" type="button">
+        <svg><use href="#i-photo" /></svg>
+        <b>Arrastra aquí las fotos o la carpeta del vuelo</b>
+        <span>O toca para escogerlas. Se leen en este navegador y no se suben.</span>
+      </button>
+      <div id="warnings"></div>
+      <section id="preview" hidden>
+        <div class="hyper-tabs segmented" id="view" hidden>
+          <button type="button" data-value="preview" class="selected">Vista previa</button>
+          <button type="button" data-value="video">El video</button>
+        </div>
+        <div class="hyper-screen">
+          <canvas id="screen" width="960" height="540"></canvas>
+          <video id="result" controls loop playsinline hidden></video>
+        </div>
+        <div class="hyper-transport" id="transport">
+          <button id="play" class="icon-button" type="button" aria-label="Reproducir"><svg><use href="#i-play" /></svg></button>
+          <input id="seek" type="range" min="0" max="0" step="1" value="0" aria-label="Foto que se ve" />
+          <button id="remove" class="button outline small" type="button">Quitar esta foto</button>
+        </div>
+        <p id="caption" class="hyper-caption"></p>
+        <div id="strip" class="hyper-strip"></div>
+      </section>
+    </main>
+
+    <div id="drop-veil" class="hyper-veil" hidden>Suelta las fotos aquí</div>
+    <div id="toast" class="toast" hidden></div>
+    <script type="module" src="hyperlapse-app.js?v=20261225a"></script>
+  </body>
+</html>

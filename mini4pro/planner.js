@@ -2,6 +2,7 @@
 // Los puntos son [latitud, longitud]; las distancias en metros, velocidades en m/s y ángulos en grados.
 import { CLEARANCE, cellsOf, centeredPhotos, coveredArea, freePieces, linker, minimumPiece, orderCells } from "./exclusions.js?v=20261225u";
 import { cleanFolder, folderMoveOf } from "./folders.js?v=20261225u";
+import { hyperlapseTools, slowestSpeed } from "./hyperlapse.js?v=20261225u";
 import { waypointTools } from "./waypoints.js?v=20261225u";
 
 const EARTH_RADIUS = 6371000;
@@ -163,10 +164,16 @@ export function switchedInterval(interval, fromSize, toSize, fromDrone, toDrone 
   return interval <= before || interval < now ? now : interval;
 }
 
-/** Pone el dron de la misión en cada componente (no se guarda en ellos), para sus cálculos de cámara. */
+/**
+ * Pone el dron de la misión en cada componente (no se guarda en ellos), para sus cálculos de cámara. A
+ * un hyperlapse, además, la velocidad y las fotos que le tocan (ver hyperlapse.js).
+ */
 export function bindDrone(plan) {
   const key = droneOf(plan.drone).key;
-  for (const c of plan.components) if (c.drone !== key) c.drone = key;
+  for (const c of plan.components) {
+    if (c.drone !== key) c.drone = key;
+    Hyperlapse.apply(c);
+  }
   Exclusions.bind(plan);
   return plan;
 }
@@ -1717,7 +1724,7 @@ export const OrbitPlanner = {
     const horizontal = Geo.pathLength(path);
     const climb = (mission.finalAltitude ?? mission.altitude) - mission.altitude;
     const length = Math.sqrt(horizontal ** 2 + climb ** 2);
-    const duration = length / Math.max(0.5, mission.speed);
+    const duration = length / Math.max(slowestSpeed(mission), mission.speed);
     const photoCount = mission.captureMode === "photo" ? Math.floor(duration / captureInterval(mission)) + 1 : 0;
     return { path, start: path[0], startBearing, lengthMeters: length, durationSeconds: duration, photoCount };
   },
@@ -1822,6 +1829,7 @@ export const { WaypointRuns, WaypointPlanner, WaypointImport, WaypointTexts, way
   waypointHeading,
   photoSeconds,
   captureInterval,
+  slowestSpeed,
   TURN_SECONDS,
 });
 
@@ -1850,11 +1858,11 @@ export const PointsPlanner = {
         const meters = Geo.distance(previous.position, point.position);
         const climb = point.altitude - previous.altitude;
         horizontal += meters;
-        flying += meters / Math.max(0.5, c.speed) + Math.abs(climb) / VERTICAL_SPEED;
+        flying += meters / Math.max(slowestSpeed(c), c.speed) + Math.abs(climb) / VERTICAL_SPEED;
         moving += MotionTimes.climb(Math.max(0, climb)) + MotionTimes.climb(Math.max(0, -climb));
         if (meters > MotionTimes.ARRIVAL) {
           const bearing = Geo.normalize(Geo.bearing(previous.position, point.position) + travelOffset(c.heading));
-          moving += (heading === null ? 0 : MotionTimes.turn(angleDifference(heading, bearing))) + MotionTimes.straight(meters, Math.max(0.5, c.speed));
+          moving += (heading === null ? 0 : MotionTimes.turn(angleDifference(heading, bearing))) + MotionTimes.straight(meters, Math.max(slowestSpeed(c), c.speed));
           heading = bearing;
         }
       }
@@ -1910,6 +1918,19 @@ export const PointsPlanner = {
     return { path: [position], altitudes: [c.altitude], lengthMeters: 0, durationSeconds: seconds, photoCount: photos };
   },
 };
+
+export const Hyperlapse = hyperlapseTools({
+  OrbitPlanner,
+  PointsPlanner,
+  WaypointRuns,
+  MotionTimes,
+  droneOf,
+  minPhotoInterval,
+  targetOf,
+  newOrbitComponent,
+  newWaypointsComponent,
+  captureModes: CAPTURE_MODES,
+});
 
 /** El modo en que empieza la cámara en unos comandos: el de la primera foto o grabación de la lista. */
 export function commandsCaptureMode(c) {
@@ -2055,6 +2076,8 @@ export function newOrbitComponent(center = null) {
     captureMode: "none",
     photoInterval: 5,
     photoSize: "48mp",
+    // Segundos que dura el video de un hyperlapse; null = no es un hyperlapse (ver hyperlapse.js).
+    hyperlapse: null,
     ...emptyCameraSettings(),
   };
 }
@@ -2088,6 +2111,8 @@ export function newWaypointsComponent(points = []) {
     poiAltitude: null,
     // Zoom de todo el recorrido (1 a 4); null = no lo cambia.
     zoom: null,
+    // Segundos que dura el video de un hyperlapse; null = no es un hyperlapse (ver hyperlapse.js).
+    hyperlapse: null,
     ...emptyCameraSettings(),
   };
 }
@@ -2351,6 +2376,7 @@ export function normalizeComponent(json) {
     // Lo pone la misión (bindDrone), no el archivo.
     delete component.avoid;
   }
+  if (type === "orbit" || type === "waypoints") component.hyperlapse = Hyperlapse.clean(json.hyperlapse);
   if (type === "waypoints") {
     component.altitude = finite(component.altitude, base.altitude);
     component.points = (Array.isArray(json.points) ? json.points : []).map((p) => normalizeWaypoint(p, component.altitude)).filter(Boolean);
@@ -4848,7 +4874,7 @@ function componentDetails(component) {
       photos ? `${photos} con foto` : null,
       component.points.some((_, i) => WaypointRuns.passes(component, i)) ? "en curva" : null,
       targetOf(component) ? "mira a un punto" : travelOffset(component.heading) ? "de lado" : null,
-      component.captureMode === "photo" ? `fotos cada ${num(component.photoInterval, component.photoInterval % 1 ? 1 : 0)} s` : null,
+      Hyperlapse.short(component) ?? (component.captureMode === "photo" ? `fotos cada ${num(component.photoInterval, component.photoInterval % 1 ? 1 : 0)} s` : null),
       component.captureMode === "video" || (component.captureMode === "none" && component.points.some((p) => p.action === "videoStart")) ? "video" : null,
     ]
       .filter(Boolean)
@@ -4935,7 +4961,7 @@ function componentDetails(component) {
     component.finalRadius !== null && component.finalRadius !== component.radius
       ? `radio ${num(component.radius)} → ${num(component.finalRadius)} m`
       : `radio ${num(component.radius)} m`;
-  return `${altitude} · ${num(component.rotations * 360)}° ${component.clockwise ? "horario" : "antihorario"} · ${radius}`;
+  return [altitude, `${num(component.rotations * 360)}° ${component.clockwise ? "horario" : "antihorario"}`, radius, Hyperlapse.short(component)].filter(Boolean).join(" · ");
 }
 
 /** "todas las alturas", "hasta 40 m", "desde 60 m" o "de 60 a 120 m". */
@@ -5084,7 +5110,7 @@ export const PhotoPoints = {
       });
     }
     if (c.captureMode === "photo" && lengths.length) {
-      const speed = Math.max(0.5, c.speed);
+      const speed = Math.max(slowestSpeed(c), c.speed);
       const times = lengths.map((l, i) => l / speed + Math.abs(c.points[i + 1].altitude - c.points[i].altitude) / VERTICAL_SPEED);
       const flying = times.reduce((a, b) => a + b, 0);
       if (flying > 0) {
@@ -6522,6 +6548,7 @@ export function exportDronelink(plan, takeoff = takeoffOf(plan), ids = () => cry
     const bearing = c.startBearing ?? (dronelinkDistance(center, origin) < 0.5 ? 180 : dronelinkBearing(center, origin));
     const start = dronelinkDestination(center, dlRad(bearing), c.radius);
     if (c.poiAltitude !== null && c.poiAltitude !== undefined && c.poiAltitude !== 0) notes.push(`${label(c)}: Dronelink apunta la cámara al centro en el suelo.`);
+    if (Hyperlapse.secondsOf(c) !== null) notes.push(`${label(c)}: ${Hyperlapse.dronelinkNote(c)}`);
     const json = motionComponent("OrbitComponent", c.name, c.speed, start, c.altitude, false);
     const capture = dlCapture(c.captureMode);
     if (capture) json.cameraCaptureConfigurations = capture;
@@ -6547,6 +6574,7 @@ export function exportDronelink(plan, takeoff = takeoffOf(plan), ids = () => cry
     const first = c.points[0];
     if (!first) return null;
     if (c.points.some((p) => p.action === "photo" || p.action === "hover")) notes.push(`${label(c)}: las fotos y esperas de los puntos no pasan a Dronelink.`);
+    if (Hyperlapse.secondsOf(c) !== null) notes.push(`${label(c)}: ${Hyperlapse.dronelinkNote(c)}`);
     const missing = WaypointImport.missingInDronelink(c);
     if (missing.length) notes.push(`${label(c)}: no pasa a Dronelink: ${missing.join(", ")}.`);
     const target = targetOf(c);

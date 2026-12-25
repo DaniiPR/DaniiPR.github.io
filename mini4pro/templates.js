@@ -5,6 +5,7 @@ import { cleanFolder, compareNames, plain } from "./folders.js?v=20261225u";
 import {
   CAPTURE_MODES,
   DEFAULT_DRONE,
+  Hyperlapse,
   PANO_TYPES,
   TerrainFollow,
   droneOf,
@@ -64,7 +65,8 @@ export function applyTemplate(component, template, drone = component.drone ?? DE
   const next = normalizeComponent(structuredClone({ ...settings, ...kept }));
   const interval = type === "map" || type === "corridor" ? "minPhotoInterval" : type === "orbit" || type === "waypoints" ? "photoInterval" : null;
   if (interval) next[interval] = switchedInterval(next[interval], next.photoSize, next.photoSize, template.drone ?? DEFAULT_DRONE, drone);
-  return next;
+  // La velocidad de un hyperlapse sale del tamaño de este componente, no del de la plantilla.
+  return Hyperlapse.secondsOf(next) === null ? next : Hyperlapse.apply(Object.assign(next, { drone: droneOf(drone).key }));
 }
 
 /** Cuántos ajustes son distintos entre los dos componentes. */
@@ -88,12 +90,15 @@ export function templateSummary(template) {
   if (c.type === "map") parts.push(c.spacing === "distance" ? gap(c.frontDistance, c.sideDistance) : overlap(c.frontOverlap, c.sideOverlap));
   if (c.type === "corridor") parts.push(overlap(c.frontOverlap, c.sideOverlap));
   if (c.type === "facade") parts.push(c.spacing === "distance" ? gap(c.horizontalDistance, c.verticalDistance) : overlap(c.horizontalOverlap, c.verticalOverlap));
-  if (c.type === "orbit") parts.push(`radio ${num(c.radius)} m`, speed());
-  if (c.type === "waypoints") parts.push(speed());
+  const hyperlapse = Hyperlapse.short(c);
+  if (c.type === "orbit") parts.push(`radio ${num(c.radius)} m`);
+  if ((c.type === "orbit" || c.type === "waypoints") && !hyperlapse) parts.push(speed());
   if (c.type === "photo") parts.push(`cámara ${num(c.gimbalPitch)}°`);
   if (c.type === "pano") parts.push(PANO_TYPES.find(([key]) => key === c.panoType)[1]);
   if (c.type === "commands") {
     parts.push(`${c.commands.length} ${c.commands.length === 1 ? "comando" : "comandos"}`);
+  } else if (hyperlapse) {
+    parts.push(hyperlapse);
   } else if (c.captureMode === "photo") {
     parts.push(`fotos de ${photoSizeLabel(template.drone ?? DEFAULT_DRONE, c.photoSize)}`);
   } else {

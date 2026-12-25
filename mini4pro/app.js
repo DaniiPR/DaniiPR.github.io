@@ -15,6 +15,7 @@ import {
   FOCUS_MODES,
   FRAME_RATES,
   HEADING_REFERENCES,
+  Hyperlapse,
   ISO_VALUES,
   MAP_HEADINGS,
   TRAVEL_HEADINGS,
@@ -3907,6 +3908,49 @@ function buildZoneParams(params, c) {
   note(params, "Si el dron regresa a casa solo (batería baja o sin señal), va en línea recta y no rodea las zonas.");
 }
 
+/** «Durante la órbita» y «Mientras vuela»: fotos, video, un hyperlapse o nada. */
+function captureChoice(params, c, label, help) {
+  const choice = {
+    get value() {
+      return Hyperlapse.choiceOf(c);
+    },
+    set value(value) {
+      Hyperlapse.choose(c, value);
+    },
+  };
+  choiceParam(params, choice, { key: "value", label, options: Hyperlapse.CHOICES, rebuild: true, help });
+}
+
+/** Lo de un hyperlapse: cuánto dura el video, lo que resulta y lo que hay que saber antes de volarlo. */
+function hyperlapseParams(params, c) {
+  const result = () => selectedItem()?.result ?? null;
+  numberParam(params, c, {
+    key: "hyperlapse",
+    label: "Duración del video",
+    unit: "s",
+    min: Hyperlapse.MIN_SECONDS,
+    max: Hyperlapse.MAX_SECONDS,
+    decimals: 1,
+    help: () => Hyperlapse.result(c, result()),
+  });
+  const lines = (className, texts) => {
+    const el = document.createElement("div");
+    el.className = `section-note hyperlapse-note ${className}`;
+    const show = () => {
+      const list = texts();
+      el.textContent = list.length > 1 ? list.map((text) => `• ${text}`).join("\n") : (list[0] ?? "");
+      el.hidden = !list.length;
+    };
+    helpUpdaters.push(show);
+    show();
+    params.append(el);
+  };
+  lines("warn", () => Hyperlapse.warnings(c, result()));
+  lines("", () => Hyperlapse.tips(c));
+  note(params, "El dron solo toma las fotos. Después del vuelo cópialas a la computadora y arma el video aquí:");
+  buttonParam(params, "Armar hyperlapse", () => window.open("hyperlapse.html", "_blank", "noopener"));
+}
+
 function buildOrbitParams(params, c) {
   section(params, "ÓRBITA");
   numberParam(params, c, { key: "radius", label: "Radio", unit: "m", min: 5, max: 500, slider: true });
@@ -3928,17 +3972,20 @@ function buildOrbitParams(params, c) {
     decimals: 2,
     help: () => `Recorre ${num(c.rotations * 360)}° alrededor del centro`,
   });
-  numberParam(params, c, {
-    key: "speed",
-    label: "Velocidad",
-    unit: "km/h",
-    scale: KMH,
-    min: 3,
-    max: 43,
-    step: 0.5,
-    decimals: 1,
-    help: () => `${num(OrbitPlanner.angularSpeed(c.radius, c.speed), 1)}° por segundo alrededor del centro`,
-  });
+  // En un hyperlapse la velocidad sale de lo que debe durar el video.
+  if (Hyperlapse.secondsOf(c) === null) {
+    numberParam(params, c, {
+      key: "speed",
+      label: "Velocidad",
+      unit: "km/h",
+      scale: KMH,
+      min: 3,
+      max: 43,
+      step: 0.5,
+      decimals: 1,
+      help: () => `${num(OrbitPlanner.angularSpeed(c.radius, c.speed), 1)}° por segundo alrededor del centro`,
+    });
+  }
   numberParam(params, c, {
     key: "startBearing",
     label: "Empieza en el rumbo",
@@ -3984,8 +4031,10 @@ function buildOrbitParams(params, c) {
   });
 
   section(params, "CAPTURA");
-  choiceParam(params, c, { key: "captureMode", label: "Durante la órbita", options: CAPTURE_MODES, rebuild: true });
-  if (c.captureMode === "photo") {
+  captureChoice(params, c, "Durante la órbita");
+  if (Hyperlapse.secondsOf(c) !== null) {
+    hyperlapseParams(params, c);
+  } else if (c.captureMode === "photo") {
     photoSizeParam(params, c, "photoInterval");
     photoIntervalParam(params, c, {
       key: "photoInterval",
@@ -4043,17 +4092,20 @@ function buildWaypointsParams(params, c) {
   }
 
   section(params, "VUELO");
-  numberParam(params, c, {
-    key: "speed",
-    label: "Velocidad",
-    unit: "km/h",
-    scale: KMH,
-    min: 3,
-    max: 54,
-    step: 0.5,
-    decimals: 1,
-    help: () => WaypointTexts.speed(c),
-  });
+  // En un hyperlapse la velocidad sale de lo que debe durar el video.
+  if (Hyperlapse.secondsOf(c) === null) {
+    numberParam(params, c, {
+      key: "speed",
+      label: "Velocidad",
+      unit: "km/h",
+      scale: KMH,
+      min: 3,
+      max: 54,
+      step: 0.5,
+      decimals: 1,
+      help: () => WaypointTexts.speed(c),
+    });
+  }
   numberParam(params, c, {
     key: "curve",
     label: "Curvas",
@@ -4132,16 +4184,12 @@ function buildWaypointsParams(params, c) {
   });
 
   section(params, "CAPTURA");
-  choiceParam(params, c, {
-    key: "captureMode",
-    label: "Mientras vuela",
-    options: CAPTURE_MODES,
-    rebuild: true,
-    help: () => WaypointTexts.capture(c),
-  });
+  captureChoice(params, c, "Mientras vuela", () => WaypointTexts.capture(c));
   const photos = c.captureMode === "photo" || (c.captureMode === "none" && photoPoints > 0);
-  if (photos) photoSizeParam(params, c, c.captureMode === "photo" ? "photoInterval" : null);
-  if (c.captureMode === "photo") {
+  const hyperlapse = Hyperlapse.secondsOf(c) !== null;
+  if (hyperlapse) hyperlapseParams(params, c);
+  else if (photos) photoSizeParam(params, c, c.captureMode === "photo" ? "photoInterval" : null);
+  if (c.captureMode === "photo" && !hyperlapse) {
     photoIntervalParam(params, c, {
       key: "photoInterval",
       label: "Foto cada",
@@ -4169,8 +4217,8 @@ function buildWaypointParams(params, c, index) {
     help: () => WaypointTexts.action(c, index),
   });
   if (point.action === "hover") numberParam(params, point, { key: "hoverSeconds", label: "Esperar", unit: "s", min: 1, max: 600 });
-  // El último punto no sale hacia ningún lado, y en las puntas no hay curva.
-  if (index < count - 1) {
+  // El último punto no sale hacia ningún lado, y en las puntas no hay curva. Un hyperlapse va parejo.
+  if (index < count - 1 && Hyperlapse.secondsOf(c) === null) {
     numberParam(params, point, {
       key: "speed",
       label: "Velocidad desde aquí",
@@ -5882,6 +5930,7 @@ function searchActions() {
   add("labels", "Imágenes de Esri", "capa mapa satelite world imagery", () => setBase("esri"));
   add("labels", map.hasLayer(labels) ? "Esconder los nombres de lugares" : "Ver los nombres de lugares", "capa etiquetas", () => setLabels(!map.hasLayer(labels)));
   add("gps", "PPK: posición corregida de las fotos", "ppk rinex emlid", () => (location.href = "ppk.html"));
+  add("video", "Armar hyperlapse con las fotos", "timelapse video acelerado mp4", () => (location.href = "hyperlapse.html"));
   add("cct", "Blancos: leerlos o imprimirlos", "gcp puntos de control marcadores metashape webodm 12 bits", () => (location.href = "gcp.html"));
   return actions;
 }
