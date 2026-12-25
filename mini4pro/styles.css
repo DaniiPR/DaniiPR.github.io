@@ -239,6 +239,15 @@ button {
   transform: scale(1.15);
 }
 
+/* Las esquinas y puntos medios de una zona excluida, en rojo para no confundirlos con los del área. */
+.vertex-handle.excluded {
+  border-color: #ff453a;
+}
+
+.mid-handle.excluded {
+  color: #d92d20;
+}
+
 /* Centro del área: se arrastra para mover el área entera. */
 .move-handle {
   width: 32px;
@@ -2471,6 +2480,55 @@ body.previewing .zone-warning {
   white-space: pre-line;
 }
 
+/* Un mapa que no se vuela entero por sus zonas excluidas: avisa, pero no es un bloqueo. */
+.zone-warning.partial {
+  background: #b45309;
+}
+
+/* Lo que dice qué tocar mientras se dibuja una zona excluida, arriba del mapa. */
+.draw-bar {
+  position: fixed;
+  top: 68px;
+  left: calc(50% + var(--panel-width) / 2);
+  transform: translateX(-50%);
+  z-index: 1001;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  /* Sin tapar los botones de la derecha. */
+  max-width: calc(100vw - var(--panel-width) - 128px);
+  padding: 8px 8px 8px 18px;
+  background: var(--panel-solid);
+  border: 1px solid var(--stroke);
+  border-radius: 999px;
+  font-weight: 600;
+  font-size: 13px;
+  box-shadow: var(--shadow-menu);
+}
+
+.draw-bar[hidden],
+body.previewing .draw-bar {
+  display: none;
+}
+
+.draw-bar span {
+  margin-right: 8px;
+}
+
+.draw-bar .button {
+  flex: none;
+  border-radius: 999px;
+}
+
+.exclusion-row {
+  cursor: pointer;
+}
+
+.component-icon.exclusion-icon {
+  background: var(--danger);
+}
+
 .toast {
   position: fixed;
   top: 68px;
@@ -3582,6 +3640,20 @@ body.previewing .leaflet-right .leaflet-control-zoom {
   .faa-status {
     left: 8px;
     max-width: calc(100vw - 72px);
+  }
+
+  .draw-bar {
+    left: 8px;
+    right: 64px;
+    width: auto;
+    max-width: none;
+    padding-left: 14px;
+    border-radius: 18px;
+    transform: none;
+  }
+
+  .draw-bar span {
+    flex: 1;
   }
 
   .zone-warning {

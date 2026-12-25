@@ -1366,12 +1366,16 @@ test("zonas: una baja se pasa por encima y una alta solo cuenta para el regreso"
 
 test("zonas: lo que entra, el despegue y el aterrizaje", () => {
   const map = { ...newMapComponent([at(-20, 50), at(20, 50), at(20, 120), at(-20, 120)]), altitude: 30 };
-  const plan = { ...newPlan("Z", [map, block()]), takeoff: at(0, 200), finishAction: "HOVER" };
+  // Un mapa rodea la zona que lo toca (test/exclusions.test.mjs); un corredor no.
+  const around = { ...newPlan("Z", [map, block()]), takeoff: at(0, 200), finishAction: "HOVER" };
+  assert.deepEqual(ZonePlanner.violations(around, PlanPlanner.plan(around)), []);
+  const corridor = { ...newCorridorComponent([at(0, 120), at(0, 50)]), altitude: 30 };
+  const plan = { ...around, components: [corridor, block()] };
   assert.deepEqual(
     ZonePlanner.violations(plan, PlanPlanner.plan(plan)).map((v) => v.message),
-    ["La ruta de Mapa 1 entra en «Zona restringida 2»"],
+    ["La ruta de Corredor 1 entra en «Zona restringida 2»"],
   );
-  const over = { ...plan, components: [map, block(25)] };
+  const over = { ...plan, components: [corridor, block(25)] };
   assert.deepEqual(ZonePlanner.violations(over, PlanPlanner.plan(over)), []);
   const inside = { ...newPlan("Z", [block(), photoAt(0, 100)]), takeoff: at(0, 50), finishAction: "HOVER" };
   assert.equal(ZonePlanner.violations(inside, PlanPlanner.plan(inside))[0].message, "El despegue está dentro de «Zona restringida 1»");

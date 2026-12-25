@@ -8,6 +8,7 @@ import {
   COMMAND_TYPES,
   EV_VALUES,
   EXPOSURE_MODES,
+  Exclusions,
   FACADE_FACES,
   FACADE_PATTERNS,
   FACADE_SIDES,
@@ -80,7 +81,7 @@ import { isMissionId } from "./store.mjs";
 export const SITE = "https://daniipr.github.io/mini4pro/";
 
 /** Versión del conector: súbela al cambiar algo y vuelve a empaquetar (node mini4pro/mcp/pack.mjs). */
-export const VERSION = "1.0.6";
+export const VERSION = "1.0.7";
 
 /** Lo que dura una batería normal del Mini 4 Pro y cuánto se usa de ella (como MissionRunner en la app). */
 const BATTERY_MINUTES = 28;
@@ -94,6 +95,7 @@ const FAR_FROM_OTHERS = 500000;
 const MAX_COMPONENTS = 50;
 const MAX_POINTS = 1000;
 const MAX_CONTROL_POINTS = 500;
+const MAX_POLYGONS = 100;
 
 const NEW = {
   map: newMapComponent,
@@ -118,7 +120,7 @@ const TYPE_HELP = {
   pano: "Panorama: fotos desde un punto para unirlas después (esfera, 180°, angular o vertical).",
   facade: "Fachada: fotos frente a una pared (face line) o alrededor de una estructura (circle o polygon), en columnas o filas.",
   commands: "Comandos: va a un punto (o se queda donde terminó lo anterior) y hace una lista: esperar, foto, grabar, gimbal, girar, altura.",
-  zone: "Zona restringida: un área donde el dron no entra. No se vuela; los tránsitos la rodean y la misión no se deja volar si una ruta entra.",
+  zone: "Zona restringida: un área donde el dron no entra. No se vuela; los tránsitos y los mapas la rodean y la misión no se deja volar si otra ruta entra.",
   gcp: "Puntos de control (GCP): los blancos en el suelo con coordenadas medidas, para fotogrametría precisa. No se vuelan. Uno por misión, con todos los puntos. No inventes coordenadas ni elevaciones: son de un agrimensor o de un GPS de precisión.",
 };
 
@@ -129,6 +131,7 @@ const choice = (options, desc, extra = {}) => ({ kind: "enum", options: options.
 const bool = (desc) => ({ kind: "bool", desc });
 const point = (desc, extra = {}) => ({ kind: "point", desc, ...extra });
 const points = (min, desc) => ({ kind: "points", min, desc });
+const polygons = (desc) => ({ kind: "polygons", min: 3, desc });
 
 const COMMON = {
   name: { kind: "text", nullable: true, desc: "Nombre en la lista (null = el del tipo)" },
@@ -175,6 +178,9 @@ export const SPEC = {
     ...COMMON,
     boundary: points(3, "Esquinas del área, [[lat, lon], …], en orden alrededor"),
     rectangle: RECTANGLE,
+    exclusions: polygons(
+      "Zonas excluidas dentro del área (una laguna, una casa): el dron las rodea y no toma fotos ahí. Un polígono de al menos 3 esquinas por zona; [] = ninguna. Para un obstáculo que tampoco se debe cruzar al ir y volver, usa un componente zone",
+    ),
     altitude: altitude(),
     terrainFollow,
     targetDistance,
@@ -193,7 +199,7 @@ export const SPEC = {
     minPhotoInterval: interval("Lo más seguido que toma fotos"),
     captureMode,
     photoSize,
-    capturePriority: choice(CAPTURE_PRIORITIES, "distance = foto al llegar a cada punto; time = cada N s a velocidad fija"),
+    capturePriority: choice(CAPTURE_PRIORITIES, "distance = foto al llegar a cada punto; time = cada N s a velocidad fija (si el mapa rodea una zona excluida o restringida, las fotos van por distancia)"),
     photoType,
     captureSpeed: num(0, 15, "m/s", "Velocidad fija al fotografiar (0 = se detiene en cada foto; null = automática)", { nullable: true }),
     heading: choice(MAP_HEADINGS, "Hacia dónde mira el dron en las líneas"),
@@ -393,6 +399,13 @@ function readPoints(value, where, min) {
   return out;
 }
 
+/** Una lista de polígonos, cada uno con al menos `min` esquinas. */
+function readPolygons(value, where, min) {
+  if (!Array.isArray(value)) throw new ToolError(`${where}: debe ser una lista de polígonos [[[lat, lon], …], …]`);
+  if (value.length > MAX_POLYGONS) throw new ToolError(`${where}: como mucho ${MAX_POLYGONS} polígonos`);
+  return value.map((polygon, i) => readPoints(polygon, `${where}[${i}]`, min));
+}
+
 function readValue(spec, value, where) {
   if (value === null && spec.nullable) return null;
   if (value === null) throw new ToolError(`${where}: no puede ser null`);
@@ -418,6 +431,8 @@ function readValue(spec, value, where) {
       return readPoint(value, where);
     case "points":
       return readPoints(value, where, spec.min);
+    case "polygons":
+      return readPolygons(value, where, spec.min);
     default:
       throw new ToolError(`${where}: tipo desconocido`);
   }
@@ -638,12 +653,13 @@ export function estimate(plan) {
   const minutes = result.durationSeconds / 60;
   const batteries = result.flown ? Math.max(1, Math.ceil(minutes / (BATTERY_MINUTES * BATTERY_USABLE))) : 0;
   const warnings = [];
+  const covered = Exclusions.covered(result).map((item) => item.component);
   const components = result.items.map((item) => {
     const c = item.component;
     const r = item.result;
     const label = `«${componentName(c)} ${item.number}»`;
     if (!isKnown(c)) warnings.push(`${label} es de una versión más nueva: esta versión no lo vuela`);
-    else if (c.enabled && !neverFlies(c) && !r) warnings.push(`${label} no tiene ${missingGeometry(c) ?? "ruta"} todavía: no se vuela`);
+    else if (c.enabled && !neverFlies(c) && !r && !covered.includes(c)) warnings.push(`${label} no tiene ${missingGeometry(c) ?? "ruta"} todavía: no se vuela`);
     if (c.enabled && r?.tooLarge) {
       warnings.push(`${label} es demasiado grande para un vuelo (más de ${MapPlanner.MAX_LEGS} líneas): la app no lo vuela. Hazlo más pequeño, más alto o con menos traslape`);
     }
@@ -662,6 +678,7 @@ export function estimate(plan) {
       if (r.gsdCmPerPx) out.gsd_cm_px = round(r.gsdCmPerPx, 2);
       if (r.areaHectares) out.area_ha = round(r.areaHectares, 2);
       if (r.legs) out.lineas = r.legs.length;
+      if (r.unreached) out.lineas_sin_volar = r.unreached;
       if (r.lineSpacing) out.entre_lineas_m = round(r.lineSpacing, 1);
       if (r.photoSpacing) out.entre_fotos_m = round(r.photoSpacing, 1);
       if (r.speed) out.velocidad_m_s = round(r.speed, 1);
@@ -670,7 +687,8 @@ export function estimate(plan) {
     return out;
   });
 
-  if (!result.flown) {
+  for (const warning of Exclusions.warnings(result)) warnings.push(warning.message);
+  if (!result.flown && !covered.length) {
     const off = plan.components.some((c) => !c.enabled && !neverFlies(c));
     warnings.push(
       !plan.components.length
@@ -748,6 +766,7 @@ function fieldDocs(spec) {
         if (field.kind === "bool") doc.tipo = "true | false";
         if (field.kind === "point") doc.tipo = "[lat, lon]";
         if (field.kind === "points") doc.tipo = `[[lat, lon], …] (al menos ${field.min})`;
+        if (field.kind === "polygons") doc.tipo = `[[[lat, lon], …], …] (al menos ${field.min} esquinas en cada uno)`;
         if (field.nullable) doc.puede_ser_null = true;
         return [key, doc];
       }),
@@ -766,7 +785,7 @@ const POINT_SCHEMA = { type: "array", items: { type: "number" }, minItems: 2, ma
 
 /** Los campos principales de cada tipo, para la descripción de las herramientas. */
 const MAIN_FIELDS = {
-  map: ["boundary", "rectangle", "altitude", "frontOverlap", "sideOverlap", "direction", "pattern", "gimbalPitch", "maxSpeed", "photoSize", "terrainFollow"],
+  map: ["boundary", "rectangle", "exclusions", "altitude", "frontOverlap", "sideOverlap", "direction", "pattern", "gimbalPitch", "maxSpeed", "photoSize", "terrainFollow"],
   corridor: ["path", "width", "altitude", "frontOverlap", "sideOverlap", "gimbalPitch"],
   orbit: ["center", "radius", "altitude", "finalAltitude", "finalRadius", "rotations", "clockwise", "speed", "heading", "gimbalPitch", "captureMode", "photoInterval"],
   waypoints: ["points", "altitude", "speed", "heading", "gimbalPitch", "captureMode"],
@@ -784,6 +803,7 @@ function fieldHint(key, field) {
   if (field.kind === "point") return `${key} [lat, lon]`;
   if (field.kind === "bool") return `${key} true|false`;
   if (field.kind === "points") return `${key} [[lat, lon]…]`;
+  if (field.kind === "polygons") return `${key} [[[lat, lon]…]…]`;
   if (field.kind === "rectangle") return "rectangle {center, width, length, rotation}";
   if (field.kind === "circle") return "circle {center, radius}";
   if (field.kind === "waypoints") return "points [[lat, lon] o {position, altitude, action photo|hover|none, heading, gimbalPitch}…]";
