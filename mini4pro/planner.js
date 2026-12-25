@@ -22,19 +22,169 @@ export const MINI_4_PRO = {
 /** El mismo sensor en modo de 12 MP: píxeles más grandes, menos detalle, guarda más rápido. */
 export const MINI_4_PRO_12MP = { ...MINI_4_PRO, name: "Mini 4 Pro (12 MP)", imageWidthPx: 4032, imageHeightPx: 3024 };
 
-export const cameraFor = (mission) => (mission.photoSize === "12mp" ? MINI_4_PRO_12MP : MINI_4_PRO);
+const cameraSpec = (name, sensorWidthMm, sensorHeightMm, focalLengthMm, imageWidthPx, imageHeightPx) => ({
+  name,
+  sensorWidthMm,
+  sensorHeightMm,
+  focalLengthMm,
+  imageWidthPx,
+  imageHeightPx,
+});
 
 /**
- * Lo más seguido que el Mini 4 Pro toma fotos (s): los mínimos del modo «Temporizado» en la ficha
- * de DJI (5 s en 48 MP, 2 s en 12 MP), que no distingue JPEG de RAW. Igual que PhotoSize.minInterval.
+ * Los drones de DJI que el SDK móvil v5 sabe volar, con su cámara principal (la ancha) y sus
+ * límites, para que los cálculos de una misión (GSD, traslape, tiempo entre fotos, baterías) sean
+ * los de ese dron. El Mini 4 Pro es el único probado en vuelo; los demás usan las fichas de DJI.
+ * Igual que DroneModel en Drones.kt (ahí están las fuentes):
+ * - `large`: la foto grande (48 MP), o null si la cámara tiene un solo tamaño; `largeInterval` y
+ *   `standardInterval`: lo más seguido que toma cada una (s);
+ * - `maxSpeed`: modo Normal (m/s); `batteryMinutes`: con la batería normal y margen (ficha × 28/34);
+ * - `tested`: volado con la app.
  */
-export const minPhotoInterval = (photoSize) => (photoSize === "12mp" ? 2 : 5);
+export const DRONES = [
+  { key: "mini4pro", label: "DJI Mini 4 Pro", large: MINI_4_PRO, largeInterval: 5, standard: MINI_4_PRO_12MP, standardInterval: 2, maxSpeed: 12, batteryMinutes: 28, tested: true },
+  {
+    key: "mini3pro", label: "DJI Mini 3 Pro",
+    large: cameraSpec("Mini 3 Pro (48 MP)", 9.65, 7.24, 6.72, 8064, 6048), largeInterval: 5,
+    standard: cameraSpec("Mini 3 Pro (12 MP)", 9.65, 7.24, 6.72, 4032, 3024), standardInterval: 2,
+    maxSpeed: 10, batteryMinutes: 28, tested: false,
+  },
+  {
+    key: "mini3", label: "DJI Mini 3",
+    large: cameraSpec("Mini 3 (48 MP)", 9.65, 7.24, 6.72, 8064, 6048), largeInterval: 5,
+    standard: cameraSpec("Mini 3 (12 MP)", 9.65, 7.24, 6.72, 4032, 3024), standardInterval: 2,
+    maxSpeed: 10, batteryMinutes: 31, tested: false,
+  },
+  {
+    key: "m3e", label: "DJI Mavic 3E",
+    large: null, largeInterval: 0.7,
+    standard: cameraSpec("Mavic 3E (20 MP)", 17.3, 13.0, 12.29, 5280, 3956), standardInterval: 0.7,
+    maxSpeed: 15, batteryMinutes: 37, tested: false,
+  },
+  {
+    key: "m3t", label: "DJI Mavic 3T",
+    large: cameraSpec("Mavic 3T (48 MP)", 6.4, 4.8, 4.4, 8000, 6000), largeInterval: 3,
+    standard: cameraSpec("Mavic 3T (12 MP)", 6.4, 4.8, 4.4, 4000, 3000), standardInterval: 2,
+    maxSpeed: 15, batteryMinutes: 37, tested: false,
+  },
+  {
+    key: "m3m", label: "DJI Mavic 3M",
+    large: null, largeInterval: 0.7,
+    standard: cameraSpec("Mavic 3M (20 MP)", 17.3, 13.0, 12.29, 5280, 3956), standardInterval: 0.7,
+    maxSpeed: 15, batteryMinutes: 35, tested: false,
+  },
+  {
+    key: "m30", label: "DJI Matrice 30",
+    large: null, largeInterval: 2,
+    standard: cameraSpec("Matrice 30 (12 MP)", 6.4, 4.8, 4.5, 4000, 3000), standardInterval: 2,
+    maxSpeed: 15, batteryMinutes: 34, tested: false,
+  },
+  {
+    key: "m4e", label: "DJI Matrice 4E",
+    large: null, largeInterval: 0.5,
+    standard: cameraSpec("Matrice 4E (20 MP)", 17.3, 13.0, 12.29, 5280, 3956), standardInterval: 0.5,
+    maxSpeed: 15, batteryMinutes: 40, tested: false,
+  },
+  {
+    key: "m4t", label: "DJI Matrice 4T",
+    large: null, largeInterval: 0.7,
+    standard: cameraSpec("Matrice 4T (48 MP)", 9.65, 7.24, 6.72, 8064, 6048), standardInterval: 0.7,
+    maxSpeed: 15, batteryMinutes: 40, tested: false,
+  },
+];
+
+/** Sin el campo `drone`, una misión es para el Mini 4 Pro (así las de siempre quedan iguales). */
+export const DEFAULT_DRONE = "mini4pro";
+
+/** El dron de ese key (o el mismo dron); sin dato o de una versión más nueva, el Mini 4 Pro. */
+export const droneOf = (drone) => (drone && typeof drone === "object" ? drone : DRONES.find((d) => d.key === drone) ?? DRONES[0]);
+
+/** "DJI Mini 3 Pro" → "Mini 3 Pro". */
+export const droneName = (drone) => droneOf(drone).label.replace(/^DJI /, "");
+
+/**
+ * El tiempo que aguanta el dron (fichas de DJI, igual que DroneModel): `windLimit` (m/s, nivel 5 en
+ * los Mini y 12 en los demás), `coldest` y `hottest` (°C) y `rainproof` (solo el Matrice 30, IP55).
+ */
+export function droneWeather(drone) {
+  const { key } = droneOf(drone);
+  return {
+    windLimit: ["mini4pro", "mini3pro", "mini3"].includes(key) ? 10.7 : 12,
+    coldest: key === "m30" ? -20 : -10,
+    hottest: key === "m30" ? 50 : 40,
+    rainproof: key === "m30",
+  };
+}
+
+/** Si se puede elegir entre foto grande y normal. */
+export const hasPhotoSizes = (drone) => droneOf(drone).large !== null;
+
+/** Megapíxeles como los cuenta DJI (hacia abajo): 8064 × 6048 → 48, 5280 × 3956 → 20. */
+export const megapixels = (camera) => Math.floor((camera.imageWidthPx * camera.imageHeightPx) / 1e6);
+
+/** La cámara de `photoSize` en `drone`: sin foto grande, siempre la normal. Igual que DroneModel.camera. */
+export const droneCamera = (drone, photoSize) => {
+  const d = droneOf(drone);
+  return photoSize === "12mp" ? d.standard : d.large ?? d.standard;
+};
+
+/** "48 MP", "12 MP" o "20 MP". */
+export const photoSizeLabel = (drone, photoSize) => `${megapixels(droneCamera(drone, photoSize))} MP`;
+
+/** La cámara de un componente: la de su dron (el de su misión, ver bindDrone) y su tamaño de foto. */
+export const cameraFor = (c) => droneCamera(c.drone, c.photoSize);
+
+/**
+ * Lo más seguido que toma fotos de `photoSize` (s). En el Mini 4 Pro, los mínimos del modo
+ * «Temporizado» en la ficha de DJI (5 s en 48 MP, 2 s en 12 MP). Igual que DroneModel.minInterval.
+ */
+export const minPhotoInterval = (photoSize, drone = DEFAULT_DRONE) => {
+  const d = droneOf(drone);
+  return photoSize !== "12mp" && d.large ? d.largeInterval : d.standardInterval;
+};
 
 /**
  * Los segundos entre fotos que de verdad se usan: el tiempo mínimo entre fotos (mapa y corredor) o
  * la foto cada tantos segundos (órbita y waypoints), pero nunca menos de lo que aguanta la cámara.
  */
-export const captureInterval = (c) => Math.max(c.minPhotoInterval ?? c.photoInterval, minPhotoInterval(c.photoSize));
+export const captureInterval = (c) => Math.max(c.minPhotoInterval ?? c.photoInterval, minPhotoInterval(c.photoSize, c.drone));
+
+/**
+ * El tiempo entre fotos al cambiar de tamaño (`fromSize` → `toSize`) o de dron: si estaba en lo más
+ * rápido de antes pasa a lo más rápido de ahora, y nunca queda por debajo. Igual que
+ * DroneModel.switchedInterval.
+ */
+export function switchedInterval(interval, fromSize, toSize, fromDrone, toDrone = fromDrone) {
+  const before = minPhotoInterval(fromSize, fromDrone);
+  const now = minPhotoInterval(toSize, toDrone);
+  return interval <= before || interval < now ? now : interval;
+}
+
+/** Pone el dron de la misión en cada componente (no se guarda en ellos), para sus cálculos de cámara. */
+export function bindDrone(plan) {
+  const key = droneOf(plan.drone).key;
+  for (const c of plan.components) if (c.drone !== key) c.drone = key;
+  return plan;
+}
+
+/**
+ * Cambia la misión a otro dron. Un tiempo entre fotos que estaba en lo más rápido del anterior pasa
+ * a lo más rápido del nuevo (y nunca queda por debajo), como al cambiar de 48 a 12 MP. Igual que
+ * Plan.forDrone.
+ */
+export function setPlanDrone(plan, key) {
+  const before = droneOf(plan.drone);
+  const next = droneOf(key);
+  if (before.key !== next.key) {
+    for (const c of plan.components) {
+      if (!("photoSize" in c)) continue;
+      if (c.type === "map" || c.type === "corridor") c.minPhotoInterval = switchedInterval(c.minPhotoInterval, c.photoSize, c.photoSize, before, next);
+      if (c.type === "orbit" || c.type === "waypoints") c.photoInterval = switchedInterval(c.photoInterval, c.photoSize, c.photoSize, before, next);
+    }
+  }
+  plan.drone = next.key;
+  return bindDrone(plan);
+}
 
 /**
  * De la cámara a lo que se fotografía en un mapa o un corredor: la distancia al objetivo
@@ -1446,7 +1596,7 @@ export const FacadePlanner = {
   timing(c, stops, headings, entry, arrival, photos) {
     const moves = [];
     const waits = [];
-    const interval = minPhotoInterval(c.photoSize);
+    const interval = minPhotoInterval(c.photoSize, c.drone);
     let clock = 0;
     let lastShot = null;
     const firstTurn = arrival !== null ? MotionTimes.turn(angleDifference(arrival, headings[0])) : 0;
@@ -1547,9 +1697,9 @@ const TURN_SECONDS = 2;
 /** Segundos por foto de una panorámica (igual que PanoramaMotion). */
 const PANO_SECONDS_PER_PHOTO = 4.5;
 /** Segundos por foto en un punto: nunca menos de lo que la cámara necesita entre una foto y otra. */
-export const photoSeconds = (photoSize) => Math.max(PHOTO_SECONDS, minPhotoInterval(photoSize));
+export const photoSeconds = (photoSize, drone) => Math.max(PHOTO_SECONDS, minPhotoInterval(photoSize, drone));
 /** Segundos por foto de una panorámica, igual que PanoramaMotion. */
-const panoSeconds = (photoSize) => Math.max(PANO_SECONDS_PER_PHOTO, minPhotoInterval(photoSize));
+const panoSeconds = (photoSize, drone) => Math.max(PANO_SECONDS_PER_PHOTO, minPhotoInterval(photoSize, drone));
 
 const shotsOf = (photoType) => (photoType === "aeb5" ? 5 : photoType === "aeb3" ? 3 : 1);
 
@@ -1644,7 +1794,7 @@ export const PointsPlanner = {
       if (pointHeading || (point.action === "photo" && c.captureMode !== "video")) heading = waypointHeading(c, i);
       if (pointHeading) stops += TURN_SECONDS;
       if (point.action === "photo") {
-        stops += photoSeconds(c.photoSize);
+        stops += photoSeconds(c.photoSize, c.drone);
         if (c.captureMode !== "video") photos++;
       } else if (point.action === "hover") {
         stops += point.hoverSeconds;
@@ -1662,13 +1812,13 @@ export const PointsPlanner = {
 
   photo(c) {
     if (!c.position) return null;
-    return { path: [c.position], altitudes: [c.altitude], lengthMeters: 0, durationSeconds: photoSeconds(c.photoSize) + TURN_SECONDS, photoCount: shotsOf(c.photoType) };
+    return { path: [c.position], altitudes: [c.altitude], lengthMeters: 0, durationSeconds: photoSeconds(c.photoSize, c.drone) + TURN_SECONDS, photoCount: shotsOf(c.photoType) };
   },
 
   pano(c) {
     if (!c.position) return null;
     const shots = PanoPlan.shots(c.panoType, c.heading, c.gimbalPitch).length;
-    return { path: [c.position], altitudes: [c.altitude], lengthMeters: 0, durationSeconds: shots * panoSeconds(c.photoSize), photoCount: shots };
+    return { path: [c.position], altitudes: [c.altitude], lengthMeters: 0, durationSeconds: shots * panoSeconds(c.photoSize, c.drone), photoCount: shots };
   },
 
   /** Comandos: en su punto o, sin punto, donde terminó lo anterior (`from`). */
@@ -1681,7 +1831,7 @@ export const PointsPlanner = {
     for (const command of c.commands) {
       if (command.type === "wait") seconds += Math.max(0, command.value);
       else if (command.type === "photo") {
-        seconds += photoSeconds(c.photoSize);
+        seconds += photoSeconds(c.photoSize, c.drone);
         photos++;
       } else if (command.type === "heading") seconds += TURN_SECONDS;
       else if (command.type === "altitude") {
@@ -1721,8 +1871,8 @@ const uuid = () =>
 /** Identificador corto de un componente; solo tiene que ser único dentro de su plan. */
 const componentId = () => `c${Math.random().toString(36).slice(2, 10)}`;
 
-export function newPlan(name = "Misión", components = []) {
-  return {
+export function newPlan(name = "Misión", components = [], drone = DEFAULT_DRONE) {
+  return bindDrone({
     version: 2,
     id: uuid(),
     name,
@@ -1730,8 +1880,10 @@ export function newPlan(name = "Misión", components = []) {
     finishAction: "GO_HOME",
     takeoff: null,
     transitSpeed: 8,
+    // Para qué dron es: su cámara y sus límites dan las fotos y los tiempos.
+    drone: droneOf(drone).key,
     components,
-  };
+  });
 }
 
 /**
@@ -2165,6 +2317,8 @@ export function normalizePlan(json) {
   if (!FINISH_ACTIONS.some(([key]) => key === plan.finishAction)) plan.finishAction = base.finishAction;
   if (!isPoint(plan.takeoff)) plan.takeoff = null;
   if (!Number.isFinite(plan.transitSpeed) || plan.transitSpeed <= 0) plan.transitSpeed = base.transitSpeed;
+  // Uno desconocido (de una versión más nueva) se lee como el Mini 4 Pro, igual que en el teléfono.
+  plan.drone = droneOf(typeof plan.drone === "string" ? plan.drone : DEFAULT_DRONE).key;
   const seen = new Set();
   plan.components = json.components
     .filter((c) => c && typeof c === "object")
@@ -2174,14 +2328,18 @@ export function normalizePlan(json) {
       seen.add(component.id);
       return component;
     });
-  return plan;
+  return bindDrone(plan);
 }
 
 /** El JSON que se guarda: sin campos vacíos, igual que lo escribe el teléfono. */
 export function serializePlan(plan) {
   const compact = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== null && value !== undefined));
-  const component = (c) => (c.type === "waypoints" && Array.isArray(c.points) ? { ...compact(c), points: c.points.map(compact) } : compact(c));
-  return JSON.stringify({ ...compact(plan), components: plan.components.map(component) }, null, 2) + "\n";
+  // El dron va en la misión, no en cada componente; y sin el campo es un Mini 4 Pro.
+  const component = ({ drone, ...c }) => (c.type === "waypoints" && Array.isArray(c.points) ? { ...compact(c), points: c.points.map(compact) } : compact(c));
+  const { drone, components, ...rest } = plan;
+  const fields = compact(rest);
+  if (drone && drone !== DEFAULT_DRONE) fields.drone = drone;
+  return JSON.stringify({ ...fields, components: components.map(component) }, null, 2) + "\n";
 }
 
 /**
@@ -2367,6 +2525,8 @@ export const PlanPlanner = {
    * anterior), los tránsitos entre ellos y los totales.
    */
   plan(plan) {
+    // Cada componente calcula con la cámara del dron de la misión.
+    bindDrone(plan);
     const takeoff = takeoffOf(plan);
     const items = [];
     const transits = [];
@@ -3105,13 +3265,13 @@ export const Sun = {
  * ráfagas, lluvia y temperatura hora por hora. Igual que Weather en Kotlin.
  */
 export const Weather = {
-  /** El viento que aguanta el Mini 4 Pro (m/s, nivel 5 de DJI). */
+  /** El viento que aguanta el Mini 4 Pro (m/s, nivel 5 de DJI); el de cada dron, droneWeather. */
   LIMIT: 10.7,
   /** Desde aquí (m/s) gasta bastante más batería y le cuesta volver contra el viento. */
   STRONG: 8,
   /** Probabilidad de lluvia (%) que ya merece aviso. */
   RAIN: 50,
-  /** Temperaturas en las que vuela el Mini 4 Pro (°C). */
+  /** Temperaturas en las que vuela el Mini 4 Pro (°C); las de cada dron, droneWeather. */
   COLD: -10,
   HOT: 40,
   HEIGHTS: [10, 80, 120],
@@ -3170,29 +3330,32 @@ export const Weather = {
     return Math.max(Weather.windAt(hour, altitude), hour.gust ?? 0);
   },
 
-  /** ok, warn o bad para esa hora a esa altura. */
-  level(hour, altitude) {
+  /** ok, warn o bad para esa hora a esa altura, con lo que aguanta `drone`. */
+  level(hour, altitude, drone = DEFAULT_DRONE) {
+    const limits = droneWeather(drone);
     const worst = Weather.worst(hour, altitude);
-    if (worst > Weather.LIMIT || (hour.code ?? 0) >= 95) return "bad";
-    if (worst > Weather.STRONG || (hour.rain ?? 0) >= Weather.RAIN) return "warn";
-    if (hour.temperature !== null && (hour.temperature < Weather.COLD || hour.temperature > Weather.HOT)) return "warn";
+    if (worst > limits.windLimit || (hour.code ?? 0) >= 95) return "bad";
+    if (worst > Weather.STRONG || (!limits.rainproof && (hour.rain ?? 0) >= Weather.RAIN)) return "warn";
+    if (hour.temperature !== null && (hour.temperature < limits.coldest || hour.temperature > limits.hottest)) return "warn";
     return "ok";
   },
 
   /**
    * Lo que dice el pronóstico de esa hora: [{level ok|warn|bad, text}]. La primera línea es el
-   * viento, con la lluvia y la temperatura si están bien; lo que no, va aparte.
+   * viento, con la lluvia y la temperatura si están bien; lo que no, va aparte. Con los límites de `drone`.
    */
-  issues(hour, altitude) {
+  issues(hour, altitude, drone = DEFAULT_DRONE) {
+    const limits = droneWeather(drone);
+    const name = droneName(drone);
     const wind = Weather.windAt(hour, altitude);
     const worst = Weather.worst(hour, altitude);
     const from = hour.direction === null ? "" : ` del ${compass(hour.direction)}`;
     const gust = hour.gust === null ? "" : ` (ráfagas de ${speedText(hour.gust)})`;
     let what = `Viento${from} de ${speedText(wind)} a ${num(altitude)} m${gust}`;
     let level = "ok";
-    if (worst > Weather.LIMIT) {
+    if (worst > limits.windLimit) {
       level = "bad";
-      what += `: más de lo que aguanta el Mini 4 Pro (${speedText(Weather.LIMIT)})`;
+      what += `: más de lo que aguanta el ${name} (${speedText(limits.windLimit)})`;
     } else if (worst > Weather.STRONG) {
       level = "warn";
       what += ": gasta más batería y le cuesta volver contra el viento";
@@ -3201,12 +3364,15 @@ export const Weather = {
     const more = [];
     if ((hour.code ?? 0) >= 95) more.push({ level: "bad", text: "Tormenta eléctrica en el pronóstico: no vueles" });
     if (hour.rain !== null) {
-      if (hour.rain >= Weather.RAIN) more.push({ level: "warn", text: `${num(hour.rain)} % de probabilidad de lluvia: el Mini 4 Pro no aguanta agua` });
+      if (hour.rain >= Weather.RAIN && !limits.rainproof) more.push({ level: "warn", text: `${num(hour.rain)} % de probabilidad de lluvia: el ${name} no aguanta agua` });
       else parts.push(`${num(hour.rain)} % de lluvia`);
     }
     if (hour.temperature !== null) {
       const t = `${num(hour.temperature)} °C`;
-      if (hour.temperature < Weather.COLD || hour.temperature > Weather.HOT) more.push({ level: "warn", text: `${t}: el Mini 4 Pro vuela entre −10 y 40 °C` });
+      if (hour.temperature < limits.coldest || hour.temperature > limits.hottest) {
+        const degrees = (value) => num(value).replace("-", "−");
+        more.push({ level: "warn", text: `${t}: el ${name} vuela entre ${degrees(limits.coldest)} y ${degrees(limits.hottest)} °C` });
+      }
       else parts.push(t);
     }
     return [{ level, text: parts.join(" · ") }, ...more];
@@ -3358,6 +3524,8 @@ export function summary(plan) {
     parts.push(formatDuration(result.durationSeconds));
     if (result.photoCount) parts.push(`${result.photoCount} fotos`);
   }
+  // El dron solo si no es el Mini 4 Pro, así la lista de siempre se ve igual.
+  if (droneOf(plan.drone).key !== DEFAULT_DRONE) parts.push(droneName(plan.drone));
   return parts.join(" · ");
 }
 
@@ -3629,7 +3797,7 @@ export const FlightPreview = {
           else if (command.type === "photo") {
             stop();
             const start = time;
-            push(at, at, photoSeconds(component.photoSize), { ...info, kind: "shot", note: "Foto" });
+            push(at, at, photoSeconds(component.photoSize, component.drone), { ...info, kind: "shot", note: "Foto" });
             shoot(1, at.position, start);
           } else if (command.type === "videoStart") recording ??= time;
           else if (command.type === "videoStop") stop();
@@ -3967,6 +4135,7 @@ export const Scene3d = {
 
   of(plan, timeline) {
     const point = ({ position, altitude }) => [position[0], position[1], altitude];
+    const lens = droneCamera(plan.drone, "48mp");
     const shapes = [];
     const labels = [];
     for (const { component: c, number, result: route } of PlanPlanner.plan(plan).items) {
@@ -3997,8 +4166,8 @@ export const Scene3d = {
       shots: timeline.shots.map((shot) => [shot.time, shot.position[0], shot.position[1]]),
       shapes,
       labels,
-      // Lo que ve la cámara a 1 m, de ancho y de alto.
-      lens: [MINI_4_PRO.sensorWidthMm / MINI_4_PRO.focalLengthMm, MINI_4_PRO.sensorHeightMm / MINI_4_PRO.focalLengthMm],
+      // Lo que ve la cámara del dron de la misión a 1 m, de ancho y de alto.
+      lens: [lens.sensorWidthMm / lens.focalLengthMm, lens.sensorHeightMm / lens.focalLengthMm],
     };
   },
 };
@@ -4748,11 +4917,15 @@ export function exportDronelink(plan, takeoff = takeoffOf(plan), ids = () => cry
     json.approachComponent = approach;
     return json;
   };
-  /** La cámara como la guarda Dronelink ("mavicMini4Pro48MP" en un plan suyo). */
-  const camera = (photoSize) => {
-    const spec = cameraFor({ photoSize });
+  /**
+   * La cámara como la guarda Dronelink ("mavicMini4Pro48MP" en un plan suyo). De los otros drones no
+   * se sabe su id en Dronelink: va uno propio ("m3e20MP") con los datos de la cámara.
+   */
+  const camera = (c) => {
+    const spec = cameraFor(c);
+    const drone = droneOf(c.drone);
     return dlTyped("CameraSpecification", {
-      id: photoSize === "12mp" ? "mavicMini4Pro12MP" : "mavicMini4Pro48MP",
+      id: drone.key !== DEFAULT_DRONE ? `${drone.key}${megapixels(spec)}MP` : c.photoSize === "12mp" ? "mavicMini4Pro12MP" : "mavicMini4Pro48MP",
       descriptors: dlTyped("Descriptors", { name: spec.name }),
       lens: dlTyped("CameraLensSpecification", { features: { focusMode: false }, focalLength: spec.focalLengthMm }),
       sensor: dlTyped("CameraSensorSpecification", { width: spec.sensorWidthMm, height: spec.sensorHeightMm }),
@@ -4763,7 +4936,7 @@ export function exportDronelink(plan, takeoff = takeoffOf(plan), ids = () => cry
   const mapFields = (json, c) => {
     // Como en los Map que guarda Dronelink.
     json.droneMotionErrorModelDelayAllowed = true;
-    json.cameraSpecification = camera(c.photoSize);
+    json.cameraSpecification = camera(c);
     json.frontOverlap = c.frontOverlap / 100;
     json.sideOverlap = c.sideOverlap / 100;
     json.cameraMode = c.captureMode === "photo" ? "photo" : c.captureMode === "video" ? "video" : "unknown";

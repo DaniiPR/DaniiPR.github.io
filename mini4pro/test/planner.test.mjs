@@ -31,6 +31,15 @@ import {
   PointsPlanner,
   captureInterval,
   minPhotoInterval,
+  DEFAULT_DRONE,
+  DRONES,
+  droneCamera,
+  droneOf,
+  hasPhotoSizes,
+  photoSizeLabel,
+  setPlanDrone,
+  summary,
+  Weather,
   componentName,
   componentPoints,
   copyComponent,
@@ -2214,4 +2223,131 @@ test("la línea de tiempo muestra cuándo graba", () => {
   near(videos[0].t1, flown.at(-1).t1, 1e-6);
   [10, 4, 3].forEach((seconds, i) => near(videos[i + 1].t1 - videos[i + 1].t0, seconds, 1e-6));
   assert.equal(videos[1].label, "Video · 0:10 min");
+});
+
+// ---- Otros drones de DJI: las mismas pruebas que DronesTest.kt ----
+
+test("el Mini 4 Pro queda igual", () => {
+  assert.equal(DEFAULT_DRONE, "mini4pro");
+  assert.equal(droneCamera("mini4pro", "48mp"), MINI_4_PRO);
+  assert.equal(droneCamera("mini4pro", "12mp"), MINI_4_PRO_12MP);
+  assert.equal(minPhotoInterval("48mp"), 5);
+  assert.equal(minPhotoInterval("12mp", "mini4pro"), 2);
+  assert.equal(droneOf("mini4pro").batteryMinutes, 28);
+  assert.ok(droneOf("mini4pro").tested);
+  // Un componente sin dron calcula como el Mini 4 Pro.
+  near(MapPlanner.plan(map({ altitude: 10 })).gsdCmPerPx, 0.18, 0.005);
+  // Su JSON no lleva el campo: las misiones del Mini 4 Pro quedan iguales.
+  const plan = newPlan("p", [map()]);
+  const json = JSON.parse(serializePlan(plan));
+  assert.equal("drone" in json, false);
+  assert.equal(normalizePlan(json).drone, "mini4pro");
+});
+
+test("el dron va en la misión y se lo pasa a sus componentes", () => {
+  const plan = newPlan("p", [map(), { ...newOrbitComponent(origin) }], "m3e");
+  const json = JSON.parse(serializePlan(plan));
+  assert.equal(json.drone, "m3e");
+  // Va en la misión, no en cada componente, y antes de los componentes como en el teléfono.
+  assert.equal("drone" in json.components[0], false);
+  assert.deepEqual(Object.keys(json).slice(-2), ["drone", "components"]);
+  const read = normalizePlan(json);
+  assert.equal(read.drone, "m3e");
+  assert.ok(read.components.every((c) => c.drone === "m3e"));
+  // Uno desconocido (de una versión más nueva) se lee como el Mini 4 Pro.
+  assert.equal(normalizePlan({ ...json, drone: "avata9" }).drone, "mini4pro");
+});
+
+test("un mapa usa la cámara de su dron", () => {
+  const mini = MapPlanner.plan(map({ altitude: 40, maxSpeed: 15 }));
+  const m3e = MapPlanner.plan(map({ altitude: 40, maxSpeed: 15, drone: "m3e" }));
+  // Mini 4 Pro: 9,65 mm / 6,72 mm, 8064 px. Mavic 3E: 17,3 mm / 12,29 mm, 5280 px.
+  near(mini.gsdCmPerPx, 0.7123, 1e-4);
+  near(m3e.gsdCmPerPx, 1.0664, 1e-4);
+  near(m3e.lineSpacing, 56.306 * 0.3, 0.01);
+  near(m3e.photoSpacing, 42.311 * 0.25, 0.01);
+  // El Mavic 3E toma una foto cada 0,7 s: con ese tiempo vuela más rápido que el Mini 4 Pro (5 s).
+  const fast = map({ altitude: 40, maxSpeed: 15, drone: "m3e", minPhotoInterval: 0.1 });
+  assert.equal(captureInterval(fast), 0.7);
+  assert.ok(MapPlanner.plan(fast).speed > mini.speed * 5);
+});
+
+test("el planificador le pone el dron de la misión a los componentes nuevos", () => {
+  // Un componente recién puesto, todavía sin el dron de la misión.
+  const plan = { ...newPlan("p", [], "m3e"), takeoff: origin, components: [map({ altitude: 40 })] };
+  const result = PlanPlanner.plan(plan);
+  assert.equal(result.items[0].component.drone, "m3e");
+  near(result.items[0].result.gsdCmPerPx, 1.0664, 1e-4);
+  // La lista dice el dron cuando no es el Mini 4 Pro.
+  assert.match(summary(plan), / · Mavic 3E$/);
+  assert.doesNotMatch(summary({ ...plan, drone: "mini4pro" }), /Mini 4 Pro/);
+});
+
+test("un dron con un solo tamaño siempre usa esa foto", () => {
+  assert.equal(hasPhotoSizes("m3e"), false);
+  assert.equal(droneCamera("m3e", "48mp"), droneOf("m3e").standard);
+  assert.equal(photoSizeLabel("m3e", "48mp"), "20 MP");
+  assert.equal(minPhotoInterval("48mp", "m3e"), 0.7);
+  assert.ok(hasPhotoSizes("m3t"));
+  assert.equal(photoSizeLabel("m3t", "48mp"), "48 MP");
+  assert.equal(photoSizeLabel("m3t", "12mp"), "12 MP");
+  assert.equal(photoSizeLabel("mini4pro", "48mp"), "48 MP");
+  assert.equal(photoSizeLabel("mini4pro", "12mp"), "12 MP");
+  // Los mismos modelos y en el mismo orden que DroneModel.
+  assert.deepEqual(DRONES.map((d) => d.key), ["mini4pro", "mini3pro", "mini3", "m3e", "m3t", "m3m", "m30", "m4e", "m4t"]);
+});
+
+test("al cambiar de dron, los tiempos que estaban en lo más rápido pasan al nuevo", () => {
+  const plan = newPlan("p", [
+    { ...map({ minPhotoInterval: 5 }), id: "a" },
+    { ...map({ minPhotoInterval: 8 }), id: "b" },
+    { ...newOrbitComponent(origin), id: "c", photoInterval: 5 },
+    { ...newPhotoComponent(origin), id: "d" },
+  ]);
+  setPlanDrone(plan, "m3e");
+  assert.equal(plan.drone, "m3e");
+  assert.ok(plan.components.every((c) => c.drone === "m3e"));
+  assert.equal(plan.components[0].minPhotoInterval, 0.7);
+  assert.equal(plan.components[1].minPhotoInterval, 8);
+  assert.equal(plan.components[2].photoInterval, 0.7);
+  // Y de vuelta: nunca más rápido de lo que aguanta el Mini 4 Pro.
+  setPlanDrone(plan, "mini4pro");
+  assert.equal(plan.components[0].minPhotoInterval, 5);
+  assert.equal(plan.components[1].minPhotoInterval, 8);
+  assert.equal(captureInterval(plan.components[2]), 5);
+});
+
+test("los mismos números que la app con otros drones", () => {
+  // Los mismos que DronesTest.sameNumbersAsTheWeb en Kotlin.
+  const plan = { ...newPlan("p", [map({ altitude: 40, photoSize: "12mp", minPhotoInterval: 2 })], "mini3pro"), takeoff: origin };
+  const mini3 = PlanPlanner.plan(plan);
+  const m4e = PlanPlanner.plan(setPlanDrone(structuredClone(plan), "m4e"));
+  assert.deepEqual([mini3.photoCount, Math.round(mini3.durationSeconds), m4e.photoCount, Math.round(m4e.durationSeconds)], [60, 286, 60, 259]);
+});
+
+test("el pronóstico usa lo que aguanta cada dron", () => {
+  // Los mismos que DronesTest.weatherUsesTheLimitsOfTheDrone en Kotlin.
+  const hour = { time: 0, temperature: 45, rain: 70, code: 3, wind: [11, null, null], direction: 90, gust: 11.5 };
+  const wind = "Viento del E de 11.0 m/s a 10 m (ráfagas de 11.5 m/s)";
+  // El Mini 4 Pro, igual que siempre.
+  assert.equal(Weather.level(hour, 10), "bad");
+  assert.deepEqual(Weather.issues(hour, 10), [
+    { level: "bad", text: `${wind}: más de lo que aguanta el Mini 4 Pro (10.7 m/s)` },
+    { level: "warn", text: "70 % de probabilidad de lluvia: el Mini 4 Pro no aguanta agua" },
+    { level: "warn", text: "45 °C: el Mini 4 Pro vuela entre −10 y 40 °C" },
+  ]);
+  // El Mavic 3E aguanta 12 m/s, pero no la lluvia ni el calor.
+  assert.equal(Weather.level(hour, 10, "m3e"), "warn");
+  assert.deepEqual(Weather.issues(hour, 10, "m3e"), [
+    { level: "warn", text: `${wind}: gasta más batería y le cuesta volver contra el viento` },
+    { level: "warn", text: "70 % de probabilidad de lluvia: el Mavic 3E no aguanta agua" },
+    { level: "warn", text: "45 °C: el Mavic 3E vuela entre −10 y 40 °C" },
+  ]);
+  // El Matrice 30 aguanta lluvia (IP55) y de −20 a 50 °C.
+  assert.deepEqual(Weather.issues(hour, 10, "m30"), [
+    { level: "warn", text: `${wind}: gasta más batería y le cuesta volver contra el viento · 70 % de lluvia · 45 °C` },
+  ]);
+  const cold = { ...hour, temperature: -25, rain: 0, wind: [3, null, null], gust: 4 };
+  assert.equal(Weather.level(cold, 10, "m30"), "warn");
+  assert.deepEqual(Weather.issues(cold, 10, "m30").at(-1), { level: "warn", text: "-25 °C: el Matrice 30 vuela entre −20 y 50 °C" });
 });

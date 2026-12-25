@@ -40,6 +40,7 @@ import {
   componentName,
   componentPoints,
   componentSummary,
+  droneName,
   duplicatePlan,
   formatDuration,
   highestAltitude,
@@ -61,6 +62,7 @@ import {
   newZoneComponent,
   normalizeComponent,
   normalizePlan,
+  photoSizeLabel,
   projection,
   serializePlan,
   takeoffOf,
@@ -73,7 +75,7 @@ import { isMissionId } from "./store.mjs";
 export const SITE = "https://daniipr.github.io/mini4pro/";
 
 /** Versión del conector: súbela al cambiar algo y vuelve a empaquetar (node mini4pro/mcp/pack.mjs). */
-export const VERSION = "1.0.1";
+export const VERSION = "1.0.2";
 
 /** Lo que dura una batería normal del Mini 4 Pro y cuánto se usa de ella (como MissionRunner en la app). */
 const BATTERY_MINUTES = 28;
@@ -539,10 +541,10 @@ export function buildComponent(input, existing = null, where = "componente") {
 
   // Como en el editor: nunca más fotos de las que aguanta la cámara.
   for (const key of ["minPhotoInterval", "photoInterval"]) {
-    if (key in component && component[key] < minPhotoInterval(component.photoSize)) {
-      component[key] = minPhotoInterval(component.photoSize);
+    if (key in component && component[key] < minPhotoInterval(component.photoSize, component.drone)) {
+      component[key] = minPhotoInterval(component.photoSize, component.drone);
       if (input[key] !== undefined || input.photoSize !== undefined) {
-        notes.push(`${key} quedó en ${component[key]} s: es lo más seguido que toma fotos el Mini 4 Pro con ${component.photoSize === "12mp" ? "12" : "48"} MP`);
+        notes.push(`${key} quedó en ${component[key]} s: es lo más seguido que toma fotos el ${droneName(component.drone)} con ${photoSizeLabel(component.drone, component.photoSize)}`);
       }
     }
   }

@@ -26,6 +26,8 @@ import {
   PHOTO_RATIOS,
   PHOTO_SIZES,
   PHOTO_TYPES,
+  DEFAULT_DRONE,
+  DRONES,
   SHUTTER_VALUES,
   SPACING_MODES,
   VIDEO_RESOLUTIONS,
@@ -50,6 +52,12 @@ import {
   captureDistance,
   MissionSplit,
   minPhotoInterval,
+  droneOf,
+  droneName,
+  hasPhotoSizes,
+  photoSizeLabel,
+  setPlanDrone,
+  switchedInterval,
   commandAltitudes,
   commandsCaptureMode,
   compass,
@@ -100,16 +108,19 @@ import {
   Sun,
   Weather,
   TerrainMissingError,
-} from "./planner.js?v=20261225r";
-import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225r";
-import { createTimeline } from "./timeline.js?v=20261225r";
-import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225r";
+} from "./planner.js?v=20261225rdron";
+import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225rdron";
+import { createTimeline } from "./timeline.js?v=20261225rdron";
+import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225rdron";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
 const TOKEN_KEY = "mini4pro.githubToken";
 const LABELS_KEY = "mini4pro.labels";
 const BASE_KEY = "mini4pro.baseLayer";
+/** El último dron elegido en una misión: las nuevas son para él. */
+const DRONE_KEY = "mini4pro.drone";
+const lastDrone = () => droneOf(storage.get(DRONE_KEY) || DEFAULT_DRONE).key;
 const DEFAULT_VIEW = { center: [18.2, -66.45], zoom: 9 };
 const ACCENT = "#2f9bff";
 /** Las zonas restringidas y lo que entra en ellas. */
@@ -1767,48 +1778,74 @@ function section(params, title) {
   params.append(el);
 }
 
+/** 5 → "5", 0,7 → "0.7": segundos entre fotos. */
+const secondsText = (value) => num(value, value % 1 ? 1 : 0);
+
 /** Lo que se gana y lo que tarda la cámara con cada tamaño de foto (ficha de DJI, modo Temporizado). */
-const photoSizeHelp = (photoSize) =>
-  photoSize === "12mp" ? "Menos detalle; la cámara puede tomar una foto cada 2 s" : "Más detalle; la cámara necesita al menos 5 s entre fotos";
+const photoSizeHelp = (c) =>
+  c.photoSize === "12mp"
+    ? `Menos detalle; la cámara puede tomar una foto cada ${secondsText(minPhotoInterval("12mp", c.drone))} s`
+    : `Más detalle; la cámara necesita al menos ${secondsText(minPhotoInterval("48mp", c.drone))} s entre fotos`;
+
+/** "en 48 MP no menos de 5 s"; en un dron con un solo tamaño, "no menos de 0.7 s". */
+const intervalLimit = (c) =>
+  `${hasPhotoSizes(c.drone) ? `en ${photoSizeLabel(c.drone, c.photoSize)} ` : ""}no menos de ${secondsText(minPhotoInterval(c.photoSize, c.drone))} s`;
+
+const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /**
- * El tamaño de foto. Con `intervalKey` (el tiempo entre fotos del componente), al cambiarlo ese
- * tiempo nunca queda por debajo de lo que aguanta la cámara, y si estaba en lo más rápido del otro
- * tamaño pasa a lo más rápido de este.
+ * El tamaño de foto, con los megapíxeles del dron de la misión. Un dron con un solo tamaño (Mavic 3E,
+ * Matrice 30…) no tiene la opción. Con `intervalKey` (el tiempo entre fotos del componente), al
+ * cambiarlo ese tiempo nunca queda por debajo de lo que aguanta la cámara, y si estaba en lo más
+ * rápido del otro tamaño pasa a lo más rápido de este.
  */
 function photoSizeParam(params, c, intervalKey = null) {
+  if (!hasPhotoSizes(c.drone)) return;
   choiceParam(params, c, {
     key: "photoSize",
     label: "Tamaño de foto",
-    options: PHOTO_SIZES,
+    options: PHOTO_SIZES.map(([value]) => [value, photoSizeLabel(c.drone, value)]),
     rebuild: intervalKey !== null,
-    help: () => photoSizeHelp(c.photoSize),
+    help: () => photoSizeHelp(c),
     onChange: (value) => {
       if (!intervalKey) return;
-      const before = minPhotoInterval(value === "12mp" ? "48mp" : "12mp");
-      const now = minPhotoInterval(value);
-      if (c[intervalKey] <= before || c[intervalKey] < now) c[intervalKey] = now;
+      c[intervalKey] = switchedInterval(c[intervalKey], value === "12mp" ? "48mp" : "12mp", value, c.drone);
     },
   });
 }
 
 /** El tiempo entre fotos (`key`), desde lo que aguanta la cámara en el tamaño de foto del componente. */
 function photoIntervalParam(params, c, { key, label, help }) {
-  const min = minPhotoInterval(c.photoSize);
+  const min = minPhotoInterval(c.photoSize, c.drone);
   // Uno guardado antes de este límite (o en otra versión) se muestra como de verdad se vuela.
   c[key] = captureInterval(c);
-  numberParam(params, c, { key, label, unit: "s", min, max: 60, step: 0.5, decimals: 1, help });
+  numberParam(params, c, { key, label, unit: "s", min, max: 60, step: min % 1 ? 0.1 : 0.5, decimals: 1, help });
 }
 
 /** Con qué velocidad volará un mapa o un corredor, y por qué, si no es la máxima. */
 function paceHelp(c, plan) {
   if (!plan) return "";
   if (plan.cameraStops) {
-    return `La cámara no alcanza ni a ${num(PhotoPace.MIN_SPEED * KMH, 1)} km/h con una foto cada ${num(plan.photoSpacing, 1)} m: se detendrá en cada foto. Sube la altura, baja el traslape frontal o usa 12 MP`;
+    const fixes = hasPhotoSizes(c.drone) ? `, baja el traslape frontal o usa ${photoSizeLabel(c.drone, "12mp")}` : " o baja el traslape frontal";
+    return `La cámara no alcanza ni a ${num(PhotoPace.MIN_SPEED * KMH, 1)} km/h con una foto cada ${num(plan.photoSpacing, 1)} m: se detendrá en cada foto. Sube la altura${fixes}`;
   }
   const limited = plan.speed < c.maxSpeed - 0.05;
   const interval = captureInterval(c);
-  return `Volará a ${num(plan.speed * KMH, 1)} km/h${limited ? `, para dejarle ${num(interval, interval % 1 ? 1 : 0)} s a la cámara entre fotos` : ""}`;
+  const pace = `Volará a ${num(plan.speed * KMH, 1)} km/h${limited ? `, para dejarle ${num(interval, interval % 1 ? 1 : 0)} s a la cámara entre fotos` : ""}`;
+  return plan.speed > droneOf(c.drone).maxSpeed + 0.05 ? `${pace}. ${speedLimit(c.drone)}` : pace;
+}
+
+/** El aviso de que el dron de la misión no llega a esa velocidad en modo Normal. */
+const speedLimit = (drone) => `El ${droneName(drone)} vuela hasta ${num(droneOf(drone).maxSpeed * KMH)} km/h en modo Normal: irá más lento y tardará más`;
+
+/** La cámara y los límites del dron de la misión. Igual que droneHelp en el editor del teléfono. */
+function droneHelp(plan) {
+  const drone = droneOf(plan.drone);
+  const photo = (size) => `${photoSizeLabel(drone, size)} (una cada ${secondsText(minPhotoInterval(size, drone))} s)`;
+  const camera = hasPhotoSizes(drone) ? `Foto de ${photo("48mp")} o ${photo("12mp")}` : `Foto de ${photo("12mp")}`;
+  const lines = [`${camera}, hasta ${num(drone.maxSpeed * KMH)} km/h, unos ${num(drone.batteryMinutes)} min por batería`];
+  if (!drone.tested) lines.push("Sin probar en vuelo con la app: los datos son de la ficha de DJI. Pruébala primero en el simulador");
+  return lines.join(". ");
 }
 
 /** Guarda un cambio de un parámetro de opciones; con `rebuild`, redibuja el panel (cambian los campos visibles). */
@@ -2061,6 +2098,22 @@ function buildPlanBody(body) {
     play.className = "button primary small wide preview-button";
     play.insertAdjacentHTML("afterbegin", '<svg><use href="#i-play" /></svg>');
   }
+  section(body, "DRON");
+  const droneBefore = current.drone;
+  selectParam(body, current, {
+    key: "drone",
+    label: "Dron",
+    options: DRONES.map((d) => [d.key, d.label]),
+    rebuild: true,
+    help: () => droneHelp(current),
+    onChange: (value) => {
+      // setChoice ya lo puso: se vuelve al anterior para pasar los tiempos entre fotos al nuevo.
+      current.drone = droneBefore;
+      setPlanDrone(current, value);
+      storage.set(DRONE_KEY, value);
+    },
+  });
+
   section(body, "COMPONENTES");
   if (current.components.length === 0) {
     note(
@@ -2308,8 +2361,8 @@ function forecastBlock(timeline, takeoff) {
       const cell = document.createElement("button");
       cell.type = "button";
       const wind = Weather.windAt(hour, altitude);
-      cell.className = `hour ${Weather.level(hour, altitude)}${hour === chosen ? " selected" : ""}`;
-      cell.title = Weather.issues(hour, altitude).map((i) => i.text).join("\n");
+      cell.className = `hour ${Weather.level(hour, altitude, current?.drone)}${hour === chosen ? " selected" : ""}`;
+      cell.title = Weather.issues(hour, altitude, current?.drone).map((i) => i.text).join("\n");
       cell.innerHTML = '<span class="t"></span><span class="w"></span><span class="g"></span><span class="r"></span>';
       cell.querySelector(".t").textContent = hour.time <= now ? "Ahora" : hourText(hour.time);
       cell.querySelector(".w").textContent = num(wind, 1);
@@ -2331,7 +2384,7 @@ function forecastBlock(timeline, takeoff) {
   checks.className = "checks";
   if (chosen) {
     const at = chosen.time <= now ? "Ahora" : `A las ${hourText(chosen.time)}`;
-    checks.append(...Weather.issues(chosen, altitude).map(({ level, text }, i) => checkLine(level, i === 0 ? `${at}: ${text.charAt(0).toLowerCase()}${text.slice(1)}` : text)));
+    checks.append(...Weather.issues(chosen, altitude, current?.drone).map(({ level, text }, i) => checkLine(level, i === 0 ? `${at}: ${text.charAt(0).toLowerCase()}${text.slice(1)}` : text)));
   } else if (forecast?.key === key && forecast.error) {
     const row = checkLine("info", "Sin pronóstico del tiempo: revisa la conexión a internet");
     checks.append(row);
@@ -2583,7 +2636,7 @@ function buildMapParams(params, c) {
     photoIntervalParam(params, c, {
       key: "minPhotoInterval",
       label: byDistance ? "Tiempo mínimo entre fotos" : "Foto cada",
-      help: () => `En ${c.photoSize === "12mp" ? "12 MP no menos de 2 s" : "48 MP no menos de 5 s"}: lo que la cámara necesita entre una foto y otra`,
+      help: () => `${capitalize(intervalLimit(c))}: lo que la cámara necesita entre una foto y otra`,
     });
     if (byDistance) {
       choiceParam(params, c, {
@@ -2850,7 +2903,7 @@ function buildCorridorParams(params, c) {
     photoIntervalParam(params, c, {
       key: "minPhotoInterval",
       label: "Tiempo mínimo entre fotos",
-      help: () => `En ${c.photoSize === "12mp" ? "12 MP no menos de 2 s" : "48 MP no menos de 5 s"}: lo que la cámara necesita entre una foto y otra`,
+      help: () => `${capitalize(intervalLimit(c))}: lo que la cámara necesita entre una foto y otra`,
     });
     choiceParam(params, c, {
       key: "photoType",
@@ -3366,7 +3419,7 @@ function buildOrbitParams(params, c) {
     photoIntervalParam(params, c, {
       key: "photoInterval",
       label: "Foto cada",
-      help: () => `Unas ${selectedItem()?.result?.photoCount ?? 0} fotos · en ${c.photoSize === "12mp" ? "12 MP no menos de 2 s" : "48 MP no menos de 5 s"}`,
+      help: () => `Unas ${selectedItem()?.result?.photoCount ?? 0} fotos · ${intervalLimit(c)}`,
     });
   }
   if (c.captureMode !== "none") cameraSettingsParams(params, c, { photo: c.captureMode === "photo" });
@@ -3476,7 +3529,7 @@ function buildWaypointsParams(params, c) {
     photoIntervalParam(params, c, {
       key: "photoInterval",
       label: "Foto cada",
-      help: () => `Unas ${selectedItem()?.result?.photoCount ?? 0} fotos en total · en ${c.photoSize === "12mp" ? "12 MP no menos de 2 s" : "48 MP no menos de 5 s"}`,
+      help: () => `Unas ${selectedItem()?.result?.photoCount ?? 0} fotos en total · ${intervalLimit(c)}`,
     });
   }
   if (photos || c.captureMode === "video") cameraSettingsParams(params, c, { photo: photos });
@@ -3916,17 +3969,17 @@ function nextName(component) {
 
 /** Una misión nueva con un solo componente, abierta en él. */
 function newMission(component) {
-  openPlan(null, newPlan(nextName(component), [component]), component.id);
+  openPlan(null, newPlan(nextName(component), [component], lastDrone()), component.id);
 }
 
 $("new-map").addEventListener("click", () => {
   const component = newMapComponent();
-  openPlan(null, newPlan(nextName("map"), [component]), component.id);
+  openPlan(null, newPlan(nextName("map"), [component], lastDrone()), component.id);
 });
 
 $("new-orbit").addEventListener("click", () => {
   const component = newOrbitComponent();
-  openPlan(null, newPlan(nextName("orbit"), [component]), component.id);
+  openPlan(null, newPlan(nextName("orbit"), [component], lastDrone()), component.id);
 });
 
 $("new-more").addEventListener("click", (event) => {
@@ -3974,7 +4027,7 @@ $("kml-file").addEventListener("change", async (event) => {
       const added = imported.map((c) => (ids.has(c.id) ? { ...c, id: newMapComponent().id } : c));
       changePlan(() => current.components.push(...added), added.length === 1 ? added[0].id : null);
     } else {
-      const plan = result.plan ? { ...result.plan, id: newPlan().id, updatedAt: Date.now() } : newPlan(result.name || file.name.replace(/\.(km[lz]|dronelink)$/i, ""), imported);
+      const plan = result.plan ? { ...result.plan, id: newPlan().id, updatedAt: Date.now() } : newPlan(result.name || file.name.replace(/\.(km[lz]|dronelink)$/i, ""), imported, lastDrone());
       state.missions[plan.id] = plan;
       state.dirty[plan.id] = true;
       persist();
@@ -4172,7 +4225,7 @@ function splitPlanDialog() {
     build(body, ready) {
       body.innerHTML = `
         <label class="field"><span>Tiempo máximo de vuelo de cada misión (min)</span><input inputmode="decimal" autocomplete="off" /></label>
-        <p class="fine">Cuenta el despegue, el regreso y el aterrizaje. Con la batería normal el Mini 4 Pro vuela unos 28 min: deja reserva. Los componentes van en orden y el mapa que no cabe se corta entre dos líneas.</p>
+        <p class="fine">Cuenta el despegue, el regreso y el aterrizaje. Con la batería normal el ${droneName(plan.drone)} vuela unos ${num(droneOf(plan.drone).batteryMinutes)} min: deja reserva. Los componentes van en orden y el mapa que no cabe se corta entre dos líneas.</p>
         <p class="tool-result"></p>`;
       const input = body.querySelector("input");
       const out = body.querySelector(".tool-result");
@@ -4618,7 +4671,7 @@ async function setPreviewView(view) {
   }
   if (preview.view3d) return preview.view3d.setMode(view);
   try {
-    const { createView3d } = await import("./view3d.js?v=20261225r");
+    const { createView3d } = await import("./view3d.js?v=20261225rdron");
     // Mientras cargaba se pudo cerrar la vista previa o volver al mapa.
     if (!preview.timeline || preview.view === "map" || preview.view3d) return;
     const layer = map.hasLayer(baseLayers.esri) ? baseLayers.esri : baseLayers.bing;
