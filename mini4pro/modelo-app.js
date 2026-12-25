@@ -1,0 +1,368 @@
+// La página de la sombra del techo: abre un GLB, deja escoger los techos, calcula qué les da sombra en el año y da el modelo
+// partido en objetos. El trabajo pesado está en modelo-worker.js y el dibujo en modelo-view.js.
+import { createModelView } from "./modelo-view.js?v=20261225a";
+import { MONTHS } from "./shade.js?v=20261225a";
+
+const $ = (id) => document.getElementById(id);
+const COLORS = ["#ff7a3c", "#35c46a", "#a06bff", "#e552e5", "#27c9c9", "#ff5a6e", "#b98a3a", "#8fbf3f"];
+const ROOF = [31, 125, 255];
+const PERIMETER = "#ffd60a";
+const number = (v, d = 1) => v.toLocaleString("es-PR", { minimumFractionDigits: d, maximumFractionDigits: d });
+const short = (v) => (v < 0.05 ? "0" : number(v)) + " %";
+const percent = (v) => (v < 0.1 ? "menos de 0.1" : number(v)) + " %";
+
+let worker = null;
+let view = null;
+let opened = null;
+let chosen = new Set();
+let result = null;
+let file = null;
+let busy = null;
+let toastTimer = 0;
+
+function toast(text) {
+  $("toast-text").textContent = text;
+  $("toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => ($("toast").hidden = true), 6000);
+}
+
+function setBusy(kind, text = "", part = 0) {
+  busy = kind;
+  $("busy").hidden = !kind;
+  $("busy").textContent = text ? text + "…" : "";
+  $("bar").hidden = kind !== "calculate";
+  $("bar").firstElementChild.style.width = Math.round(part * 100) + "%";
+  refresh();
+}
+
+function refresh() {
+  $("model-button").disabled = Boolean(busy);
+  $("calculate").disabled = Boolean(busy) || !chosen.size;
+  $("save-model").disabled = Boolean(busy) || !result;
+  $("save-plan").disabled = Boolean(busy) || !result;
+  $("step-roof").classList.toggle("waiting", !opened);
+  $("step-sun").classList.toggle("waiting", !opened);
+  $("step-model").classList.toggle("done", Boolean(opened));
+  $("step-roof").classList.toggle("done", chosen.size > 0);
+  $("step-sun").classList.toggle("done", Boolean(result));
+}
+
+function start() {
+  worker = new Worker("modelo-worker.js?v=20261225a", { type: "module" });
+  worker.addEventListener("message", ({ data }) => handlers[data.type](data));
+  worker.addEventListener("error", (e) => handlers.error({ during: busy, message: e.message || "La página no pudo cargar su cálculo. Recárgala." }));
+}
+
+function open(next) {
+  if (busy) return;
+  if (!/\.glb$/i.test(next.name)) return toast("Hace falta un archivo .glb. En Metashape: Exportar modelo > Binary glTF.");
+  file = next;
+  opened = result = null;
+  chosen = new Set();
+  $("results").hidden = true;
+  $("step-model").classList.remove("error");
+  setBusy("open", "Abriendo " + file.name);
+  worker.postMessage({ type: "open", file });
+}
+
+const handlers = {
+  progress({ text, part }) {
+    if (busy) setBusy(busy, text, part);
+  },
+  async opened(data) {
+    opened = data;
+    const [w, h] = data.size;
+    $("model-status").textContent = file.name + ": " + data.triangles.toLocaleString("en-US") + " triángulos, " + number(w, 0) + " × " + number(h, 0) + " m." + (data.textured ? "" : " Sin textura: los árboles se reconocen peor.");
+    $("drop").hidden = true;
+    $("stage").hidden = false;
+    $("model-button").textContent = "Cambiar";
+    $("tint-box").hidden = true;
+    try {
+      view ??= createModelView($("stage"), { onPick: pick, onMove: placeLabels });
+      view.resize();
+      await view.show(data);
+      setView("top");
+    } catch (error) {
+      console.error(error);
+      return handlers.error({ during: "open", message: "Este navegador no pudo dibujar el modelo en 3D." });
+    }
+    chosen = new Set(data.suggested);
+    setBusy(null);
+    showRoofs();
+  },
+  calculated(data) {
+    result = data;
+    setBusy(null);
+    showResult();
+  },
+  saved({ blob, triangles }) {
+    setBusy(null);
+    download(blob, baseName() + "-con-sombras.glb");
+    const several = new Set(opened.parts.map((p) => p.image)).size > 1;
+    toast("Listo: " + Math.round(triangles).toLocaleString("en-US") + " triángulos, " + number(blob.size / 1e6, 0) + " MB." + (several ? " Como el modelo trae varias texturas, cada objeto sale en varias mallas." : ""));
+  },
+  error({ during, message }) {
+    setBusy(null);
+    if (during === "open") {
+      $("step-model").classList.add("error");
+      $("model-status").textContent = message;
+      if (!opened) {
+        $("drop").hidden = false;
+        $("stage").hidden = true;
+      }
+    }
+    toast(message);
+  },
+};
+
+// ---------- Los techos ----------
+
+function showRoofs() {
+  result = null;
+  $("results").hidden = true;
+  $("tint-box").hidden = true;
+  $("labels").replaceChildren();
+  view.clearLines();
+  const label = opened.roofLabel;
+  view.drape((c) => (label[c] ? (chosen.has(label[c]) ? [...ROOF, 120] : [255, 255, 255, 46]) : null));
+  const area = opened.roofs.filter((r) => chosen.has(r.id)).reduce((s, r) => s + r.area, 0);
+  $("roof-status").textContent = !opened.roofs.length
+    ? "No encontré ningún techo parejo en este modelo."
+    : chosen.size
+      ? (chosen.size === 1 ? "Un techo marcado" : chosen.size + " techos marcados") + " en azul, unos " + number(area, 0) + " m². Toca un techo para ponerlo o quitarlo."
+      : "Toca en el modelo los techos de la propiedad.";
+  refresh();
+}
+
+function pick(cell) {
+  if (busy || !opened) return;
+  const { w } = opened.grid;
+  // Un poco de margen: el dedo no siempre cae justo en el techo.
+  let id = 0;
+  for (let r = 0; r <= 3 && !id; r += 1) for (let dy = -r; dy <= r && !id; dy += 1) for (let dx = -r; dx <= r && !id; dx += 1) id = opened.roofLabel[cell + dy * w + dx] || 0;
+  if (!id) return toast("Ahí no hay un techo parejo. Los blancos se pueden escoger.");
+  if (result) view.paint(null, []);
+  if (chosen.has(id)) chosen.delete(id);
+  else chosen.add(id);
+  showRoofs();
+}
+
+// ---------- El resultado ----------
+
+const colorOf = (o) => COLORS[result.objects.indexOf(o) % COLORS.length];
+
+function showResult() {
+  const { total, objects, label, inside, rings } = result;
+  const colors = {};
+  for (const o of objects) colors[o.id] = colorOf(o);
+  view.paint(label, colors);
+  const { w } = opened.grid;
+  const edge = (c) => inside[c] && [1, 2, w, 2 * w].some((d) => !inside[c - d] || !inside[c + d]);
+  view.drape((c) => (inside[c] ? [...ROOF, edge(c) ? 255 : 40] : null));
+  for (const r of rings) view.ring(r, PERIMETER, 3);
+  $("tint-box").hidden = !objects.length;
+  $("tint").checked = true;
+
+  $("results").hidden = false;
+  $("stats").replaceChildren(
+    ...[
+      ["Al año", short(total.year)],
+      [objects.length ? MONTHS[total.worst] : "Peor mes", short(total.months[total.worst])],
+      ["Perímetro", number(result.borderArea, 0) + " m²"],
+    ].map(([k, v]) => {
+      const box = make("div", "stat");
+      box.append(make("div", "k", k), make("div", "v", v));
+      return box;
+    }),
+  );
+  $("own-note").textContent = "Por lo que hay alrededor. Las paredes y equipos del propio edificio tapan aparte un " + percent(result.own) + ".";
+  $("none-note").hidden = objects.length > 0;
+  $("objects").replaceChildren(...objects.map(objectRow));
+  $("warnings").replaceChildren(...warnings().map((t) => make("div", "ppk-warning", t)));
+  const seconds = result.time < 950 ? "menos de un segundo" : number(result.time / 1000, 0) + " s";
+  $("sun-status").textContent = result.rays.toLocaleString("en-US") + " rayos de sol en " + seconds + ", con " + (result.engine === "gpu" ? "la tarjeta gráfica." : "el procesador.");
+  buildLabels();
+  refresh();
+  $("results").scrollIntoView({ block: "start", behavior: "smooth" });
+}
+
+function make(tag, name, text) {
+  const e = document.createElement(tag);
+  if (name) e.className = name;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function objectRow(o) {
+  const row = make("div", "modelo-object");
+  row.style.setProperty("--c", colorOf(o));
+  const input = make("input");
+  input.value = o.name;
+  input.setAttribute("aria-label", "Nombre de " + o.name);
+  input.maxLength = 40;
+  input.addEventListener("input", () => {
+    o.name = input.value.trim() || o.kind;
+    buildLabels();
+  });
+  const height = o.over > 0.3 ? number(o.over) + " m más alto que el techo" : "a la altura del techo";
+  row.append(make("i"), input, make("b", "", percent(o.year)), make("small", "", "Al " + o.side + ", a " + number(o.distance) + " m, " + height + ". Peor mes: " + MONTHS[o.worst] + ", " + percent(o.months[o.worst]) + "."));
+  row.addEventListener("pointerenter", () => $("tint").checked && view.tint(true, o.id));
+  row.addEventListener("pointerleave", () => view.tint($("tint").checked));
+  return row;
+}
+
+function warnings() {
+  const out = [];
+  const cut = result.objects.filter((o) => o.cut).map((o) => "«" + o.name + "»");
+  if (cut.length) out.push("Al modelo le falta una parte de " + cut.join(" y de ") + ": puede dar más sombra de la que dice aquí.");
+  // Lo que quede más allá del modelo no se cuenta.
+  const short = result.reach.filter((r) => r.sun > 5 && r.missed < 4).sort((a, b) => a.distance - b.distance);
+  if (short.length) {
+    const sides = short.map((r) => number(r.distance, 0) + " m al " + r.side).join(", ");
+    out.push("El modelo solo llega a " + sides + ". Si más allá hay algo que pase el techo por unos " + number(Math.min(...short.map((r) => r.missed)), 0) + " m o más, su sombra no está contada.");
+  }
+  return out;
+}
+
+function buildLabels() {
+  $("labels").replaceChildren(
+    ...(result?.objects ?? []).map((o) => {
+      const e = make("span", "", o.name + ": " + percent(o.year));
+      e.style.setProperty("--c", colorOf(o));
+      return e;
+    }),
+  );
+  placeLabels();
+}
+
+/** Los letreros van sobre su objeto, sin encimarse. */
+function labelSpots() {
+  const { x0, y0, cell } = opened.grid;
+  const placed = [];
+  return result.objects.map((o, i) => {
+    const e = $("labels").children[i];
+    const x = x0 + (o.center[0] + 0.5) * cell;
+    const y = y0 + (o.center[1] + 0.5) * cell;
+    const p = view.project(x, y, view.heightAt(x, y));
+    if (!p || !e) return null;
+    const [w, h] = [e.offsetWidth, e.offsetHeight];
+    const spot = [p[0] - w / 2, p[1] - h / 2, w, h];
+    for (let k = 0; k < 12; k += 1) {
+      const over = placed.find((q) => spot[0] < q[0] + q[2] && spot[0] + w > q[0] && spot[1] < q[1] + q[3] && spot[1] + h > q[1]);
+      if (!over) break;
+      spot[1] = over[1] - h - 3;
+    }
+    placed.push(spot);
+    return spot;
+  });
+}
+
+function placeLabels() {
+  if (!result || !opened) return;
+  labelSpots().forEach((s, i) => {
+    const e = $("labels").children[i];
+    if (!e) return;
+    e.hidden = !s;
+    if (s) e.style.transform = "translate(" + Math.round(s[0]) + "px, " + Math.round(s[1]) + "px)";
+  });
+}
+
+// ---------- Archivos ----------
+
+const baseName = () => (file?.name ?? "modelo").replace(/\.glb$/i, "");
+
+function download(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+function savePlan() {
+  setView("top");
+  const picture = view.snapshot();
+  const k = picture.width / $("stage").clientWidth;
+  const foot = 64;
+  const out = document.createElement("canvas");
+  out.width = picture.width;
+  out.height = picture.height + foot * k;
+  const c = out.getContext("2d");
+  c.fillStyle = "#ffffff";
+  c.fillRect(0, 0, out.width, out.height);
+  c.drawImage(picture, 0, 0);
+  c.scale(k, k);
+  c.textBaseline = "middle";
+  c.font = '600 12px "Inter", system-ui, sans-serif';
+  labelSpots().forEach((s, i) => {
+    if (!s) return;
+    const o = result.objects[i];
+    c.fillStyle = "rgba(12, 16, 20, 0.86)";
+    c.strokeStyle = colorOf(o);
+    c.lineWidth = 2;
+    c.beginPath();
+    c.roundRect(s[0], s[1], s[2], s[3], 8);
+    c.fill();
+    c.stroke();
+    c.fillStyle = "#ffffff";
+    c.fillText(o.name + ": " + percent(o.year), s[0] + 10, s[1] + s[3] / 2 + 0.5);
+  });
+  const y = picture.height / k;
+  c.fillStyle = "#14181c";
+  c.fillText(baseName() + ": lo que hay alrededor le quita al techo " + percent(result.total.year) + " del sol directo del año.", 14, y + 20);
+  c.font = '400 12px "Inter", system-ui, sans-serif';
+  c.fillText("Azul: techos de la propiedad. Amarillo: perímetro propuesto, " + number(result.borderArea, 0) + " m². Norte hacia arriba.", 14, y + 43);
+  out.toBlob((blob) => download(blob, baseName() + "-sombra.png"), "image/png");
+}
+
+// ---------- Botones ----------
+
+function setView(kind) {
+  view[kind === "top" ? "fromAbove" : "fromSide"]();
+  $("view-top").classList.toggle("selected", kind === "top");
+  $("view-side").classList.toggle("selected", kind !== "top");
+}
+
+$("model-button").addEventListener("click", () => $("model-file").click());
+$("drop").addEventListener("click", () => $("model-file").click());
+$("model-file").addEventListener("change", (e) => {
+  if (e.target.files[0]) open(e.target.files[0]);
+  e.target.value = "";
+});
+$("view-top").addEventListener("click", () => setView("top"));
+$("view-side").addEventListener("click", () => setView("side"));
+$("tint").addEventListener("change", (e) => view.tint(e.target.checked));
+$("calculate").addEventListener("click", () => {
+  const latitude = Number.parseFloat($("latitude").value);
+  if (!(Math.abs(latitude) <= 60)) return toast("Pon la latitud del sitio, entre -60 y 60. Puerto Rico está en 18.2.");
+  setBusy("calculate", "Calculando", 0.02);
+  worker.postMessage({ type: "calculate", chosen: [...chosen], latitude });
+});
+$("save-model").addEventListener("click", () => {
+  setBusy("save", "Escribiendo el GLB");
+  worker.postMessage({ type: "save", names: Object.fromEntries(result.objects.map((o) => [o.id, o.name])), crop: $("crop").checked, limit: Number($("limit").value) });
+});
+$("save-plan").addEventListener("click", savePlan);
+
+let veil = 0;
+addEventListener("dragenter", (e) => {
+  if (!e.dataTransfer?.types.includes("Files")) return;
+  veil += 1;
+  $("drop-veil").hidden = false;
+});
+addEventListener("dragleave", () => {
+  veil = Math.max(0, veil - 1);
+  $("drop-veil").hidden = veil === 0;
+});
+addEventListener("dragover", (e) => e.preventDefault());
+addEventListener("drop", (e) => {
+  e.preventDefault();
+  veil = 0;
+  $("drop-veil").hidden = true;
+  const dropped = [...(e.dataTransfer?.files ?? [])];
+  if (dropped.length) open(dropped.find((f) => /\.glb$/i.test(f.name)) ?? dropped[0]);
+});
+
+start();
+refresh();

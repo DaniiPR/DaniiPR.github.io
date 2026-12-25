@@ -1,0 +1,191 @@
+// El trabajo pesado de la página «Sombra del techo», en otro hilo para que no se trabe: abrir el GLB, encontrar techos y objetos,
+// seguir el sol con la tarjeta gráfica (o el procesador) y escribir el GLB por objetos.
+import { dilate } from "./grid.js?v=20261225a";
+import { imageBlob, readModel, splitByPart, writeGlb } from "./glb.js?v=20261225a";
+import { buildBvh, traceCpu } from "./bvh.js?v=20261225a";
+import { openGpu, traceGpu } from "./bvh-gpu.js?v=20261225a";
+import { buildingOf, colorMap, describe, findObjects, findRoofs, heightMap, labelTriangles, LEAST, perimeter, reachOf, roofPoints, summarize, sunPath } from "./shade.js?v=20261225a";
+import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
+
+let model = null;
+let grid = null;
+let rgb = null;
+let roofs = null;
+let result = null;
+const gpu = openGpu();
+
+const say = (text, part) => self.postMessage({ type: "progress", text, part });
+
+async function pixels(blob, side) {
+  const bitmap = await createImageBitmap(blob, { resizeWidth: side, resizeHeight: side, resizeQuality: "medium", colorSpaceConversion: "none" });
+  const canvas = new OffscreenCanvas(side, side);
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  context.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  return { width: side, height: side, data: context.getImageData(0, 0, side, side).data };
+}
+
+async function open(file) {
+  model = grid = rgb = roofs = result = null;
+  say("Abriendo el modelo", 0.05);
+  model = readModel(await file.arrayBuffer());
+  const [wide, deep] = model.size;
+  if (Math.max(wide, deep) > 2000 || Math.max(wide, deep) < 3) {
+    throw new Error("El modelo mide " + wide.toFixed(1) + " × " + deep.toFixed(1) + ": no parece estar en metros. En Metashape ponle escala (con GCP o el GPS) y expórtalo otra vez.");
+  }
+  say("Mirándolo desde arriba", 0.3);
+  grid = heightMap(model);
+  const used = new Set(model.parts.filter((p) => p.textured).map((p) => p.image));
+  const images = [];
+  const blobs = [];
+  for (const i of used) {
+    blobs[i] = imageBlob(model.glb, i);
+    images[i] = await pixels(blobs[i], 2048);
+  }
+  rgb = colorMap(grid, model, images);
+  say("Buscando los techos", 0.7);
+  roofs = findRoofs(grid, rgb);
+  const { position, uv, index, parts, size, triangles } = model;
+  const { w, h, cell, x0, y0, z } = grid;
+  const copy = { position: position.slice(), uv: uv.slice(), index: index.slice(), z: z.slice(), roofLabel: roofs.label.slice() };
+  self.postMessage(
+    {
+      type: "opened", ...copy, parts, size, triangles, blobs, textured: used.size > 0,
+      grid: { w, h, cell, x0, y0 }, roofs: roofs.roofs, suggested: roofs.suggested, gpu: (await gpu)?.name ?? null,
+    },
+    Object.values(copy).map((a) => a.buffer),
+  );
+}
+
+async function calculate({ chosen, latitude }) {
+  result = null;
+  say("Buscando lo que se atraviesa", 0.1);
+  const card = await gpu;
+  const building = buildingOf(grid, roofs, chosen, card ? 0.3 : 0.5);
+  if (building.points.length < 10) throw new Error("Ese techo es muy pequeño o irregular para calcular su sombra.");
+  const suns = sunPath(latitude);
+  const found = findObjects(grid, rgb, building, suns);
+  const label = labelTriangles(model, grid, building, found);
+  const points = roofPoints(grid, building.points);
+  let low = Infinity;
+  for (let i = 2; i < points.length; i += 3) low = Math.min(low, points[i]);
+  const { position, index } = model;
+  const above = (t) => position[index[t * 3] * 3 + 2] > low || position[index[t * 3 + 1] * 3 + 2] > low || position[index[t * 3 + 2] * 3 + 2] > low;
+  say("Siguiendo el sol del año", 0.45);
+  const bvh = buildBvh(position, index, label, above);
+  let masks = null;
+  let engine = "cpu";
+  const started = performance.now();
+  if (card) {
+    try {
+      masks = await traceGpu(card, bvh, points, suns, (p) => say("Siguiendo el sol del año", 0.6 + 0.35 * p));
+      engine = "gpu";
+    } catch (error) {
+      console.warn("La tarjeta gráfica no pudo:", error);
+    }
+  }
+  if (!masks) masks = traceCpu(bvh, points, suns, (p) => say("Siguiendo el sol del año", 0.6 + 0.35 * p));
+  const time = performance.now() - started;
+  const sum = summarize(masks, building.points.length, suns, found.objects);
+  const kept = sum.objects.filter((o) => o.year >= LEAST).sort((a, b) => b.year - a.year);
+  const ids = new Set(kept.map((o) => o.id));
+  // Lo que casi no da sombra vuelve a ser parte del terreno.
+  for (let t = 0; t < label.length; t += 1) if (!ids.has(label[t])) label[t] = 0;
+  const border = perimeter(grid, building, found.label, [...ids]);
+  const count = {};
+  const objects = kept.map(({ cells, ...o }) => {
+    count[o.kind] = (count[o.kind] || 0) + 1;
+    return { ...o, name: o.kind + " " + count[o.kind], ...describe(grid, building, { cells }, undefined) };
+  });
+  result = { label, border, objects, building };
+  self.postMessage({
+    type: "calculated", label: label.slice(), inside: building.inside, area: building.area, objects, total: sum.total, own: sum.own,
+    rings: border.rings, borderArea: border.area, reach: reachOf(grid, building, suns),
+    points, lost: sum.points, engine, time, rays: masks.length,
+  });
+}
+
+/** Cuántos triángulos merece cada objeto; lo que sobra es para el edificio. */
+const BUDGET = { "Árbol": (m2) => Math.min(40000, 900 * m2), "Casa vecina": (m2) => 3000 + 130 * m2, "Poste": () => 4000, "Objeto": () => 3000 };
+
+const size = (g) => g.corners.reduce((s, [, c]) => s + c.length / 3, 0);
+
+function reduce(g, goal, error, ...flags) {
+  const ratio = goal / size(g);
+  if (ratio >= 1) return;
+  g.corners = g.corners.map(([p, c]) => [p, c.length ? MeshoptSimplifier.simplify(c, model.position, 3, Math.floor((c.length / 3) * ratio) * 3, error, ["Sparse", "ErrorAbsolute", ...flags])[0] : c]);
+}
+
+/** El edificio se queda con casi todo el detalle: de su orilla sale el contorno en Solar Designer. El terreno, con una quinta parte. */
+function reduceBuilding(triangles, goal) {
+  const { position, index, parts } = model;
+  const near = dilate(result.building.inside, grid.w, grid.h, Math.round(0.6 / grid.cell));
+  const isNear = triangles.map((t) => {
+    const [a, b, c] = [index[t * 3] * 3, index[t * 3 + 1] * 3, index[t * 3 + 2] * 3];
+    const u = Math.min(grid.w - 1, Math.max(0, Math.floor(((position[a] + position[b] + position[c]) / 3 - grid.x0) / grid.cell)));
+    const v = Math.min(grid.h - 1, Math.max(0, Math.floor(((position[a + 1] + position[b + 1] + position[c + 1]) / 3 - grid.y0) / grid.cell)));
+    return near[v * grid.w + u];
+  });
+  const [house, land] = [1, 0].map((k) => ({ corners: splitByPart(parts, index, triangles.filter((_, i) => isNear[i] === k)) }));
+  // La orilla entre los dos no se mueve, para que no quede una raja.
+  if (size(land)) reduce(land, Math.min(size(land), Math.max(goal / 5, goal - size(house))), 0.3, "LockBorder");
+  if (size(house)) reduce(house, goal - size(land), 0.2, "LockBorder");
+  return house.corners.map(([p, c], i) => {
+    const other = land.corners[i][1];
+    const both = new Uint32Array(c.length + other.length);
+    both.set(c);
+    both.set(other, c.length);
+    return [p, both];
+  });
+}
+
+async function save({ names, crop, limit }) {
+  say("Escribiendo el GLB", 0.1);
+  const { position, index, parts } = model;
+  const { w, h, cell, x0, y0 } = grid;
+  const lists = new Map([[0, []], ...result.objects.map((o) => [o.id, []])]);
+  for (let t = 0; t < result.label.length; t += 1) {
+    const [a, b, c] = [index[t * 3] * 3, index[t * 3 + 1] * 3, index[t * 3 + 2] * 3];
+    if (crop && !result.label[t]) {
+      const u = Math.floor(((position[a] + position[b] + position[c]) / 3 - x0) / cell);
+      const v = Math.floor(((position[a + 1] + position[b + 1] + position[c + 1]) / 3 - y0) / cell);
+      if (u < 0 || v < 0 || u >= w || v >= h || !result.border.mask[v * w + u]) continue;
+    }
+    lists.get(result.label[t]).push(t);
+  }
+  const groups = [{ id: 0, name: "Edificio y terreno" }, ...result.objects.map((o) => ({ id: o.id, name: names[o.id] || o.name, kind: o.kind, area: o.area }))]
+    .map((g) => ({ ...g, triangles: Uint32Array.from(lists.get(g.id)) }))
+    .filter((g) => g.triangles.length);
+  const before = groups.reduce((s, g) => s + g.triangles.length, 0);
+  if (limit && before > limit) {
+    await MeshoptSimplifier.ready;
+    let left = limit;
+    for (const g of [...groups.slice(1), groups[0]]) {
+      g.goal = Math.min(g.triangles.length, g.id ? Math.round(BUDGET[g.kind](g.area)) : Math.max(left, limit / 3));
+      left -= g.goal;
+    }
+    groups.forEach((g, i) => {
+      say("Reduciendo la malla", 0.2 + (0.6 * i) / groups.length);
+      if (g.id) {
+        g.corners = splitByPart(parts, index, g.triangles);
+        // Un árbol aguanta más error que un techo.
+        reduce(g, g.goal, g.kind === "Árbol" ? 0.4 : 0.1);
+      } else g.corners = reduceBuilding(g.triangles, g.goal);
+      delete g.triangles;
+    });
+  }
+  const blob = writeGlb(model, groups);
+  const after = groups.reduce((s, g) => s + (g.corners ? size(g) : g.triangles.length), 0);
+  self.postMessage({ type: "saved", blob, triangles: after, before });
+}
+
+const jobs = { open: ({ file }) => open(file), calculate, save };
+let queue = Promise.resolve();
+
+self.addEventListener("message", ({ data }) => {
+  queue = queue.then(() => jobs[data.type](data)).catch((error) => {
+    console.error(error);
+    const memory = error instanceof RangeError || /allocation|memory/i.test(error?.message || "");
+    self.postMessage({ type: "error", during: data.type, message: memory ? "No alcanza la memoria para este modelo. Expórtalo con menos triángulos o con una textura más pequeña." : error?.message || String(error) });
+  });
+});
