@@ -293,3 +293,37 @@ test("zonas excluidas: las cuentas", () => {
   const box = (x0, y0, x1, y1) => [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
   near(coveredArea(box(0, 0, 100, 100), [box(10, 10, 20, 20), box(15, 10, 25, 20), box(95, 95, 110, 110)]), 175, 1e-9);
 });
+
+test("zonas excluidas: con cien zonas también se planifica enseguida", () => {
+  // Diez por diez zonas de 20 × 20 m, cada 90 m, en un mapa de 900 × 900 m.
+  const boxes = Array.from({ length: 100 }, (_, i) => {
+    const [x, y] = [(i % 10) * 90 - 440, Math.floor(i / 10) * 90 - 440];
+    return rect(x, y, x + 20, y + 20);
+  });
+  const component = map([], { boundary: rect(-450, -450, 450, 450), altitude: 60 });
+  const plan = { ...newPlan("Finca", [component, ...boxes.map((box) => newZoneComponent("polygon", box))]), takeoff: at(-470, -470) };
+  const started = performance.now();
+  const result = PlanPlanner.plan(plan);
+  // Antes no acababa; en una computadora lenta son unos pocos segundos.
+  assert.ok(performance.now() - started < 20000);
+  const route = result.items[0].result;
+  assert.deepEqual([route.legs.length, route.legs.reduce((sum, leg) => sum + (leg.via?.length ?? 0), 0), route.photoCount, route.unreached], [135, 181, 1900, 0]);
+  near(route.lengthMeters, 37673.876, 0.01);
+  near(route.durationSeconds, 13232.047, 0.01);
+  assert.ok(closest(route.path, boxes.map(local)) > 1.4);
+});
+
+test("rodear una zona muy larga: el camino más corto aunque dé una vuelta grande", () => {
+  // Dos muros de 600 y 2000 m, uno detrás del otro, que se pasan por lados distintos.
+  const areas = ZonePlanner.areas([rect(-100, 0, 500, 10), rect(-1900, 60, 100, 70)].map((box) => newZoneComponent("polygon", box)), pr);
+  const known = new Map();
+  const go = (from, to) => {
+    const via = ZonePlanner.route(areas, from, to, 0, 100, 10, 0, known);
+    // Preguntar otra vez por las mismas zonas da lo mismo que empezar de nuevo.
+    assert.deepEqual(via, ZonePlanner.route(areas, from, to, 0, 100));
+    return via.map((p) => [Math.round(p.x * 100) / 100, Math.round(p.y * 100) / 100]);
+  };
+  assert.deepEqual(go({ x: 0, y: -20 }, { x: 0, y: 90 }), [[-110, -10], [-110, 20], [110, 50], [110, 80]]);
+  assert.deepEqual(go({ x: 0, y: -20 }, { x: -900, y: 100 }), [[-110, -10], [-110, 20], [110, 50], [110, 80]]);
+  assert.deepEqual(go({ x: 450, y: -20 }, { x: 450, y: 30 }), [[510, -10], [510, 20]]);
+});

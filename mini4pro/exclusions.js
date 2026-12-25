@@ -165,10 +165,10 @@ export function cellsOf(lines) {
  * (vacío = derecho), o null si no hay por dónde. `route`: ZonePlanner.route con margen y mínimo.
  */
 export function linker(areas, route) {
-  const room = (p) => Math.min(DIRECT, ...areas.map((area) => area.distance(p, p)));
+  const room = (p) => areas.reduce((least, area) => (area.apart(p, p, least) ? least : Math.min(least, area.distance(p, p))), DIRECT);
   return (from, to) => {
     const need = Math.min(room(from), room(to)) - 1e-6;
-    if (areas.every((area) => !area.crosses(from, to) && area.distance(from, to) >= need)) return { via: [], length: meters(from, to) };
+    if (areas.every((area) => area.apart(from, to, need) || (!area.crosses(from, to) && area.distance(from, to) >= need))) return { via: [], length: meters(from, to) };
     for (const margin of MARGINS) {
       const via = route(from, to, margin, DIRECT);
       if (via) return { via, length: pathMeters(from, via, to) };
@@ -193,16 +193,29 @@ function flyCells(pool, near, linked, link) {
   const legs = [];
   let at = near;
   while (pending.length) {
-    let best = null;
-    for (const cell of pending) {
-      for (let option = 0; option < 4; option++) {
+    const options = pending.flatMap((cell) =>
+      [0, 1, 2, 3].map((option) => {
         const legsOf = sweep(cell, option);
-        const straight = at ? meters(at, legsOf[0].start) : 0;
-        if (best && straight >= best.step.length - TIE) continue;
-        // Al empezar el mapa solo importa qué queda cerca: el camino hasta ahí es un tránsito.
-        const step = at && (linked || legs.length) ? link(at, legsOf[0].start) : { via: [], length: straight };
-        if (step && (!best || step.length < best.step.length - TIE)) best = { cell, legsOf, step };
-      }
+        return { cell, legsOf, straight: at ? meters(at, legsOf[0].start) : 0 };
+      }),
+    );
+    // Al empezar el mapa solo importa qué queda cerca: el camino hasta ahí es un tránsito.
+    const flying = at && (linked || legs.length);
+    const reach = (it) => {
+      if (it.step === undefined) it.step = flying ? link(at, it.legsOf[0].start) : { via: [], length: it.straight };
+      return it.step;
+    };
+    // Lo que mide el camino más corto, empezando por lo más cercano: así casi ningún otro hay que buscarlo.
+    let shortest = Infinity;
+    for (const it of [...options].sort((p, q) => p.straight - q.straight)) {
+      if (it.straight >= shortest) break;
+      shortest = Math.min(shortest, reach(it)?.length ?? Infinity);
+    }
+    let best = null;
+    for (const it of options) {
+      if (it.straight > shortest + 2 * TIE || (best && it.straight >= best.step.length - TIE)) continue;
+      const step = reach(it);
+      if (step && (!best || step.length < best.step.length - TIE)) best = it;
     }
     if (!best) break;
     pending.splice(pending.indexOf(best.cell), 1);
