@@ -69,6 +69,9 @@ export function folderMoveOf(plan) {
   return move.at === plan.updatedAt && move.editedAt <= move.at ? { at: move.at, editedAt: move.editedAt } : null;
 }
 
+/** La hora más lejana que entiende una fecha (ms): una así o más allá viene de un archivo dañado. */
+export const LAST_TIME = 8.64e15;
+
 /** Cuándo se editó por última vez, sin contar que se haya movido de carpeta. */
 export const editedAt = (plan) => folderMoveOf(plan)?.editedAt ?? plan.updatedAt;
 

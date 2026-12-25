@@ -1,7 +1,7 @@
 // Cálculos de misiones: los mismos que la app del teléfono (mission/Planner.kt y Geo.kt).
 // Los puntos son [latitud, longitud]; las distancias en metros, velocidades en m/s y ángulos en grados.
 import { CLEARANCE, cellsOf, centeredPhotos, coveredArea, freePieces, linker, minimumPiece, orderCells } from "./exclusions.js?v=20261225u";
-import { cleanFolder, folderMoveOf } from "./folders.js?v=20261225u";
+import { LAST_TIME, cleanFolder, folderMoveOf } from "./folders.js?v=20261225u";
 import { waypointTools } from "./waypoints.js?v=20261225u";
 
 const EARTH_RADIUS = 6371000;
@@ -2461,8 +2461,6 @@ function pointFrom(p) {
 }
 /** Una lista de puntos; los que no se entienden se saltan. */
 const pointsFrom = (list) => (Array.isArray(list) ? list : []).map(pointFrom).filter(Boolean);
-/** La hora más lejana que entiende una fecha. */
-const LAST_TIME = 8.64e15;
 
 /**
  * Lee un plan guardado. Las misiones del formato anterior (v1: un solo mapa u órbita) se

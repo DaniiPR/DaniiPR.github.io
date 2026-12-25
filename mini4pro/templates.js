@@ -1,7 +1,7 @@
 // Plantillas: los ajustes de un componente guardados con un nombre, para usarlos en otros o en los
 // nuevos. No guardan nada propio de un sitio (ni el área, ni los puntos, ni el nombre). Igual que
 // Templates.kt en el teléfono; se sincronizan en un solo archivo aparte de las misiones.
-import { cleanFolder, compareNames, plain } from "./folders.js?v=20261225u";
+import { LAST_TIME, cleanFolder, compareNames, plain } from "./folders.js?v=20261225u";
 import {
   CAPTURE_MODES,
   DEFAULT_DRONE,
@@ -226,7 +226,7 @@ export function readLibrary(text) {
     if (!raw || typeof raw !== "object" || typeof raw.id !== "string" || !raw.id || typeof raw.type !== "string" || !raw.type) continue;
     const settings = raw.settings && typeof raw.settings === "object" && !Array.isArray(raw.settings) ? raw.settings : null;
     if (!settings && raw.deleted !== true) continue;
-    const item = { ...raw, name: cleanTemplateName(raw.name) ?? "Plantilla", updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0, settings: settings ?? {} };
+    const item = { ...raw, name: cleanTemplateName(raw.name) ?? "Plantilla", updatedAt: raw.updatedAt > 0 && raw.updatedAt <= LAST_TIME ? Math.trunc(raw.updatedAt) : 0, settings: settings ?? {} };
     if (item.default !== true) delete item.default;
     if (item.deleted !== true) delete item.deleted;
     const other = byId.get(item.id);
