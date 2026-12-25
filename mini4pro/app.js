@@ -118,7 +118,10 @@ import {
   importLitchiCsv,
   PhotoCoverage,
 } from "./planner.js?v=20261225u";
+import { editedAt, foldersOf, moveToFolder } from "./folders.js?v=20261225u";
+import { createFolders, createTemplates } from "./library.js?v=20261225u";
 import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225u";
+import { syncTemplates } from "./templates.js?v=20261225u";
 import { createTimeline } from "./timeline.js?v=20261225u";
 import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225u";
 
@@ -633,15 +636,38 @@ function whenText(time) {
 }
 
 function sortedPlans() {
-  return Object.values(state.missions).sort((a, b) => b.updatedAt - a.updatedAt);
+  return Object.values(state.missions).sort((a, b) => editedAt(b) - editedAt(a));
 }
+
+/** Cambia la carpeta de esas misiones. No cuenta como edición: conservan su fecha en la lista. */
+function moveMissions(plans, folder) {
+  for (const { id } of plans) {
+    const plan = state.missions[id];
+    const moved = plan ? moveToFolder(plan, folder) : plan;
+    if (moved === plan) continue;
+    state.missions[id] = moved;
+    state.dirty[id] = true;
+  }
+  persist();
+  scheduleSync();
+  if (!current) renderList();
+}
+
+const folderList = createFolders({
+  list: $("mission-list"),
+  search: $("list-search"),
+  layer: listLayer,
+  storage,
+  toolDialog,
+  toggleMenu: toggleAddMenu,
+  toast,
+  move: moveMissions,
+});
 
 const planIcon = (plan) => (plan.components.length === 1 ? typeIcon(plan.components[0]) : "plan");
 
 function renderList() {
-  const plans = sortedPlans();
-  const list = $("mission-list");
-  list.replaceChildren();
+  const plans = folderList.start(sortedPlans());
   listLayer.clearLayers();
   $("list-empty").hidden = plans.length > 0;
 
@@ -651,10 +677,13 @@ function renderList() {
     card.innerHTML = `
       <div class="type"><svg><use href="#i-${planIcon(plan)}" /></svg></div>
       <div class="body"><div class="name"></div><div class="meta"></div><div class="when"></div></div>
-      <button class="icon-button card-action" type="button" title="Duplicar" aria-label="Duplicar"><svg><use href="#i-copy" /></svg></button>`;
+      <div class="card-actions">
+        <button class="icon-button card-action" type="button" title="Duplicar" aria-label="Duplicar"><svg><use href="#i-copy" /></svg></button>
+        <button class="icon-button card-action move" type="button" title="Mover a carpeta" aria-label="Mover a carpeta"><svg><use href="#i-folder" /></svg></button>
+      </div>`;
     card.querySelector(".name").textContent = plan.name;
     card.querySelector(".meta").textContent = keepTogether(summary(plan));
-    card.querySelector(".when").textContent = whenText(plan.updatedAt);
+    card.querySelector(".when").textContent = whenText(editedAt(plan));
     card.addEventListener("click", () => openPlan(plan.id));
     card.querySelector(".card-action").addEventListener("click", (event) => {
       event.stopPropagation();
@@ -662,9 +691,13 @@ function renderList() {
       renderList();
       toast(`Copia creada: «${copy.name}»`);
     });
-    list.append(card);
+    card.querySelector(".move").addEventListener("click", (event) => {
+      event.stopPropagation();
+      folderList.moveDialog(plan, foldersOf(plans));
+    });
 
     const group = L.featureGroup().addTo(listLayer);
+    folderList.add(plan, card, group);
     drawPlan(plan, group, { faded: true, interactive: true });
     group.bindTooltip(plan.name, { sticky: true, className: "mission-tooltip", direction: "top" });
     group.on("click", () => openPlan(plan.id));
@@ -673,6 +706,7 @@ function renderList() {
     card.addEventListener("mouseenter", () => group.eachLayer((l) => l.setStyle?.({ weight: 4 })));
     card.addEventListener("mouseleave", () => group.eachLayer((l) => l.setStyle?.({ weight: 2.5 })));
   }
+  folderList.finish();
 }
 
 function fitAll() {
@@ -1711,6 +1745,7 @@ function buildPanel() {
       else if (component.type === "commands") buildCommandsParams(container, component);
       else if (component.type === "zone") buildZoneParams(container, component);
       else buildUnknownParams(container, component);
+      if (selectedPoint === null) templates.row(container, component);
     });
   }
   helpUpdaters.forEach((update) => update());
@@ -2821,7 +2856,22 @@ document.addEventListener("click", (event) => {
   if (menu && !menu.contains(event.target)) menu.remove();
 });
 
-function addComponent(component) {
+const templates = createTemplates({
+  storage,
+  toolDialog,
+  toggleMenu: toggleAddMenu,
+  toast,
+  drone: () => current.drone,
+  find: (id) => current?.components.find((c) => c.id === id),
+  replace: (id, component) =>
+    changePlan(() => {
+      current.components = current.components.map((c) => (c.id === id ? component : c));
+    }),
+  changed: () => scheduleSync(),
+});
+
+function addComponent(fresh) {
+  const component = templates.born(fresh, current.drone);
   remember();
   current.components.push(component);
   save();
@@ -4333,19 +4383,13 @@ function nextName(component) {
 }
 
 /** Una misión nueva con un solo componente, abierta en él. */
-function newMission(component) {
+function newMission(fresh) {
+  const component = templates.born(fresh, lastDrone());
   openPlan(null, newPlan(nextName(component), [component], lastDrone()), component.id);
 }
 
-$("new-map").addEventListener("click", () => {
-  const component = newMapComponent();
-  openPlan(null, newPlan(nextName("map"), [component], lastDrone()), component.id);
-});
-
-$("new-orbit").addEventListener("click", () => {
-  const component = newOrbitComponent();
-  openPlan(null, newPlan(nextName("orbit"), [component], lastDrone()), component.id);
-});
+$("new-map").addEventListener("click", () => newMission(newMapComponent()));
+$("new-orbit").addEventListener("click", () => newMission(newOrbitComponent()));
 
 $("new-more").addEventListener("click", (event) => {
   event.stopPropagation();
@@ -4392,7 +4436,7 @@ $("kml-file").addEventListener("change", async (event) => {
       const added = imported.map((c) => (ids.has(c.id) ? { ...c, id: newMapComponent().id } : c));
       changePlan(() => current.components.push(...added), added.length === 1 ? added[0].id : null);
     } else {
-      const plan = result.plan ? { ...result.plan, id: newPlan().id, updatedAt: Date.now() } : newPlan(result.name || file.name.replace(/\.(km[lz]|dronelink|gpx|csv)$/i, ""), imported, lastDrone());
+      const plan = result.plan ? { ...result.plan, id: newPlan().id, updatedAt: Date.now(), folder: null } : newPlan(result.name || file.name.replace(/\.(km[lz]|dronelink|gpx|csv)$/i, ""), imported, lastDrone());
       state.missions[plan.id] = plan;
       state.dirty[plan.id] = true;
       persist();
@@ -4911,6 +4955,21 @@ function duplicateMission(plan) {
   return copy;
 }
 
+/** Cambia la carpeta de la misión abierta; se puede deshacer. */
+function moveCurrent() {
+  if (!current) return;
+  folderList.moveDialog(current, foldersOf(Object.values(state.missions)), (folder) => {
+    remember();
+    Object.assign(current, moveToFolder(current, folder));
+    state.missions[current.id] = clone(current);
+    state.dirty[current.id] = true;
+    persist();
+    scheduleSync();
+    refresh();
+    toast(folder ? `Ahora está en «${folder}»` : "Quedó sin carpeta");
+  });
+}
+
 function duplicateCurrent() {
   if (!current) return;
   if (!hasGeometry(current)) return toast("Primero marca la misión en el mapa", true);
@@ -4941,6 +5000,7 @@ function planMenuItems() {
     ["split", "Dividir por tiempo de vuelo", "Varias misiones que caben cada una en una batería, con este despegue", () => (planResult?.flown ? splitPlanDialog() : toast("Primero marca la misión en el mapa", true))],
     ["join", "Unir con otras misiones", "Una sola con los componentes de varias, por cercanía", () => joinDialog()],
     ["copy", "Duplicar misión", "Una copia aparte para probar otros parámetros; esta queda igual", () => duplicateCurrent()],
+    ["folder", "Mover a carpeta", current.folder ? `Está en «${current.folder}»` : "Para ordenar la lista de misiones, aquí y en el teléfono", () => moveCurrent()],
     ["fit", "Mover, girar o escalar", "Toda la misión y el despegue juntos, por ejemplo a otro lugar del mapa", needsShape(() => transformDialog())],
     ["upload", "Comparar con un vuelo", "El registro de la app, AirData, Litchi, FlightReader o un GPX: dónde se desvió y qué faltó", needsShape(() => pickFlightLog())],
     ["camera", "Revisar fotos tomadas", "Las fotos del dron (JPEG) o su registro de la app (Fotos para PPK): dónde quedaron pocas y una misión para repetirlas", needsShape(() => pickPhotos())],
@@ -5549,13 +5609,27 @@ function searchItems(query) {
       });
     });
   }
-  const plans = sortedPlans().filter((plan) => plan.id !== current?.id && matches(plan.name, summary(plan)));
+  // Al empezar a escribir, las carpetas antes que sus misiones.
+  for (const folder of words.length ? foldersOf(Object.values(state.missions)).filter((name) => matches(name, "carpeta")).slice(0, 5) : []) {
+    const inside = Object.values(state.missions).filter((plan) => plan.folder === folder).length;
+    items.push({
+      group: "Carpetas",
+      icon: "folder",
+      label: folder,
+      detail: `${inside} ${inside === 1 ? "misión" : "misiones"}`,
+      run: () => {
+        if (current) closeEditor();
+        folderList.reveal(folder);
+      },
+    });
+  }
+  const plans = sortedPlans().filter((plan) => plan.id !== current?.id && matches(plan.name, plan.folder ?? "", summary(plan)));
   for (const plan of plans.slice(0, words.length ? 8 : 5)) {
     items.push({
       group: "Misiones",
       icon: planIcon(plan),
       label: plan.name,
-      detail: summary(plan),
+      detail: plan.folder ? `${plan.folder} · ${summary(plan)}` : summary(plan),
       run: () => {
         if (current) closeEditor();
         openPlan(plan.id);
@@ -5769,6 +5843,7 @@ async function runSync() {
         toast("La misión se actualizó con cambios del teléfono");
       }
     }
+    await syncTemplatesToo();
   } catch (error) {
     lastError = error.message;
     setChip("error", error.offline ? "Sin conexión" : "Error al sincronizar");
@@ -5779,6 +5854,22 @@ async function runSync() {
       syncAgain = false;
       scheduleSync(300);
     }
+  }
+}
+
+let templatesError = "";
+
+/** Las plantillas van después de las misiones: si fallan, las misiones ya quedaron sincronizadas. */
+async function syncTemplatesToo() {
+  try {
+    await syncTemplates(new GitHubSync(token), templates.store);
+    templatesError = "";
+  } catch (error) {
+    const message = `Las misiones se sincronizaron, pero las plantillas no. ${error.message}`;
+    $("sync-chip").title = message;
+    // Se avisa una vez, no cada minuto; sin conexión se intenta otra vez solo.
+    if (!error.offline && message !== templatesError) toast(message, true);
+    templatesError = message;
   }
 }
 

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { Geo, PlanPlanner, newMapComponent, newPlan, normalizePlan, serializePlan } from "../planner.js";
+import { Geo, PlanPlanner, exportKml, newMapComponent, newPlan, normalizePlan, serializePlan } from "../planner.js";
 import { ERRORS, PROTOCOL_VERSIONS, ToolError, createMcpServer, toText } from "../mcp/rpc.mjs";
 import { GitHubStore, MemoryStore } from "../mcp/store.mjs";
 import { INSTRUCTIONS, VERSION, createTools, estimate, outerRing, rectangleBoundary } from "../mcp/tools.mjs";
@@ -444,4 +444,43 @@ test("la extensión mini4pro.mcpb está al día con planner.js, sync.js y mcp/",
   assert.equal(manifest.user_config.github_token.sensitive, true);
   assert.equal(JSON.parse(files.get("mini4pro/package.json")).type, "module");
   assert.deepEqual(JSON.parse(readFileSync(VERSION_FILE, "utf8")), { version: VERSION, hash: sourceHash() }, stale);
+});
+
+test("carpetas: crear, mover, listar por carpeta y no copiarla al importar", async () => {
+  const { store, tools } = setup();
+  const photo = { type: "photo", position: CENTER };
+  const first = await call(tools, "crear_mision", { nombre: "Uno", carpeta: "  Clientes ", componentes: [photo] });
+  assert.equal(first.carpeta, "Clientes");
+  // La misma carpeta escrita de otra forma, y `folder` como en el archivo.
+  const second = await call(tools, "crear_mision", { nombre: "Dos", folder: "CLIENTES", componentes: [photo] });
+  const third = await call(tools, "crear_mision", { nombre: "Tres", componentes: [photo] });
+  assert.ok(!("carpeta" in third));
+  assert.ok(!("folder" in JSON.parse(serializePlan((await store.get(third.mision_id)).mission))));
+
+  const all = await call(tools, "listar_misiones");
+  assert.deepEqual(all.carpetas, ["Clientes"]);
+  assert.equal(all.total, 3);
+  const names = async (args) => (await call(tools, "listar_misiones", args)).misiones.map((m) => m.nombre).sort();
+  assert.deepEqual(await names({ carpeta: "clientes" }), ["Dos", "Uno"]);
+  assert.deepEqual(await names({ carpeta: null }), ["Tres"]);
+  assert.deepEqual(await names({ carpeta: "Otra" }), []);
+
+  // Moverla cambia la hora con la que se sincroniza, pero no la fecha que se ve.
+  const before = (await store.get(third.mision_id)).mission;
+  const moved = await call(tools, "cambiar_mision", { mision_id: third.mision_id, carpeta: "Fincas" });
+  assert.equal(moved.carpeta, "Fincas");
+  assert.equal(moved.actualizada, new Date(before.updatedAt).toISOString());
+  const after = (await store.get(third.mision_id)).mission;
+  assert.ok(after.updatedAt > before.updatedAt);
+  assert.equal(after.folder, "Fincas");
+  const edited = await call(tools, "cambiar_mision", { mision_id: second.mision_id, nombre: "Dos b", carpeta: null });
+  assert.equal(edited.nombre, "Dos b");
+  assert.ok(!("carpeta" in edited));
+  assert.ok(!("folderMove" in (await call(tools, "ver_mision", { mision_id: third.mision_id })).mision));
+
+  // Duplicar la conserva; importar un archivo nace sin carpeta.
+  assert.equal((await call(tools, "duplicar_mision", { mision_id: first.mision_id })).carpeta, "Clientes");
+  const kml = exportKml((await store.get(first.mision_id)).mission);
+  assert.ok(!("carpeta" in (await call(tools, "importar_archivo", { contenido: kml }))));
+  await assert.rejects(call(tools, "crear_mision", { nombre: "X", carpeta: 4, componentes: [photo] }), /carpeta: debe ser texto/);
 });
