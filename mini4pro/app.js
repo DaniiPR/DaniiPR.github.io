@@ -121,6 +121,9 @@ import {
 import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225u";
 import { createTimeline } from "./timeline.js?v=20261225u";
 import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225u";
+import { FaaCeiling, FaaTiles } from "./faa.js?v=20261225u";
+import { createFaaSource } from "./faa-source.js?v=20261225u";
+import { createFaaLayer } from "./faa-layer.js?v=20261225u";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
@@ -158,6 +161,9 @@ const storage = {
     }
   },
 };
+
+/** Los límites de altura de la FAA, para la revisión y la capa del mapa. */
+const faaSource = createFaaSource({ storage });
 
 // ---------- Estado ----------
 
@@ -2351,7 +2357,10 @@ function renderReview(el) {
   }
   const route = document.createElement("div");
   route.className = "checks";
-  route.append(...routeChecks(timeline).map(({ level, text, position }) => checkLine(level, text, position)));
+  // Lo más grave primero, sea del terreno o de la FAA.
+  const rank = { block: 0, bad: 0, warn: 1, info: 2, ok: 3 };
+  const lines = [...routeChecks(timeline), ...faaChecks(timeline)].sort((a, b) => rank[a.level] - rank[b.level]);
+  route.append(...lines.map(({ level, text, position }) => checkLine(level, text, position)));
   el.replaceChildren(route, forecastBlock(timeline, takeoff));
 }
 
@@ -2365,6 +2374,17 @@ function routeChecks(timeline) {
     if (error instanceof TerrainMissingError) return waiting();
     throw error;
   }
+}
+
+/** La ruta contra los límites de altura de la FAA; baja los de la zona si hace falta. */
+function faaChecks(timeline) {
+  const plan = current;
+  const tiles = FaaTiles.ofRoute(timeline);
+  faaSource.ensure(tiles, () => current === plan && helpUpdaters.forEach((update) => update()));
+  if (faaSource.pending(tiles)) return [{ level: "info", text: "Buscando los límites de altura de la FAA…" }];
+  const base = terrain.elevation(timeline.takeoff);
+  const ground = base === null ? null : TerrainFollow.reference(terrain, base);
+  return FaaCeiling.issues(FaaCeiling.check(current, timeline, ground, faaSource.tile), Date.now());
 }
 
 /** El pronóstico para el despegue (lo baja si hace falta) y la luz del sol a esa hora. */
@@ -5045,6 +5065,29 @@ document.addEventListener("click", (event) => {
 });
 setBase(baseLayers[storage.get(BASE_KEY)] ? storage.get(BASE_KEY) : "bing");
 setLabels(storage.get(LABELS_KEY) !== "0");
+
+// Los límites de altura de la FAA. Un clic en una celda dice cuál es, salvo editando un componente.
+const faaLayer = createFaaLayer({
+  map,
+  source: faaSource,
+  storage,
+  insets: () =>
+    window.innerWidth <= 760
+      ? { left: 0, top: 96, right: 60, bottom: document.body.classList.contains("previewing") ? 0 : window.innerHeight * 0.52 }
+      : { left: panelsRight(), top: 96, right: 60, bottom: 24 },
+  canTap: () => !selected() && !document.body.classList.contains("previewing"),
+});
+$("layer-faa").classList.toggle("selected", faaLayer.enabled);
+$("layer-faa").addEventListener("click", () => {
+  faaLayer.setEnabled(!faaLayer.enabled);
+  $("layer-faa").classList.toggle("selected", faaLayer.enabled);
+});
+// Al volver la conexión se pide enseguida lo que no se pudo bajar.
+window.addEventListener("online", () => {
+  faaSource.retry();
+  faaLayer.refresh();
+  helpUpdaters.forEach((update) => update());
+});
 
 /** Tema de la web, como en Dronelink: el del sistema (por defecto), claro u oscuro. */
 const THEME_KEY = "mini4pro.theme";
