@@ -95,9 +95,9 @@ import {
   zoneHeights,
   TerrainFollow,
   MotionTimes,
-} from "./planner.js?v=20261225b";
-import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225b";
-import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225b";
+} from "./planner.js?v=20261225c";
+import { GitHubSync, TOKEN_HELP_URL, syncAll } from "./sync.js?v=20261225c";
+import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261225c";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
@@ -4427,7 +4427,7 @@ async function setPreviewView(view) {
   }
   if (preview.view3d) return preview.view3d.setMode(view);
   try {
-    const { createView3d } = await import("./view3d.js?v=20261225b");
+    const { createView3d } = await import("./view3d.js?v=20261225c");
     // Mientras cargaba se pudo cerrar la vista previa o volver al mapa.
     if (!preview.timeline || preview.view === "map" || preview.view3d) return;
     const layer = map.hasLayer(baseLayers.esri) ? baseLayers.esri : baseLayers.bing;
