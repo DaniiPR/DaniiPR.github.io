@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { Geo, PlanPlanner, newMapComponent, newPlan, normalizePlan, serializePlan } from "../planner.js";
+import { Geo, PlanPlanner, exportKml, newMapComponent, newPlan, normalizePlan, serializePlan } from "../planner.js";
 import { ERRORS, PROTOCOL_VERSIONS, ToolError, createMcpServer, toText } from "../mcp/rpc.mjs";
 import { GitHubStore, MemoryStore } from "../mcp/store.mjs";
 import { INSTRUCTIONS, VERSION, createTools, estimate, outerRing, rectangleBoundary } from "../mcp/tools.mjs";
@@ -182,6 +182,37 @@ test("agregar, ordenar y quitar componentes", async () => {
   assert.deepEqual(mission.components.map((c) => c.type), ["photo"]);
 });
 
+test("waypoints con curvas, punto al que mirar, zoom y grabación por partes", async () => {
+  const { store, tools } = setup();
+  const created = await call(tools, "crear_mision", {
+    nombre: "Curvas",
+    componentes: [
+      {
+        type: "waypoints",
+        points: [[18.2, -66.05], { position: [18.201, -66.05], speed: 3, zoom: 2 }, { position: [18.201, -66.049], action: "videoStart" }, { position: [18.2, -66.049], curve: 0 }],
+        curve: 20,
+        smooth: true,
+        poi: [18.2005, -66.0495],
+        poiAltitude: 5,
+      },
+      { type: "commands", commands: [{ type: "zoom", value: 3 }] },
+    ],
+  });
+  assert.equal(created.estimado.componentes[0].pasa_sin_detenerse, "1 de 4 puntos");
+  const { mission } = await store.get(created.mision_id);
+  const [route, commands] = mission.components;
+  // Con poi y sin heading, mira al punto.
+  assert.deepEqual([route.curve, route.smooth, route.heading, route.poi, route.poiAltitude, route.zoom], [20, true, "poi", [18.2005, -66.0495], 5, null]);
+  assert.deepEqual(route.points.map((p) => [p.speed, p.curve, p.zoom, p.action]), [[null, null, null, "none"], [3, null, 2, "none"], [null, null, null, "videoStart"], [null, 0, null, "none"]]);
+  assert.deepEqual(commands.commands, [{ type: "zoom", value: 3 }]);
+  const tries = (component) => call(tools, "estimar_mision", { componentes: [{ type: "waypoints", points: [[18.2, -66.05], [18.201, -66.05]], ...component }] });
+  await assert.rejects(tries({ curve: 80 }), /curve/);
+  await assert.rejects(tries({ zoom: 5 }), /zoom/);
+  assert.ok((await tries({ heading: "poi" })).estimado.avisos.some((w) => /falta poi/.test(w)));
+  const timed = await tries({ captureMode: "photo", points: [{ position: [18.2, -66.05], action: "videoStart" }, [18.201, -66.05]] });
+  assert.ok(timed.estimado.avisos.some((w) => /videoStart/.test(w)));
+});
+
 test("zone, facade y commands con sus ayudas de geometría", async () => {
   const { store, tools } = setup();
   const created = await call(tools, "crear_mision", {
@@ -224,12 +255,37 @@ test("una ruta que entra en una zona restringida da aviso", async () => {
   const { tools } = setup();
   const result = await call(tools, "estimar_mision", {
     componentes: [
-      { type: "map", rectangle: { center: CENTER, width: 200, length: 200 }, altitude: 40 },
-      { type: "zone", rectangle: { center: CENTER, width: 40, length: 40 } },
+      { type: "orbit", center: CENTER, radius: 30, altitude: 40 },
+      { type: "zone", rectangle: { center: CENTER, width: 200, length: 40 } },
     ],
   });
   assert.equal(result.guardada, false);
   assert.ok(result.estimado.avisos.some((w) => /entra en «Zona restringida 2»/.test(w)));
+});
+
+test("un mapa con zonas excluidas: se guardan, se rodean y se avisa lo que no se vuela", async () => {
+  const { store, tools } = setup();
+  const area = { center: CENTER, width: 200, length: 150 };
+  const hole = rectangleBoundary({ center: CENTER, width: 50, length: 40 }, "x");
+  const made = await call(tools, "crear_mision", { nombre: "Laguna", componentes: [{ type: "map", rectangle: area, altitude: 40, exclusions: [hole] }] });
+  assert.deepEqual((await store.get(made.mision_id)).mission.components[0].exclusions, [hole]);
+  assert.deepEqual(made.estimado.avisos, []);
+  assert.ok(Math.abs(made.estimado.componentes[0].area_ha - 2.8) < 0.01);
+
+  // Encima de todo el mapa: no hay ruta, y el aviso dice por qué (no que falte marcar el área).
+  const cover = rectangleBoundary({ center: CENTER, width: 300, length: 300 }, "x");
+  const covered = await call(tools, "estimar_mision", { componentes: [{ type: "map", rectangle: area, altitude: 40, exclusions: [cover] }] });
+  assert.deepEqual(covered.estimado.avisos, ["Mapa 1 no se vuela: sus zonas excluidas lo tapan entero"]);
+
+  // Con [] se quitan, y entonces no se guardan.
+  const id = (await store.get(made.mision_id)).mission.components[0].id;
+  const cleared = await call(tools, "cambiar_componente", { mision_id: made.mision_id, componente_id: id, cambios: { exclusions: [] } });
+  assert.ok(Math.abs(cleared.estimado.componentes[0].area_ha - 3) < 0.01);
+  assert.ok(!serializePlan((await store.get(made.mision_id)).mission).includes("exclusions"));
+
+  const bad = (exclusions) => call(tools, "estimar_mision", { componentes: [{ type: "map", rectangle: area, exclusions }] });
+  await assert.rejects(bad(hole), /exclusions\[0\]/);
+  await assert.rejects(bad([hole.slice(0, 2)]), /al menos 3 puntos/);
 });
 
 test("estimar_mision no guarda nada; con mision_id puede probar otros componentes", async () => {
@@ -262,13 +318,43 @@ test("listar_misiones (con búsqueda), ver_mision y duplicar_mision", async () =
 test("describir_componentes da los tipos y los campos con rangos y opciones", async () => {
   const { tools } = setup();
   const types = await call(tools, "describir_componentes");
-  assert.deepEqual(Object.keys(types.tipos), ["map", "corridor", "orbit", "waypoints", "photo", "pano", "facade", "commands", "zone"]);
+  assert.deepEqual(Object.keys(types.tipos), ["map", "corridor", "orbit", "waypoints", "photo", "pano", "facade", "commands", "zone", "gcp"]);
   const map = await call(tools, "describir_componentes", { tipo: "map" });
   assert.equal(map.campos.altitude.rango, "5 a 120 m");
   assert.ok(map.campos.pattern.opciones.includes("grid (Cruzado)"));
   assert.equal(map.por_defecto.frontOverlap, 75);
   const waypoints = await call(tools, "describir_componentes", { tipo: "waypoints" });
   assert.ok(waypoints.campos_de_un_punto.action);
+});
+
+test("gcp: puntos de control con todos sus decimales, sus avisos y sin contar como vuelo", async () => {
+  const { store, tools } = setup();
+  const map = { type: "map", rectangle: { center: CENTER, width: 200, length: 150 } };
+  const made = await call(tools, "crear_mision", {
+    nombre: "Con blancos",
+    componentes: [{ type: "gcp", points: [[18.203123456, -66.050123456], { position: { lat: 18.2031, lon: -66.0501 }, name: "BM 7", elevation: 12.345, check: true, target: 161 }, { position: CENTER, name: " ", elevation: 0, target: null }] }, map],
+  });
+  const { mission } = await store.get(made.mision_id);
+  assert.deepEqual(mission.components[0].points, [
+    { name: "GCP1", position: [18.203123456, -66.050123456], elevation: null, check: false, target: null },
+    { name: "BM 7", position: [18.2031, -66.0501], elevation: 12.345, check: true, target: 161 },
+    { name: "GCP3", position: CENTER, elevation: 0, check: false, target: null },
+  ]);
+  const seen = await call(tools, "ver_mision", { mision_id: made.mision_id });
+  assert.deepEqual(seen.mision.components[0].points[0], { name: "GCP1", position: [18.203123456, -66.050123456], check: false });
+  const estimated = made.estimado;
+  assert.equal(estimated.componentes[0].resumen, "2 de control · 1 de comprobación");
+  assert.ok(estimated.avisos.includes("Hay 2 puntos de control: lo recomendado son 5 o más."));
+  assert.ok(!estimated.avisos.some((text) => /no se vuela/.test(text)));
+  const alone = await call(tools, "estimar_mision", { componentes: [map] });
+  assert.equal(estimated.duracion_s, alone.estimado.duracion_s);
+  const docs = await call(tools, "describir_componentes", { tipo: "gcp" });
+  assert.equal(docs.campos_de_un_punto.target.rango, "1 a 161");
+  assert.equal(docs.ajustes_de_camara, undefined);
+  await assert.rejects(call(tools, "crear_mision", { nombre: "x", componentes: [{ type: "gcp", points: [] }] }), /le falta points/);
+  await assert.rejects(call(tools, "crear_mision", { nombre: "x", componentes: [{ type: "gcp", points: [{ position: CENTER, target: 162 }] }] }), /fuera de rango/);
+  await assert.rejects(call(tools, "crear_mision", { nombre: "x", componentes: [{ type: "gcp", points: [{ position: CENTER, target: 2.5 }] }] }), /entero/);
+  await assert.rejects(call(tools, "crear_mision", { nombre: "x", componentes: [{ type: "gcp", points: [{ position: CENTER, altitude: 5 }] }] }), /no existe altitude/);
 });
 
 test("solo lectura: sin herramientas que guardan", async () => {
@@ -343,6 +429,30 @@ test("un cambio que choca con otro hecho al mismo tiempo se vuelve a intentar", 
   const { mission } = await store.get(created.mision_id);
   assert.equal(mission.components[0].radius, 60);
   assert.equal(mission.name, "Cambiada en el teléfono");
+});
+
+test("cambiar una misión no borra lo que esta versión no conoce, ni queda más vieja con el reloj atrasado", async () => {
+  // Guardada por una versión más nueva y con el reloj una hora adelantado.
+  const later = Date.now() + 3_600_000;
+  const saved = {
+    version: 2, id: "nueva", name: "Nueva", updatedAt: later, clima: { viento: 3 },
+    components: [
+      { id: "w", type: "waypoints", enfoque: "lejos", points: [{ position: [18.2, -66.05], altitude: 30, filtro: "ND16" }, { position: [18.201, -66.05], altitude: 30, curve: 5 }] },
+      { id: "x", type: "teletransporte", enabled: true, destino: [1, 2] },
+      { id: "m", type: "map", boundary: rectangleBoundary({ center: CENTER, width: 100, length: 80 }, "area"), solapado: true },
+    ],
+  };
+  const { store, tools } = setup([saved]);
+  await call(tools, "cambiar_componente", { mision_id: "nueva", componente_id: "m", cambios: { altitude: 55 } });
+  await call(tools, "cambiar_componente", { mision_id: "nueva", componente_id: "w", cambios: { speed: 4 } });
+  await call(tools, "cambiar_mision", { mision_id: "nueva", nombre: "Otra" });
+  // Como queda en el archivo.
+  const mission = JSON.parse(serializePlan((await store.get("nueva")).mission));
+  assert.deepEqual([mission.name, mission.clima, mission.updatedAt], ["Otra", { viento: 3 }, later + 3]);
+  const [w, x, m] = mission.components;
+  assert.deepEqual([w.speed, w.enfoque, w.points[0].filtro, w.points[1].curve], [4, "lejos", "ND16", 5]);
+  assert.deepEqual(x, saved.components[1]);
+  assert.deepEqual([m.altitude, m.solapado], [55, true]);
 });
 
 test("GitHubStore usa la rama misiones, un archivo por misión y el sha para cambiar", async () => {
@@ -444,4 +554,43 @@ test("la extensión mini4pro.mcpb está al día con planner.js, sync.js y mcp/",
   assert.equal(manifest.user_config.github_token.sensitive, true);
   assert.equal(JSON.parse(files.get("mini4pro/package.json")).type, "module");
   assert.deepEqual(JSON.parse(readFileSync(VERSION_FILE, "utf8")), { version: VERSION, hash: sourceHash() }, stale);
+});
+
+test("carpetas: crear, mover, listar por carpeta y no copiarla al importar", async () => {
+  const { store, tools } = setup();
+  const photo = { type: "photo", position: CENTER };
+  const first = await call(tools, "crear_mision", { nombre: "Uno", carpeta: "  Clientes ", componentes: [photo] });
+  assert.equal(first.carpeta, "Clientes");
+  // La misma carpeta escrita de otra forma, y `folder` como en el archivo.
+  const second = await call(tools, "crear_mision", { nombre: "Dos", folder: "CLIENTES", componentes: [photo] });
+  const third = await call(tools, "crear_mision", { nombre: "Tres", componentes: [photo] });
+  assert.ok(!("carpeta" in third));
+  assert.ok(!("folder" in JSON.parse(serializePlan((await store.get(third.mision_id)).mission))));
+
+  const all = await call(tools, "listar_misiones");
+  assert.deepEqual(all.carpetas, ["Clientes"]);
+  assert.equal(all.total, 3);
+  const names = async (args) => (await call(tools, "listar_misiones", args)).misiones.map((m) => m.nombre).sort();
+  assert.deepEqual(await names({ carpeta: "clientes" }), ["Dos", "Uno"]);
+  assert.deepEqual(await names({ carpeta: null }), ["Tres"]);
+  assert.deepEqual(await names({ carpeta: "Otra" }), []);
+
+  // Moverla cambia la hora con la que se sincroniza, pero no la fecha que se ve.
+  const before = (await store.get(third.mision_id)).mission;
+  const moved = await call(tools, "cambiar_mision", { mision_id: third.mision_id, carpeta: "Fincas" });
+  assert.equal(moved.carpeta, "Fincas");
+  assert.equal(moved.actualizada, new Date(before.updatedAt).toISOString());
+  const after = (await store.get(third.mision_id)).mission;
+  assert.ok(after.updatedAt > before.updatedAt);
+  assert.equal(after.folder, "Fincas");
+  const edited = await call(tools, "cambiar_mision", { mision_id: second.mision_id, nombre: "Dos b", carpeta: null });
+  assert.equal(edited.nombre, "Dos b");
+  assert.ok(!("carpeta" in edited));
+  assert.ok(!("folderMove" in (await call(tools, "ver_mision", { mision_id: third.mision_id })).mision));
+
+  // Duplicar la conserva; importar un archivo nace sin carpeta.
+  assert.equal((await call(tools, "duplicar_mision", { mision_id: first.mision_id })).carpeta, "Clientes");
+  const kml = exportKml((await store.get(first.mision_id)).mission);
+  assert.ok(!("carpeta" in (await call(tools, "importar_archivo", { contenido: kml }))));
+  await assert.rejects(call(tools, "crear_mision", { nombre: "X", carpeta: 4, componentes: [photo] }), /carpeta: debe ser texto/);
 });

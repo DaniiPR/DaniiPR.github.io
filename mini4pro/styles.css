@@ -239,6 +239,15 @@ button {
   transform: scale(1.15);
 }
 
+/* Las esquinas y puntos medios de una zona excluida, en rojo para no confundirlos con los del área. */
+.vertex-handle.excluded {
+  border-color: #ff453a;
+}
+
+.mid-handle.excluded {
+  color: #d92d20;
+}
+
 /* Centro del área: se arrastra para mover el área entera. */
 .move-handle {
   width: 32px;
@@ -280,6 +289,38 @@ button {
   width: 18px;
   height: 18px;
   fill: #fff;
+}
+
+/* El punto al que mira un recorrido: azul, con un ojo. */
+.look-at {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: #2b8ff2;
+  border: 3px solid #fff;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 0 0 6px rgba(43, 143, 242, 0.3), 0 1px 6px rgba(0, 0, 0, 0.5);
+  cursor: move;
+}
+
+.look-at svg {
+  width: 17px;
+  height: 17px;
+  fill: #fff;
+}
+
+.look-at.small {
+  width: 22px;
+  height: 22px;
+  border-width: 2px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  cursor: pointer;
+}
+
+.look-at.small svg {
+  width: 13px;
+  height: 13px;
 }
 
 /* Pines: azul con el número del componente donde empieza; azul oscuro con H en el despegue. */
@@ -457,6 +498,71 @@ button {
   transform: translateX(-50%) scale(0.85);
 }
 
+/* Punto de control: un tablero blanco y negro, cuadrado; el de comprobación, redondo. */
+.gcp {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  border: 2px solid #fff;
+  border-radius: 4px;
+  background: conic-gradient(#111 25%, #fff 0 50%, #111 0 75%, #fff 0);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 1px 6px rgba(0, 0, 0, 0.5);
+  transition: transform 0.1s;
+}
+
+.gcp.round {
+  border-radius: 50%;
+}
+
+.leaflet-marker-draggable .gcp {
+  cursor: grab;
+}
+
+.leaflet-marker-draggable .gcp:hover {
+  transform: scale(1.1);
+}
+
+.gcp.open {
+  transform: scale(1.18);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 0 0 7px rgba(61, 220, 132, 0.4), 0 1px 6px rgba(0, 0, 0, 0.5);
+}
+
+.gcp.dim {
+  opacity: 0.75;
+}
+
+.gcp.off {
+  filter: grayscale(1);
+  opacity: 0.45;
+}
+
+.gcp-label {
+  position: absolute;
+  top: 23px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #fff;
+  pointer-events: none;
+}
+
+/* De lejos los nombres se encimarían; más lejos, también los blancos. */
+.gcp-far .gcp:not(.open) .gcp-label {
+  display: none;
+}
+
+.gcp.faded,
+.gcp-small .gcp:not(.open) {
+  transform: scale(0.6);
+}
+
 /* La flecha que se arrastra para cambiar hacia dónde mira la cámara. */
 .heading-handle {
   width: 26px;
@@ -597,14 +703,14 @@ body.component-open #panel {
 .panel-header {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-height: 44px;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   flex: 1;
   min-width: 0;
 }
@@ -777,8 +883,17 @@ a.button {
   text-decoration: none;
 }
 
-.ppk-link {
+/* Las páginas para después del vuelo, una al lado de la otra. */
+.photo-links {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
   margin-top: 4px;
+}
+
+.photo-links .button {
+  padding: 0 8px;
+  font-size: 13px;
 }
 
 .icon-button {
@@ -933,6 +1048,261 @@ a.button {
   }
 }
 
+/* Los dos botones de la tarjeta van uno sobre otro, para no quitarle sitio al nombre. */
+.card-actions {
+  flex: none;
+  margin: -6px -4px -6px 0;
+}
+
+.card-actions .card-action {
+  width: 32px;
+  height: 32px;
+}
+
+.card-actions svg {
+  width: 18px;
+  height: 18px;
+}
+
+.mission-card.dragging {
+  opacity: 0.45;
+}
+
+.list-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  margin-top: 12px;
+  padding: 0 12px;
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  background: var(--field);
+}
+
+.list-search:focus-within {
+  border-color: var(--accent-line);
+}
+
+.list-search svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--text-3);
+}
+
+.list-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+.list-search input::placeholder {
+  color: var(--text-3);
+}
+
+/* ---------- Carpetas ---------- */
+
+.folder {
+  border-radius: var(--radius);
+}
+
+.folder + .folder {
+  margin-top: 6px;
+}
+
+.folder-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  margin-bottom: 4px;
+  padding-right: 4px;
+  border-radius: 10px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.folder-header:hover {
+  background: var(--card);
+  color: var(--text);
+}
+
+.folder-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 0 0 8px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  font-weight: inherit;
+  text-align: left;
+}
+
+.folder-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.folder-header svg {
+  flex: none;
+}
+
+.folder-header .chevron {
+  width: 18px;
+  height: 18px;
+  transform: rotate(90deg);
+  transition: transform 0.15s;
+}
+
+.folder.folded .chevron {
+  transform: none;
+}
+
+.folder-header .folder-icon {
+  width: 18px;
+  height: 18px;
+  color: var(--accent-text);
+}
+
+.folder.loose .folder-icon {
+  display: none;
+}
+
+.folder-header .name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-header .count {
+  flex: none;
+  color: var(--text-3);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.folder-header .card-action {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin-left: auto;
+  opacity: 0;
+}
+
+.folder-header:hover .card-action,
+.folder-header .card-action:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .folder-header .card-action {
+    opacity: 1;
+  }
+}
+
+.folder .add-menu {
+  margin: 0 0 10px;
+}
+
+/* Donde se puede soltar la misión que se arrastra. */
+.folder.drop {
+  background: var(--accent-soft);
+  outline: 2px dashed var(--accent-line);
+  outline-offset: -1px;
+}
+
+.tool-choices .folder-name {
+  flex: 1;
+  height: 36px;
+  width: auto;
+  padding: 0 10px;
+  border: 1px solid var(--stroke);
+  border-radius: 10px;
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+}
+
+/* ---------- Plantillas ---------- */
+
+.template-buttons {
+  grid-template-columns: auto 1fr;
+}
+
+.template-list {
+  max-height: min(420px, 55vh);
+  margin: 14px -6px 0;
+  padding: 0 6px;
+  overflow: auto;
+}
+
+.template-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 8px;
+  padding-right: 6px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.template-row:hover {
+  background: var(--card-hover);
+  border-color: var(--accent-line);
+}
+
+.template-main {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  text-align: left;
+}
+
+.template-main .name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.template-main .meta {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.template-default {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.template-list .add-menu {
+  margin: 0 0 10px;
+  box-shadow: none;
+}
+
 .empty {
   color: var(--text-2);
   margin-top: 24px;
@@ -970,6 +1340,12 @@ a.button {
 .name-input::placeholder {
   /* Sin nombre propio se ve el del tipo ("Mapa"), en gris claro como en la app. */
   color: var(--text-2);
+}
+
+/* "Puntos de control" cabe entero. */
+#component-name:placeholder-shown {
+  font-size: 16px;
+  letter-spacing: -0.01em;
 }
 
 .name-input:hover {
@@ -1130,6 +1506,11 @@ a.button {
   height: 36px;
   width: 132px;
   flex: none;
+}
+
+/* "La del componente" y otros textos de un campo vacío caben enteros. */
+.param.long-placeholder .value-box {
+  width: 168px;
 }
 
 .value-box:focus-within {
@@ -2043,6 +2424,62 @@ button.check:hover {
   margin: 6px 4px;
 }
 
+/* La capa de los límites de la FAA: cómo va (cargando, sin conexión…) y lo que dice cada celda. */
+.faa-status {
+  position: fixed;
+  top: 64px;
+  left: calc(var(--panel-width) + 24px);
+  z-index: 999;
+  max-width: calc(100vw - var(--panel-width) - 100px);
+  padding: 6px 12px;
+  background: var(--panel);
+  backdrop-filter: blur(var(--blur)) saturate(1.4);
+  border: 1px solid var(--stroke);
+  border-radius: 10px;
+  box-shadow: var(--shadow-sm);
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+/* Dibujando una zona excluida, ahí va lo que hay que tocar. */
+.faa-status[hidden],
+body.previewing .faa-status,
+body:has(.draw-bar:not([hidden])) .faa-status {
+  display: none;
+}
+
+.faa-popup .leaflet-popup-content-wrapper,
+.faa-popup .leaflet-popup-tip {
+  background: var(--panel-solid);
+  color: var(--text);
+  box-shadow: var(--shadow-menu);
+}
+
+.faa-popup .leaflet-popup-content-wrapper {
+  border-radius: 12px;
+}
+
+.faa-popup .leaflet-popup-content {
+  margin: 12px 14px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.faa-popup .leaflet-popup-content b {
+  padding-right: 14px;
+}
+
+.faa-popup .leaflet-popup-content p {
+  margin: 6px 0 0;
+  color: var(--text-2);
+}
+
+.faa-popup a.leaflet-popup-close-button {
+  color: var(--text-3);
+}
+
 .map-hint {
   position: fixed;
   bottom: 28px;
@@ -2066,14 +2503,15 @@ button.check:hover {
 /* Algo de la misión entra en una zona restringida: arriba de la pista del mapa. */
 .zone-warning {
   position: fixed;
-  bottom: 76px;
+  /* La pista puede tener varias líneas: app.js dice cuánto ocupa. */
+  bottom: calc(38px + var(--hint-height, 38px));
   left: calc(50% + var(--panel-width) / 2);
   transform: translateX(-50%);
   z-index: 1000;
   display: flex;
   align-items: center;
   gap: 8px;
-  max-width: min(640px, calc(100vw - var(--panel-width) - 48px));
+  max-width: min(640px, calc(100vw - var(--panel-width) - 140px));
   padding: 9px 16px 9px 12px;
   background: var(--danger);
   color: #fff;
@@ -2110,6 +2548,69 @@ body.previewing .zone-warning {
   white-space: pre-line;
 }
 
+/* Un mapa que no se vuela entero por sus zonas excluidas: avisa, pero no es un bloqueo. */
+.zone-warning.partial {
+  background: #b45309;
+}
+
+/* Lo que dice qué tocar mientras se dibuja una zona excluida, arriba del mapa. */
+.draw-bar {
+  position: fixed;
+  top: 68px;
+  left: calc(50% + var(--panel-width) / 2);
+  transform: translateX(-50%);
+  z-index: 1001;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  /* Sin tapar los botones de la derecha. */
+  max-width: calc(100vw - var(--panel-width) - 128px);
+  padding: 8px 8px 8px 18px;
+  background: var(--panel-solid);
+  border: 1px solid var(--stroke);
+  border-radius: 999px;
+  font-weight: 600;
+  font-size: 13px;
+  box-shadow: var(--shadow-menu);
+}
+
+.draw-bar[hidden],
+body.previewing .draw-bar {
+  display: none;
+}
+
+.draw-bar span {
+  margin-right: 8px;
+}
+
+.draw-bar .button {
+  flex: none;
+  border-radius: 999px;
+}
+
+.exclusion-row {
+  cursor: pointer;
+}
+
+.exclusion-main {
+  display: flex;
+  align-items: center;
+  gap: inherit;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.component-icon.exclusion-icon {
+  background: var(--danger);
+}
+
 .toast {
   position: fixed;
   top: 68px;
@@ -2122,7 +2623,8 @@ body.previewing .zone-warning {
   border-radius: 12px;
   font-weight: 600;
   box-shadow: var(--shadow-menu);
-  max-width: min(560px, 90vw);
+  width: max-content;
+  max-width: min(560px, calc(100vw - var(--panel-width) - 48px));
 }
 
 .toast.error {
@@ -2149,7 +2651,8 @@ body.previewing .zone-warning {
 /* Una ventana que deja mover el mapa: arriba a la derecha, sin tapar el panel. */
 .dialog.floating {
   position: fixed;
-  inset: 72px 76px auto auto;
+  /* Al lado de los botones del mapa; en el teléfono no cabe al lado y va encima. */
+  inset: 72px clamp(16px, calc(100vw - 376px), 76px) auto auto;
   margin: 0;
   width: min(360px, calc(100vw - 32px));
   padding: 18px 20px;
@@ -2408,6 +2911,22 @@ body.previewing .zone-warning {
   align-items: center;
   gap: 8px;
   margin-top: 18px;
+}
+
+/* En una ventana larga, los botones se quedan a la vista. */
+.tool-dialog .dialog-actions {
+  position: sticky;
+  bottom: -22px;
+  z-index: 1;
+  margin: 6px -24px -22px;
+  padding: 12px 24px 22px;
+  background: var(--panel-solid);
+}
+
+.dialog.floating .dialog-actions {
+  bottom: -18px;
+  margin: 6px -20px -18px;
+  padding: 12px 20px 18px;
 }
 
 .spacer {
@@ -3218,9 +3737,41 @@ body.previewing .leaflet-right .leaflet-control-zoom {
     left: 50%;
   }
 
+  .faa-status {
+    left: 8px;
+    max-width: calc(100vw - 72px);
+  }
+
+  .draw-bar {
+    left: 8px;
+    right: 64px;
+    width: auto;
+    max-width: none;
+    padding-left: 14px;
+    border-radius: 18px;
+    transform: none;
+  }
+
+  .draw-bar span {
+    flex: 1;
+  }
+
   .zone-warning {
-    bottom: calc(52vh + 68px);
+    bottom: calc(52vh + 28px + var(--hint-height, 38px));
     max-width: 90vw;
+  }
+
+  /* En la mitad de la pantalla no cabe la lista: se desplaza todo el panel. */
+  #list-view {
+    overflow-y: auto;
+  }
+
+  #list-view > * {
+    flex: none;
+  }
+
+  #list-view .mission-list {
+    overflow: visible;
   }
 
   .map-hint {
@@ -3403,4 +3954,115 @@ body.previewing .leaflet-right .leaflet-control-zoom {
     --plan-width: 380px;
     --panel-width: 380px;
   }
+}
+
+/* Puntos de control: sus números son largos, y en su tarjeta va el mismo blanco que en el mapa. */
+.param.wide-value .value-box {
+  width: 184px;
+}
+
+.component-icon .gcp {
+  width: 18px;
+  height: 18px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+}
+
+.component-card .meta.warn,
+.section-note.warn {
+  color: var(--warn);
+}
+
+.hyperlapse-note {
+  white-space: pre-line;
+}
+
+.tool-body > input[hidden] + .button {
+  margin-top: 14px;
+}
+
+.tool-grid .whole {
+  grid-column: 1 / -1;
+}
+
+.field select,
+.field textarea {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--stroke);
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+  padding: 0 10px;
+}
+
+.field > select {
+  height: 42px;
+  padding-right: 34px;
+  text-overflow: ellipsis;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%238b96a3'%3E%3Cpath d='M7.41,8.59L12,13.17l4.59,-4.58L18,10l-6,6 -6,-6z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 18px;
+}
+
+.field > select option {
+  background: var(--panel-solid);
+  color: var(--text);
+}
+
+.field textarea {
+  padding: 10px 12px;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+  resize: vertical;
+}
+
+.field select:focus,
+.field textarea:focus {
+  outline: none;
+  border-color: var(--accent-text);
+}
+
+.tool-body .checks {
+  margin-top: 10px;
+}
+
+.gcp-table {
+  width: 100%;
+  margin-top: 6px;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gcp-table th,
+.gcp-table td {
+  padding: 4px;
+  text-align: right;
+  border-bottom: 1px solid var(--stroke);
+}
+
+.gcp-table th {
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.gcp-table th:first-child,
+.gcp-table td:first-child {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.gcp-sample {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--field);
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-x: auto;
 }

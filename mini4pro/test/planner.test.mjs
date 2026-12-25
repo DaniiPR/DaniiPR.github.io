@@ -943,6 +943,42 @@ test("los componentes nuevos se guardan y se leen igual, sin campos vacíos", ()
   assert.deepEqual(normalizePlan(JSON.parse(text)), plan);
 });
 
+/** El mismo de MissionJsonTest.kt: todo lo que puede venir mal en un archivo tocado a mano o dañado. */
+const ODD = `{"version":2,"id":"raro","name":"Rara","updatedAt":1e300,"takeoff":[500,-66],"transitSpeed":1e300,"components":[[],null,
+{"id":"m","type":"map","boundary":[[18.4,-66.05],null,[18.4],[18.41,-66.05,30],[18.41,"x"],["18.41","-66.04"],[95,-66],[18.4,1e300]],"start":[null,1],"altitude":"50","frontOverlap":null,"sideOverlap":{},"maxSpeed":0,"minPhotoInterval":-3,"frontDistance":1e300,"direction":"norte"},
+{"id":"o","type":"orbit","center":[18.4],"radius":0,"speed":"abc","rotations":-1,"finalRadius":0,"finalAltitude":1e300,"altitude":null,"captureMode":"photo","photoInterval":-1},
+{"id":"f","type":"photo","position":["a",1],"heading":1e9,"altitude":[]},
+{"id":"w","type":"waypoints","points":[{"position":[18.4,-66.05,12],"altitude":1e300,"speed":-1,"hoverSeconds":"7"},{"position":null}],"poi":[1e300,1]},
+{"id":"c","type":"commands","position":[18.4,-400],"commands":[{"type":"wait","value":1e300},null,{"type":"altitude","value":"25"}]}]}`;
+
+test("un archivo con números y puntos dañados se lee, y lo que está mal toma el valor de siempre", () => {
+  const plan = normalizePlan(JSON.parse(ODD));
+  assert.ok(Math.abs(plan.updatedAt - Date.now()) < 60_000);
+  assert.equal(normalizePlan({ ...JSON.parse(ODD), updatedAt: "1782000000000" }).updatedAt, 1782000000000);
+  assert.ok(normalizePlan({ ...JSON.parse(ODD), updatedAt: null }).updatedAt > 1782000000000);
+  assert.deepEqual([plan.takeoff, plan.transitSpeed], [null, 8]);
+  const [map, orbit, photo, route, commands] = plan.components;
+  assert.equal(plan.components.length, 5);
+  assert.deepEqual(map.boundary, [[18.4, -66.05], [18.41, -66.05], [18.41, -66.04]]);
+  assert.deepEqual([map.start, map.altitude, map.frontOverlap, map.sideOverlap, map.maxSpeed, map.minPhotoInterval, map.frontDistance, map.direction], [null, 50, 75, 70, 8, 5, 10, 0]);
+  assert.deepEqual([orbit.center, orbit.radius, orbit.speed, orbit.rotations, orbit.finalRadius, orbit.finalAltitude, orbit.altitude, orbit.photoInterval], [null, 30, 4, 1, null, null, 20, 5]);
+  assert.deepEqual([photo.position, photo.heading, photo.altitude], [null, 0, 30]);
+  assert.equal(route.points.length, 1);
+  assert.deepEqual([route.points[0].position, route.points[0].altitude, route.points[0].speed, route.points[0].hoverSeconds, route.poi], [[18.4, -66.05], 30, null, 7, null]);
+  assert.deepEqual([commands.position, commands.commands], [[18.4, -400], [{ type: "wait", value: 5 }, { type: "altitude", value: 25 }]]);
+  // Y con eso se puede calcular todo.
+  assert.ok(PlanPlanner.plan(plan).photoCount > 0);
+  assert.equal(serializePlan(normalizePlan(JSON.parse(serializePlan(plan)))), serializePlan(plan));
+});
+
+test("lo que un punto trae de una versión más nueva se queda", () => {
+  const point = { position: [18.4, -66.05], altitude: 30, action: "none", hoverSeconds: 3, futuro: { a: 1 } };
+  const blanco = { name: "A", position: [18.4, -66.05], elevation: 12.5, check: false, foto: "x" };
+  const json = { version: 2, id: "p", name: "p", components: [{ id: "w", type: "waypoints", points: [point] }, { id: "g", type: "gcp", points: [blanco] }] };
+  const [route, gcp] = JSON.parse(serializePlan(normalizePlan(json))).components;
+  assert.deepEqual([route.points[0].futuro, gcp.points[0].foto], [{ a: 1 }, "x"]);
+});
+
 test("un componente de una versión más nueva se guarda tal cual y no se vuela", () => {
   const plan = normalizePlan(structuredClone(pointsFixture));
   const future = plan.components[3];
@@ -1366,12 +1402,16 @@ test("zonas: una baja se pasa por encima y una alta solo cuenta para el regreso"
 
 test("zonas: lo que entra, el despegue y el aterrizaje", () => {
   const map = { ...newMapComponent([at(-20, 50), at(20, 50), at(20, 120), at(-20, 120)]), altitude: 30 };
-  const plan = { ...newPlan("Z", [map, block()]), takeoff: at(0, 200), finishAction: "HOVER" };
+  // Un mapa rodea la zona que lo toca (test/exclusions.test.mjs); un corredor no.
+  const around = { ...newPlan("Z", [map, block()]), takeoff: at(0, 200), finishAction: "HOVER" };
+  assert.deepEqual(ZonePlanner.violations(around, PlanPlanner.plan(around)), []);
+  const corridor = { ...newCorridorComponent([at(0, 120), at(0, 50)]), altitude: 30 };
+  const plan = { ...around, components: [corridor, block()] };
   assert.deepEqual(
     ZonePlanner.violations(plan, PlanPlanner.plan(plan)).map((v) => v.message),
-    ["La ruta de Mapa 1 entra en «Zona restringida 2»"],
+    ["La ruta de Corredor 1 entra en «Zona restringida 2»"],
   );
-  const over = { ...plan, components: [map, block(25)] };
+  const over = { ...plan, components: [corridor, block(25)] };
   assert.deepEqual(ZonePlanner.violations(over, PlanPlanner.plan(over)), []);
   const inside = { ...newPlan("Z", [block(), photoAt(0, 100)]), takeoff: at(0, 50), finishAction: "HOVER" };
   assert.equal(ZonePlanner.violations(inside, PlanPlanner.plan(inside))[0].message, "El despegue está dentro de «Zona restringida 1»");
@@ -2350,4 +2390,15 @@ test("el pronóstico usa lo que aguanta cada dron", () => {
   const cold = { ...hour, temperature: -25, rain: 0, wind: [3, null, null], gust: 4 };
   assert.equal(Weather.level(cold, 10, "m30"), "warn");
   assert.deepEqual(Weather.issues(cold, 10, "m30").at(-1), { level: "warn", text: "-25 °C: el Matrice 30 vuela entre −20 y 50 °C" });
+});
+
+test("la página no toma por HTML un nombre que venga en un archivo", () => {
+  // El nombre de una misión importada puede traer etiquetas: donde se escribe HTML no va, o va con escape().
+  for (const file of ["app.js", "control-points.js", "exclusions-ui.js", "faa-layer.js", "gcp-app.js", "library.js", "ppk-app.js", "timeline.js", "view3d.js"]) {
+    const source = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+    for (const [, content] of source.matchAll(/bindTooltip\(\s*([^,)]+)/g)) assert.doesNotMatch(content, /^\w+(\.\w+)*\.(name|type|folder)$/, file);
+    for (const [, html] of source.matchAll(/(?:innerHTML\s*=|insertAdjacentHTML\([^,]+,|html:)\s*`([^`]*)`/g)) {
+      for (const [, value] of html.matchAll(/\$\{([^}]*)\}/g)) assert.doesNotMatch(value.replace(/escape\([^)]*\)|\w+\[[^\]]*\]/g, ""), /\.(name|type|folder|photo)\b(?! ===)/, file);
+    }
+  }
 });

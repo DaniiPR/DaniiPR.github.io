@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0b0e11" />
+    <script>
+      // El mismo tema que el planificador: Sistema (por defecto), Claro u Oscuro.
+      try {
+        const theme = localStorage.getItem("mini4pro.theme");
+        const dark = theme === "dark" || (theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        document.querySelector('meta[name="theme-color"]').content = dark ? "#0b0e11" : "#eef1f5";
+      } catch {}
+    </script>
+    <meta name="robots" content="noindex" />
+    <title>Mini 4 Pro · Blancos</title>
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="styles.css?v=20261225v" />
+    <link rel="stylesheet" href="ppk.css?v=20261225v" />
+    <link rel="stylesheet" href="gcp.css?v=20261225v" />
+  </head>
+  <body class="ppk-page gcp-page">
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <symbol id="i-cct" viewBox="0 0 24 24"><path d="M12,8.4a3.6,3.6 0 1,0 0,7.2a3.6,3.6 0 1,0 0,-7.2zM12,1.5v3.2a7.3,7.3 0 0,1 7.3,7.3h3.2A10.5,10.5 0 0,0 12,1.5zM1.5,12A10.5,10.5 0 0,0 12,22.5v-3.2A7.3,7.3 0 0,1 4.7,12z" /></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z" /></symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><path d="M12,4l-1.41,1.41L16.17,11H4v2h12.17l-5.58,5.59L12,20l8,-8z" /></symbol>
+      <symbol id="i-upload" viewBox="0 0 24 24"><path d="M9,16h6v-6h4l-7,-7 -7,7h4zM5,18h14v2H5z" /></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M19,9h-4V3H9v6H5l7,7 7,-7zM5,18v2h14v-2H5z" /></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z" /></symbol>
+      <symbol id="i-print" viewBox="0 0 24 24"><path d="M19,8H5c-1.66,0 -3,1.34 -3,3v6h4v4h12v-4h4v-6c0,-1.66 -1.34,-3 -3,-3zM16,19H8v-5h8v5zM19,12c-0.55,0 -1,-0.45 -1,-1s0.45,-1 1,-1 1,0.45 1,1 -0.45,1 -1,1zM18,3H6v4h12V3z" /></symbol>
+      <symbol id="i-warn" viewBox="0 0 24 24"><path d="M1,21h22L12,2 1,21zM13,18h-2v-2h2v2zM13,14h-2v-4h2v4z" /></symbol>
+      <symbol id="i-photo" viewBox="0 0 24 24"><path d="M21,19V5c0,-1.1 -0.9,-2 -2,-2H5c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h14c1.1,0 2,-0.9 2,-2zM8.5,13.5l2.5,3.01L14.5,12l4.5,6H5l3.5,-4.5z" /></symbol>
+    </svg>
+
+    <aside id="panel" class="panel">
+      <section class="view">
+        <header class="panel-header">
+          <div class="brand">
+            <div class="brand-mark"><svg><use href="#i-cct" /></svg></div>
+            <div>
+              <h1>Blancos</h1>
+              <p>De 12 bits, sin Metashape</p>
+            </div>
+          </div>
+          <a class="button text small" href="index.html"><svg><use href="#i-back" /></svg>Misiones</a>
+        </header>
+
+        <div id="mode" class="segmented gcp-mode" role="tablist">
+          <button type="button" role="tab" data-mode="read" class="selected">Leer fotos</button>
+          <button type="button" role="tab" data-mode="print">Imprimir blancos</button>
+        </div>
+
+        <div id="read-panel" class="params">
+          <p class="summary">
+            Busca los blancos redondos en las fotos y dice cuál es cada uno y en qué píxel está. Todo pasa en este
+            navegador: las fotos no se suben a ningún sitio.
+          </p>
+
+          <div class="ppk-step" id="step-photos">
+            <span class="ppk-n">1</span>
+            <div class="ppk-step-body">
+              <div class="ppk-step-title">Fotos del vuelo</div>
+              <p class="ppk-step-status" id="photos-status">Las JPG originales del dron. También puedes arrastrarlas aquí.</p>
+              <div class="gcp-step-buttons">
+                <button id="photos-button" class="button outline small" type="button">Fotos</button>
+                <button id="folder-button" class="button outline small" type="button">Carpeta</button>
+              </div>
+            </div>
+            <input id="photos-file" type="file" accept=".jpg,.jpeg,image/jpeg" multiple hidden />
+            <input id="folder-file" type="file" webkitdirectory multiple hidden />
+          </div>
+
+          <div class="ppk-step" id="step-points">
+            <span class="ppk-n">2</span>
+            <div class="ppk-step-body">
+              <div class="ppk-step-title">Coordenadas de los blancos</div>
+              <p class="ppk-step-status" id="points-status">De una misión, de un CSV o a mano. El número de blanco las une con las fotos.</p>
+              <div class="gcp-step-buttons">
+                <button id="points-button" class="button outline small" type="button">Poner coordenadas</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="ppk-step" id="step-search">
+            <span class="ppk-n">3</span>
+            <div class="ppk-step-body">
+              <div class="ppk-step-title">Buscar</div>
+              <p class="ppk-step-status" id="search-status">Una foto de 48 MP tarda unos segundos.</p>
+              <div id="search-bar" class="gcp-bar" hidden><span></span></div>
+              <div class="gcp-step-buttons">
+                <button id="search-button" class="button primary small" type="button" disabled>Buscar los blancos</button>
+                <button id="cancel-button" class="button outline small" type="button" hidden>Cancelar</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="section-title">TIPO DE BLANCO</div>
+          <div id="ink" class="segmented">
+            <button type="button" data-value="black" class="selected">Negro en papel blanco</button>
+            <button type="button" data-value="white">Al revés</button>
+          </div>
+          <div id="sense" class="segmented">
+            <button type="button" data-value="metashape" class="selected">Números de Metashape</button>
+            <button type="button" data-value="other">Otro programa</button>
+          </div>
+          <p class="section-note">
+            El número leído es el que Metashape escribe en la hoja. Si los imprimiste con otro programa, compara uno una vez:
+            si no coincide, escoge «Otro programa».
+          </p>
+
+          <div id="results" hidden>
+            <div class="section-title">RESULTADO</div>
+            <div id="stats" class="stats ppk-stats"></div>
+            <div id="target-list" class="ppk-list"></div>
+          </div>
+        </div>
+
+        <div id="print-panel" class="params" hidden>
+          <p class="summary">
+            Hojas con los blancos y su número. Los que ya imprimiste de Metashape sirven igual: no hace falta cambiarlos.
+          </p>
+          <label class="field">
+            <span>Números (del 1 al 161)</span>
+            <input id="print-numbers" type="text" inputmode="numeric" placeholder="1-10, 14" autocomplete="off" />
+          </label>
+          <p id="print-skipped" class="section-note warn" role="status" hidden></p>
+          <button id="print-suggest" class="button outline small gcp-suggest" type="button">Proponer 10 que no se confunden</button>
+
+          <div class="section-title">TAMAÑO</div>
+          <div id="print-mode" class="segmented">
+            <button type="button" data-value="flight" class="selected">Según el vuelo</button>
+            <button type="button" data-value="hand">A mano</button>
+          </div>
+          <label class="field">
+            <span>Dron</span>
+            <div class="select-box gcp-select"><select id="print-drone"></select></div>
+          </label>
+          <div id="print-photo" class="segmented"></div>
+          <label class="field">
+            <span>Altura de vuelo (m)</span>
+            <input id="print-altitude" type="number" min="5" max="120" step="1" inputmode="decimal" />
+          </label>
+          <label class="field" id="print-hand" hidden>
+            <span>Diámetro del círculo central (mm)</span>
+            <input id="print-dot" type="number" min="10" max="400" step="5" inputmode="decimal" />
+          </label>
+          <p id="print-note" class="section-note"></p>
+          <button id="print-one" class="button outline small" type="button" hidden></button>
+          <p class="section-note">
+            En la impresora escoge papel carta y tamaño real (100 %), en papel mate. Abajo de cada hoja hay una línea de
+            100 mm para comprobarlo. Si vas a leerlos dentro de Metashape, usa los que imprime Metashape.
+          </p>
+        </div>
+
+        <footer class="ppk-footer gcp-footer" id="read-footer">
+          <button id="download-odm" class="button primary" type="button" disabled><svg><use href="#i-download" /></svg>gcp_list.txt (WebODM)</button>
+          <button id="download-csv" class="button outline" type="button" disabled>CSV</button>
+          <button id="download-checks" class="button outline small wide" type="button" hidden>Puntos de comprobación, aparte</button>
+        </footer>
+        <footer class="ppk-footer gcp-footer" id="print-footer" hidden>
+          <button id="print-button" class="button primary" type="button"><svg><use href="#i-print" /></svg><span>Imprimir</span></button>
+        </footer>
+      </section>
+    </aside>
+
+    <main id="work" class="gcp-work">
+      <div id="read-view">
+        <button id="drop" class="gcp-drop" type="button">
+          <svg><use href="#i-photo" /></svg>
+          <b>Arrastra aquí las fotos o la carpeta del vuelo</b>
+          <span>O toca para escogerlas. Se leen en este navegador y no se suben.</span>
+        </button>
+        <div id="warnings"></div>
+        <section id="review" hidden>
+          <h2>Por revisar <span id="review-count" class="gcp-count"></span></h2>
+          <p class="gcp-lead">Parecen blancos, pero no son seguros. No se usan hasta que digas cuáles son. Al lado de cada recorte está el dibujo que debería verse.</p>
+          <div id="review-grid" class="gcp-review-grid"></div>
+          <button id="review-more" class="button outline small" type="button" hidden></button>
+        </section>
+        <section id="targets" hidden>
+          <h2>Blancos leídos <span id="targets-count" class="gcp-count"></span></h2>
+          <p class="gcp-lead">La cruz es el centro. Toca un recorte para moverlo o cambiarle el número; la × lo quita.</p>
+          <div id="target-cards"></div>
+        </section>
+        <section id="photos" hidden>
+          <h2>Fotos <span id="photos-count" class="gcp-count"></span></h2>
+          <p class="gcp-lead">Abre una foto para marcar a mano un blanco que no se leyó.</p>
+          <div id="photo-list" class="gcp-photos"></div>
+        </section>
+      </div>
+      <div id="print-view" hidden>
+        <div id="sheets" class="gcp-sheets"></div>
+      </div>
+    </main>
+
+    <dialog id="points-dialog" class="dialog gcp-points">
+      <header>
+        <svg class="dialog-icon"><use href="#i-cct" /></svg>
+        <h2>Coordenadas de los blancos</h2>
+        <span class="spacer"></span>
+        <button class="icon-button" type="button" data-close aria-label="Cerrar"><svg><use href="#i-close" /></svg></button>
+      </header>
+      <div class="gcp-points-actions">
+        <div class="select-box gcp-select" id="mission-box"><select id="mission-select"></select></div>
+        <button id="points-csv" class="button outline small" type="button"><svg><use href="#i-upload" /></svg>CSV</button>
+        <button id="points-add" class="button outline small" type="button">Añadir punto</button>
+        <input id="points-file" type="file" accept=".csv,.txt,text/csv,text/plain" hidden />
+      </div>
+      <p id="points-message" class="fine" hidden></p>
+      <div class="gcp-table-box">
+        <table class="gcp-table">
+          <thead><tr id="points-head"></tr></thead>
+          <tbody id="points-body"></tbody>
+        </table>
+        <p id="points-empty" class="gcp-empty">
+          Todavía no hay puntos. El CSV lleva estas columnas: <b>name, lat, lon, elevation, check, target</b>. En «check» pon 1 a
+          los de comprobación, que no se usan para ajustar; «target» es el número del blanco.
+        </p>
+      </div>
+      <label class="field gcp-crs" id="crs-row" hidden>
+        <span>Sistema de coordenadas (código EPSG)</span>
+        <input id="crs" type="text" inputmode="numeric" autocomplete="off" placeholder="Por ejemplo 32619 (UTM 19 norte)" />
+      </label>
+      <label class="field gcp-crs" id="height-row" hidden>
+        <span>Altura</span>
+        <select id="height">
+          <option value="ellipsoid">Sobre el elipsoide (la del GPS)</option>
+          <option value="sea">Sobre el nivel del mar</option>
+        </select>
+        <small id="height-note" class="fine"></small>
+      </label>
+      <div class="dialog-actions">
+        <button id="points-clear" class="button text" type="button">Borrar todos</button>
+        <span class="spacer"></span>
+        <button class="button primary" type="button" data-close>Listo</button>
+      </div>
+    </dialog>
+
+    <dialog id="viewer" class="dialog gcp-viewer">
+      <header>
+        <button id="viewer-prev" class="icon-button" type="button" aria-label="Foto anterior"><svg><use href="#i-back" /></svg></button>
+        <button id="viewer-next" class="icon-button" type="button" aria-label="Foto siguiente"><svg><use href="#i-next" /></svg></button>
+        <h2 id="viewer-name"></h2>
+        <span class="spacer"></span>
+        <button class="icon-button" type="button" data-close aria-label="Cerrar"><svg><use href="#i-close" /></svg></button>
+      </header>
+      <div class="gcp-canvas-box">
+        <canvas id="viewer-canvas" tabindex="0" aria-label="Foto: toca el centro de un blanco para marcarlo"></canvas>
+        <p id="viewer-hint" class="gcp-hint"></p>
+      </div>
+      <form id="viewer-form" class="gcp-viewer-bar">
+        <label class="gcp-number"><span>Blanco</span><input id="viewer-target" type="number" min="1" max="161" step="1" inputmode="numeric" /></label>
+        <svg id="viewer-drawing" class="gcp-drawing" viewBox="-4 -4 8 8" aria-hidden="true"></svg>
+        <div class="gcp-viewer-text">
+          <b id="viewer-title"></b>
+          <span id="viewer-info"></span>
+        </div>
+        <label class="ppk-check gcp-snap"><input id="viewer-snap" type="checkbox" checked /><span>Pegar al centro del círculo</span></label>
+        <button id="viewer-remove" class="button danger-outline small" type="button">Quitar</button>
+        <button id="viewer-save" class="button primary small" type="submit">Guardar</button>
+      </form>
+    </dialog>
+
+    <div id="toast" class="toast gcp-toast" hidden><span id="toast-text"></span><button id="toast-undo" class="button text small" type="button" hidden>Deshacer</button></div>
+    <div id="drop-veil" class="gcp-veil" hidden>Suelta las fotos</div>
+
+    <script type="module" src="gcp-app.js?v=20261225v"></script>
+  </body>
+</html>

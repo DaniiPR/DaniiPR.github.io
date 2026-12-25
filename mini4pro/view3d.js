@@ -30,6 +30,8 @@ const TRANSIT_CLEARANCE = 30;
 const COMPASS = ["N", "NE", "E", "SE", "S", "SO", "O", "NO"];
 /** Las cámaras: «free» se mueve a mano, «follow» va con el dron y «camera» es lo que ve el dron. */
 const MODES = ["free", "follow", "camera"];
+/** Cuántos puntos de control se dibujan como mucho: cada uno lleva su propia imagen con el nombre. */
+const MAX_TARGETS = 100;
 /** Lugar para la línea de datos de arriba, en píxeles. */
 const INFO_SPACE = 44;
 /** Lo que tarda en traer al dron de vuelta a la vista (ms). */
@@ -133,6 +135,50 @@ function pinTexture(text, color) {
   g.textAlign = "center";
   g.textBaseline = "middle";
   g.fillText(text, size / 2, size / 2 + 3);
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  return texture;
+}
+
+/** Un punto de control: el tablero blanco y negro del mapa (redondo si es de comprobación) con su nombre debajo. */
+function targetTexture(name, check) {
+  const size = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const g = canvas.getContext("2d");
+  const [middle, half] = [size / 2, 26];
+  // Un WebView viejo no redondea esquinas: van rectas.
+  const box = (x, y, w, h, radius) => (g.roundRect ? g.roundRect(x, y, w, h, radius) : g.rect(x, y, w, h));
+  const shape = (grow) => {
+    g.beginPath();
+    if (check) g.arc(middle, middle, half + grow, 0, 2 * Math.PI);
+    else box(middle - half - grow, middle - half - grow, 2 * (half + grow), 2 * (half + grow), 6 + grow);
+  };
+  shape(9);
+  g.fillStyle = "rgba(0, 0, 0, 0.6)";
+  g.fill();
+  shape(6);
+  g.fillStyle = "#fff";
+  g.fill();
+  g.save();
+  shape(0);
+  g.clip();
+  g.fillStyle = "#111";
+  g.fillRect(middle, middle - half, half, half);
+  g.fillRect(middle - half, middle, half, half);
+  g.restore();
+  g.font = "700 30px Inter, system-ui, sans-serif";
+  let text = name;
+  while (text.length > 1 && g.measureText(text).width > size - 28) text = `${text.slice(0, text.endsWith("…") ? -2 : -1)}…`;
+  const width = g.measureText(text).width + 24;
+  g.fillStyle = "rgba(0, 0, 0, 0.62)";
+  g.beginPath();
+  box(middle - width / 2, middle + half + 16, width, 42, 12);
+  g.fill();
+  g.fillStyle = "#fff";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText(text, middle, middle + half + 38);
   const texture = new CanvasTexture(canvas);
   texture.colorSpace = SRGBColorSpace;
   return texture;
@@ -536,17 +582,21 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
     }
     // Lo que tiene que quedar a la vista: la ruta y, en el suelo, el despegue y las áreas.
     const framed = [...route];
-    for (const p of [data.takeoff, ...data.shapes.filter((s) => s.type !== "zone").flatMap((s) => s.points ?? [s.position])]) {
+    for (const p of [data.takeoff, ...data.shapes.filter((s) => s.type !== "zone" && s.type !== "gcp" && s.type !== "exclusion").flatMap((s) => s.points ?? [s.position])]) {
       if (p) framed.push(toX(p[1]), ground(toX(p[1]), toZ(p[0])), toZ(p[0]));
     }
     Object.assign(world, { heights, before, route, framed });
 
     // ----- Formas de la misión -----
     const outline = [];
+    const excluded = [];
     const poles = [];
     for (const shape of data.shapes) {
       if (shape.type === "area") {
         shape.points.forEach((p, i) => drape(outline, p, shape.points[(i + 1) % shape.points.length], 6, 0.5));
+      } else if (shape.type === "exclusion") {
+        // Una zona que el mapa rodea: su borde en el suelo.
+        shape.points.forEach((p, i) => drape(excluded, p, shape.points[(i + 1) % shape.points.length], 6, 0.6));
       } else if (shape.type === "pole") {
         const [x, , z] = place(shape.position, 0);
         const y = ground(x, z);
@@ -562,7 +612,20 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
         addScenery(...prism(shape.points, { closed: true, bottom: shape.bottom > 0 ? shape.bottom : null, top: shape.top, color: COLORS.danger, opacity: 0.22, cap: true }));
       }
     }
+    // Los blancos van con la escena: en la vista de la cámara se ve si salen en la foto.
+    world.targets = [];
+    for (const shape of data.shapes.filter((s) => s.type === "gcp")) {
+      shape.points.slice(0, MAX_TARGETS).forEach((p, i) => {
+        const [x, , z] = place(p, 0);
+        const target = new Sprite(new SpriteMaterial({ map: targetTexture(shape.names[i], shape.checks[i]), sizeAttenuation: false, depthTest: false, transparent: true }));
+        target.position.set(x, ground(x, z), z);
+        target.renderOrder = 6;
+        addScenery(target);
+        world.targets.push(target);
+      });
+    }
     if (outline.length) addScenery(fatLines(outline, { width: 2.5, order: 2 }));
+    if (excluded.length) addScenery(fatLines(excluded, { color: COLORS.danger, width: 2.5, order: 2 }));
 
     /** Paredes sobre un contorno, desde el suelo (`bottom` null) o desde una altura, y su tapa. */
     function prism(points, { closed, bottom, top, color, opacity, cap }) {
@@ -1009,6 +1072,7 @@ export function createView3d(container, { imagery, elevation, maxImageryZoom = 1
       world.spot.scale.setScalar(Math.max(0.3, scale * 0.16));
       const pin = (2 * Math.tan(rad(camera.fov) / 2) * 30) / size.height;
       for (const sprite of world.pins) sprite.scale.set(pin, pin, 1);
+      for (const sprite of world.targets) sprite.scale.set(pin * 3.4, pin * 3.4, 1);
       camera.near = inside ? 0.3 : clamp(camera.position.distanceTo(controls.target) / 200, 0.2, 8);
       camera.far = world.farHalf * 4;
       camera.updateProjectionMatrix();

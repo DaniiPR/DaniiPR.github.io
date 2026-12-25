@@ -1,5 +1,5 @@
 // Arma la extensión de Claude Desktop (mini4pro.mcpb, un zip con manifest.json) y version.json, que
-// la web publica para descargarla. Correr después de cambiar planner.js, sync.js o algo de mcp/:
+// la web publica para descargarla. Correr después de cambiar algo de SOURCES (planner.js, sync.js, mcp/…):
 //   node mini4pro/mcp/pack.mjs
 // Si el contenido cambió, sube solo la versión (el último número) para que el conector instalado
 // avise que hay una nueva. Sin dependencias: el zip se escribe aquí mismo.
@@ -12,7 +12,20 @@ const MCP = fileURLToPath(new URL(".", import.meta.url));
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 /** Lo que va en la extensión, con su ruta dentro del zip (la misma que en el repositorio, desde mini4pro/). */
-export const SOURCES = ["planner.js", "sync.js", "mcp/rpc.mjs", "mcp/store.mjs", "mcp/tools.mjs", "mcp/server.mjs", "mcp/README.md"];
+export const SOURCES = [
+  "planner.js",
+  "exclusions.js",
+  "folders.js",
+  "ground-control.js",
+  "waypoints.js",
+  "hyperlapse.js",
+  "sync.js",
+  "mcp/rpc.mjs",
+  "mcp/store.mjs",
+  "mcp/tools.mjs",
+  "mcp/server.mjs",
+  "mcp/README.md",
+];
 export const BUNDLE = `${MCP}mini4pro.mcpb`;
 export const VERSION_FILE = `${MCP}version.json`;
 

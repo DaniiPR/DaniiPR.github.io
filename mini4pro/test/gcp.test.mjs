@@ -1,0 +1,353 @@
+// La página de blancos sin la pantalla: coordenadas, datos de cada foto, comprobaciones, archivos y hojas.
+// Correr con: node --test mini4pro/test/gcp.test.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { codeOf } from "../cct.js";
+import {
+  dotForGsd,
+  expectedPixel,
+  jpegInfo,
+  judgeReadings,
+  linkTargets,
+  looksMirrored,
+  dotSize,
+  missingTargets,
+  missionsWithPoints,
+  pageWarnings,
+  parseNumbers,
+  parsePoints,
+  photoCamera,
+  pixelGround,
+  printSheets,
+  sameObject,
+  targetFromName,
+  targetPath,
+  toOdmList,
+  toReadingsCsv,
+  unseenTargets,
+  unrotatedHead,
+} from "../gcp-photos.js";
+import { sheetSvg } from "../gcp-print.js";
+import { MapPlanner, PhotoCoverage, droneCamera } from "../planner.js";
+
+const ORIGIN = [18.18, -65.82];
+const at = (east, north) => [ORIGIN[0] + north / 111194.93, ORIGIN[1] + east / (111194.93 * Math.cos((ORIGIN[0] * Math.PI) / 180))];
+const point = (target, more = {}) => ({ name: `GCP${target}`, position: at(target, 0), x: null, y: null, elevation: 10, check: false, target, ...more });
+const camera = (more = {}) => ({ position: ORIGIN, altitude: 40, yaw: 0, pitch: -90, width: 4032, height: 3024, focal: 2808, known: true, ...more });
+let nextId = 1;
+const reading = (target, photo, more = {}) => ({ id: nextId++, target, photo, x: 100.5, y: 200.5, confirmed: false, ...more });
+const judge = (points, readings, cameras = new Map(), twins) => {
+  const problems = judgeReadings(points, readings, cameras, twins);
+  return readings.map((r) => problems.get(r.id));
+};
+
+// ---------- Coordenadas ----------
+
+test("lee el CSV de la app, en cualquier orden y en español o en inglés", () => {
+  const first = parsePoints("name,lat,lon,elevation,check,target\nGCP1,18.18,-65.82,12.5,0,7\nCHK1,18.181,-65.821,,1,20\n");
+  assert.deepEqual(first.points, [
+    { name: "GCP1", position: [18.18, -65.82], x: null, y: null, elevation: 12.5, check: false, target: 7 },
+    { name: "CHK1", position: [18.181, -65.821], x: null, y: null, elevation: null, check: true, target: 20 },
+  ]);
+  assert.equal(first.projected, false);
+  const second = parsePoints("\uFEFFBlanco;Longitud;Latitud;Elevación;Nombre;Comprobación\n7;-65,82;18,18;12,5;\"Muro; norte\";sí\n");
+  assert.deepEqual(second.points, [{ name: "Muro; norte", position: [18.18, -65.82], x: null, y: null, elevation: 12.5, check: true, target: 7 }]);
+});
+
+test("sin encabezado toma el orden de siempre, y el número sale del nombre", () => {
+  const { points } = parsePoints("target 12,18.18,-65.82,3\nMuelle,18.19,-65.83,4\n");
+  assert.deepEqual(points.map((p) => [p.name, p.target]), [["target 12", 12], ["Muelle", null]]);
+  assert.deepEqual(["target 12", "Blanco 3", "012", "t5", "GCP1", "162", "0"].map(targetFromName), [12, 3, 12, 5, null, null, null]);
+});
+
+test("acepta coordenadas proyectadas con sus encabezados, y no las confunde con latitud y longitud", () => {
+  const { points, projected } = parsePoints("nombre\teste\tnorte\tz\ttarget\nA\t440000.5\t4470000.25\t5\t3\n");
+  assert.equal(projected, true);
+  assert.deepEqual(points, [{ name: "A", position: null, x: 440000.5, y: 4470000.25, elevation: 5, check: false, target: 3 }]);
+  // Las de Puerto Rico se convierten solas.
+  const island = parsePoints("nombre,este,norte\nA,200000.5,2010000.25\n");
+  assert.equal(island.projected, false);
+  assert.ok(Math.abs(island.points[0].position[0] - 18.16) < 0.01 && Math.abs(island.points[0].position[1] + 65.836) < 0.01);
+  assert.throws(() => parsePoints("name,lat,lon\nA,4470000,440000\n"), /no son latitud y longitud/);
+  assert.throws(() => parsePoints("nombre,color,forma,tamaño\nA,rojo,redondo,grande\n"), /No encuentro las columnas/);
+  assert.throws(() => parsePoints("\n\n"), /vacío/);
+});
+
+test("un CSV de receptor GNSS: las dos alturas, y un nombre que es un número no es un blanco", () => {
+  const text = "ID,Remarks,Latitude,Longitude,Elevation,Ortho Height\n1.0,,18.2,-65.9,-14.5,27.9\n2.0,target 31,18.2001,-65.9,-14.4,28\n";
+  const { points, height } = parsePoints(text);
+  assert.equal(height, "ellipsoid");
+  assert.deepEqual(points.map((p) => [p.name, p.target, p.elevation, p.heights]), [
+    ["1", null, -14.5, { ellipsoid: -14.5, sea: 27.9 }],
+    ["2", 31, -14.4, { ellipsoid: -14.4, sea: 28 }],
+  ]);
+});
+
+test("qué blanco es cada punto, por dónde salen en las fotos", () => {
+  const spot = (x, y) => [18.2 + y / 111194.93, -65.9 + x / 111194.93 / Math.cos((18.2 * Math.PI) / 180)];
+  const places = [[0, 0], [9, 0.5], [1, 9], [8, 16], [17, 11]];
+  const point = (i, target = null) => ({ name: `${i + 1}`, position: spot(...places[i]), elevation: 3, check: false, target });
+  const points = places.map((_, i) => point(i));
+  const real = [31, 1, 125, 5, 159];
+  // Doce fotos con el GPS corrido unos 3 m para el mismo lado y el rumbo un poco torcido.
+  const cameras = new Map();
+  const readings = [];
+  for (let n = 0; n < 12; n++) {
+    const [x, y] = [(n % 4) * 6, Math.floor(n / 4) * 7];
+    const wobble = ((n * 7) % 5) - 2;
+    const camera = { position: spot(x, y), altitude: 20, yaw: 30 * n, pitch: -90, width: 4032, height: 3024, focal: 2800, known: true };
+    cameras.set(`f${n}`, { ...camera, position: spot(x + 1.1 + wobble * 0.2, y - 2.8 + wobble * 0.3), yaw: camera.yaw + wobble });
+    real.forEach((target, i) => {
+      const at = expectedPixel(camera, points[i].position);
+      if (at && at[0] > 0 && at[1] > 0 && at[0] < 4032 && at[1] < 3024) readings.push({ id: readings.length, photo: `f${n}`, target, x: at[0], y: at[1] });
+    });
+  }
+  const numbers = (list) => linkTargets(list, readings, cameras).map((l) => [list[l.point].name, l.target]);
+  assert.deepEqual(numbers(points), real.map((t, i) => [`${i + 1}`, t]));
+  // Aunque sobre un punto que no se marcó y falte otro.
+  assert.deepEqual(numbers([...points.slice(1), { ...points[0], name: "lejos", position: spot(60, 60) }]), [["2", 1], ["3", 125], ["4", 5], ["5", 159]]);
+  // Dos puntos a menos de un metro no se distinguen, y con dos blancos no basta.
+  assert.deepEqual(numbers([...points, { ...points[4], name: "pegado", position: spot(17.6, 11) }]).map(([, t]) => t), [31, 1, 125, 5]);
+  assert.deepEqual(linkTargets(points, readings.filter((r) => [31, 1].includes(r.target)), cameras), []);
+  // En una fila de puntos iguales, tres blancos seguidos pueden ser unos u otros: se deja a la persona.
+  const row = [0, 1, 2, 3].map((i) => ({ name: `${i}`, position: spot(i * 6, 0), target: null }));
+  const line = [0, 1, 2].map((i) => ({ id: i, photo: "a", target: 10 + i, x: 2016 + (i * 6 - 6) * 140, y: 1512 }));
+  assert.deepEqual(linkTargets(row, line, new Map([["a", { position: spot(6, 0), altitude: 20, yaw: 0, pitch: -90, width: 4032, height: 3024, focal: 2800, known: true }]])), []);
+
+  const none = new Map(readings.map((r) => [r.id, "sin coordenadas"]));
+  const kinds = (list) => pageWarnings({ points: list, readings, problems: none, links: linkTargets(list, readings, cameras) }).map((w) => w.kind);
+  assert.deepEqual(kinds(points).slice(0, 1), ["enlazar"]);
+  assert.ok(!kinds(points).includes("sin número"));
+  assert.deepEqual(kinds(places.map((_, i) => point(i, [31, 125, 1, 5, 159][i]))).slice(0, 1), ["cambiados"]);
+  assert.ok(!kinds(places.map((_, i) => point(i, real[i]))).some((k) => ["enlazar", "cambiados"].includes(k)));
+});
+
+test("un blanco que no existe y una línea sin coordenadas se dicen, sin perder lo demás", () => {
+  const { points, problems } = parsePoints("name,lat,lon,target\nA,18.18,-65.82,200\nB,,,3\nC,18.18,-65.82,4\n");
+  assert.deepEqual(points.map((p) => [p.name, p.target]), [["A", null], ["C", 4]]);
+  assert.equal(problems.length, 2);
+  assert.match(problems.join(" "), /blanco 200 no existe.*Una línea no se entendió/);
+});
+
+test("saca los puntos de control de las misiones guardadas, y lo dañado no estorba", () => {
+  const gcp = (points, more) => ({ type: "gcp", points, ...more });
+  const saved = JSON.stringify({
+    missions: {
+      a: { id: "a", name: "Vieja", updatedAt: 1, components: [gcp([{ name: "P1", position: [18, -66], elevation: 3, check: true, target: 9 }, { name: "roto" }])] },
+      b: { id: "b", name: "Nueva", updatedAt: 2, components: [{ type: "map" }, gcp([{ position: [18, -66], target: 999 }]), gcp([{ name: "apagado", position: [1, 1] }], { enabled: false })] },
+      c: { id: "c", name: "Sin puntos", updatedAt: 3, components: [gcp([])] },
+      d: null,
+    },
+  });
+  assert.deepEqual(missionsWithPoints(saved), [
+    { id: "b", name: "Nueva", points: [{ name: "GCP1", position: [18, -66], x: null, y: null, elevation: null, check: false, target: null }] },
+    { id: "a", name: "Vieja", points: [{ name: "P1", position: [18, -66], x: null, y: null, elevation: 3, check: true, target: 9 }] },
+  ]);
+  for (const bad of [null, "", "{", "[]", '{"missions":7}']) assert.deepEqual(missionsWithPoints(bad), []);
+});
+
+// ---------- Fotos ----------
+
+/** El comienzo de un JPEG con EXIF (giro y lente), XMP de DJI y tamaño. */
+function jpegHead({ orientation = 1, focal35 = 24, width = 8064, height = 6048, xmp = "" }) {
+  const u16 = (v) => [v >> 8, v & 255];
+  const u32 = (v) => [0, 0, v >> 8, v & 255];
+  const entry = (tag, type, count, value) => [...u16(tag), ...u16(type), ...u32(count), ...value];
+  const tiff = [
+    ...[0x4d, 0x4d, 0, 42], ...u32(8),
+    ...u16(2), ...entry(0x0112, 3, 1, [...u16(orientation), 0, 0]), ...entry(0x8769, 4, 1, u32(38)), ...u32(0),
+    ...u16(1), ...entry(0xa405, 3, 1, [...u16(focal35), 0, 0]), ...u32(0),
+  ];
+  const text = (t) => [...new TextEncoder().encode(t)];
+  const segment = (marker, body) => [0xff, marker, ...u16(body.length + 2), ...body];
+  return new Uint8Array([
+    0xff, 0xd8,
+    ...segment(0xe1, [...text("Exif"), 0, 0, ...tiff]),
+    ...segment(0xe1, [...text("http://ns.adobe.com/xap/1.0/"), 0, ...text(`<x:xmpmeta>${xmp}</x:xmpmeta>`)]),
+    ...segment(0xc0, [8, ...u16(height), ...u16(width), 3]),
+    ...segment(0xda, [0]),
+  ]).buffer;
+}
+
+test("lee del JPEG el tamaño, el giro, la lente y el XMP de DJI", () => {
+  const xmp = `<rdf:Description drone-dji:GpsLatitude="+18.18" drone-dji:GpsLongitude="-65.82" drone-dji:RelativeAltitude="+40.10" drone-dji:GimbalYawDegree="-12.5" drone-dji:GimbalPitchDegree="-90.00"/>`;
+  const head = jpegHead({ orientation: 6, xmp });
+  const info = jpegInfo(head);
+  assert.deepEqual([info.width, info.height, info.orientation, info.focal35], [8064, 6048, 6, 24]);
+  const c = photoCamera(info, PhotoCoverage.fromXmp(info.xmp), 0.7);
+  assert.deepEqual([c.position, c.altitude, c.yaw, c.pitch, c.known], [[18.18, -65.82], 40.1, -12.5, -90, true]);
+  // 24 mm equivalentes son unos 0.69 anchos de foto.
+  assert.ok(Math.abs(c.focal / 8064 - 0.693) < 0.001);
+  // Sin el giro, y sin tocar nada más.
+  const fixed = unrotatedHead(head, info);
+  assert.equal(jpegInfo(fixed).orientation, 1);
+  assert.equal(new Uint8Array(fixed).filter((v, i) => v !== new Uint8Array(head)[i]).length, 1);
+  assert.equal(unrotatedHead(head, { ...info, orientation: 1 }), null);
+  assert.equal(jpegInfo(new Uint8Array([1, 2, 3, 4]).buffer), null);
+  assert.equal(photoCamera(info, null, 0.7), null);
+  // Un archivo cortado no la rompe.
+  for (let n = 0; n < head.byteLength; n += 7) jpegInfo(head.slice(0, n));
+});
+
+test("sabe en qué píxel debería salir un punto, y de vuelta", () => {
+  // Mirando al norte: lo que está al este sale a la derecha y lo que está al norte, arriba.
+  const [x, y] = expectedPixel(camera(), at(10, 5));
+  assert.ok(Math.abs(x - (2016 + (10 / 40) * 2808)) < 0.5 && Math.abs(y - (1512 - (5 / 40) * 2808)) < 0.5, `${x}, ${y}`);
+  // Mirando al este, el este queda arriba.
+  const [ex, ey] = expectedPixel(camera({ yaw: 90 }), at(10, 0));
+  assert.ok(Math.abs(ex - 2016) < 0.5 && ey < 1512);
+  for (const pose of [{}, { yaw: 37, pitch: -60 }, { yaw: -120, pitch: -75 }]) {
+    const c = camera(pose);
+    const back = expectedPixel(c, pixelGround(c, 700, 2500));
+    assert.ok(Math.abs(back[0] - 700) < 0.05 && Math.abs(back[1] - 2500) < 0.05, JSON.stringify(back));
+  }
+  assert.equal(expectedPixel(camera({ pitch: 0 }), at(0, -20)), null);
+  assert.equal(pixelGround(camera({ pitch: 0 }), 2016, 100), null);
+});
+
+test("dice qué blanco debería verse y no se encontró, solo si cae lejos del borde", () => {
+  const points = [point(1), point(2, { position: at(8, 4) }), point(3, { position: at(27, 0) }), point(4, { position: at(300, 0) })];
+  assert.deepEqual(missingTargets(points, camera(), new Set([1])).map((m) => m.target), [2]);
+  assert.deepEqual(missingTargets(points, camera(), new Set([1]), 0).map((m) => m.target), [2, 3]);
+  assert.deepEqual(missingTargets(points, camera({ known: false }), new Set()), []);
+  assert.deepEqual(missingTargets(points, null, new Set()), []);
+});
+
+// ---------- Comprobaciones ----------
+
+test("deja fuera lo que no cuadra: repetido, lejos, otro dibujo, dos puntos, sin coordenadas y fotos gemelas", () => {
+  const cams = new Map([["a.jpg", camera()], ["b.jpg", camera()]]);
+  const center = { x: 2016, y: 1512 };
+  const points = [point(1, { position: ORIGIN }), point(2, { position: at(200, 0) }), point(3), point(3, { name: "OTRO" })];
+  assert.deepEqual(judge(points, [reading(1, "a.jpg", center)], cams), [null]);
+  assert.deepEqual(judge(points, [reading(1, "a.jpg"), reading(1, "a.jpg")]), ["repetido", "repetido"]);
+  assert.deepEqual(judge(points, [reading(2, "a.jpg", center)], cams), ["lejos"]);
+  // Lo que se revisó a mano no se duda por la posición del dron, que no es exacta.
+  assert.deepEqual(judge(points, [reading(2, "a.jpg", { ...center, confirmed: true })], cams), [null]);
+  assert.deepEqual(judge(points, [reading(3, "a.jpg")]), ["dos puntos"]);
+  assert.deepEqual(judge(points, [reading(4, "a.jpg")]), ["sin coordenadas"]);
+  assert.deepEqual(judge(points, [reading(1, "a.jpg", center)], cams, new Set(["a.jpg"])), ["gemelas"]);
+  const rings = ["c", "d", "e", "f", "g"].map((p) => reading(1, p, { ring: [2.5, 3.5] }));
+  assert.deepEqual(judge(points, [...rings, reading(1, "h", { ring: [2.05, 3.05] })]), [null, null, null, null, null, "dibujo"]);
+});
+
+test("los números que una tapa o una rejilla pueden imitar solo valen si el dron dice que ahí está ese blanco", () => {
+  const cams = new Map([["a.jpg", camera()]]);
+  const center = { x: 2016, y: 1512 };
+  const known = [point(45, { position: ORIGIN })];
+  assert.deepEqual(judge(known, [reading(45, "a.jpg", center)], cams), [null]);
+  assert.deepEqual(judge(known, [reading(45, "a.jpg", center)]), ["común"]);
+  assert.deepEqual(judge([], [reading(45, "a.jpg", center)], cams), ["común"]);
+  assert.deepEqual(judge([], [reading(45, "a.jpg", { ...center, confirmed: true })], cams), ["sin coordenadas"]);
+});
+
+test("de un número fácil de imitar se pregunta una vez por sitio, y confirmarlo en una foto vale para las demás", () => {
+  // Tres fotos del mismo blanco desde otros sitios, otra cosa más grande a 15 m y una foto sin posición.
+  const cams = new Map([["a", camera()], ["b", camera({ position: at(4, 0) })], ["c", camera({ position: at(0, 4) })]]);
+  const seen = (photo, position, a) => {
+    const [x, y] = expectedPixel(cams.get(photo), position);
+    return reading(31, photo, { x, y, center: { a, b: a, angle: 0 } });
+  };
+  const list = [seen("a", at(1, 1), 5), seen("b", at(1.5, 1), 5.5), seen("c", at(1, 0.5), 4.8), seen("a", at(-14, 1), 5), seen("b", at(1, 1), 20), reading(31, "x", { center: { a: 6, b: 6, angle: 0 } })];
+  assert.deepEqual(sameObject(list, cams).map((g) => g.map((r) => list.indexOf(r))), [[4], [5], [1, 0, 2], [3]]);
+  assert.deepEqual(judge([], [list[0], list[1], list[2]], cams), ["común", "común", "común"]);
+  assert.deepEqual(judge([], [list[0], { ...list[1], confirmed: true }, list[2], list[3], list[5]], cams), ["repetido", "sin coordenadas", "sin coordenadas", "repetido", "común"]);
+  assert.deepEqual(judge([], [list[0], { ...list[1], confirmed: true }, list[2]], cams), ["sin coordenadas", "sin coordenadas", "sin coordenadas"]);
+});
+
+test("los que salen muy pequeños o cerca del borde no se dan por perdidos", () => {
+  const cams = new Map(["a", "b", "c"].map((p) => [p, camera()]));
+  const size = dotSize(["a", "b", "c"].map((p) => reading(5, p, { center: { a: 5, b: 5, angle: 0 } })), cams);
+  assert.equal(dotSize([reading(5, "a", { center: { a: 5, b: 5, angle: 0 } })], cams), null);
+  const points = [point(1), point(2, { position: at(8, 4) }), point(3, { position: at(27, 0) }), point(4, { position: at(300, 0) })];
+  assert.deepEqual(unseenTargets(points, camera(), new Set([1]), size), { missing: [2], small: [], edge: [3] });
+  // Al doble de altura el círculo sale de la mitad: 5 píxeles no alcanzan.
+  assert.deepEqual(unseenTargets(points, camera({ altitude: 2 * camera().altitude }), new Set([1]), size), { missing: [], small: [2, 3], edge: [] });
+  assert.deepEqual(unseenTargets(points, null, new Set(), size), { missing: [], small: [], edge: [] });
+});
+
+test("un número sin coordenadas que sale lejos de las otras fotos tampoco convence", () => {
+  const cams = new Map([["a", camera()], ["b", camera()], ["c", camera({ position: at(300, 0) })]]);
+  const center = { x: 2016, y: 1512 };
+  assert.deepEqual(judge([], ["a", "b", "c"].map((p) => reading(5, p, center)), cams), ["sin coordenadas", "sin coordenadas", "lejos"]);
+});
+
+test("nota cuando los sectores parecen contados al revés", () => {
+  const points = [1, 2, 3].map((t) => point(t));
+  assert.equal(looksMirrored(points, [12, 1, 2, 3]), false);
+  assert.equal(looksMirrored(points, [12]), true);
+  assert.equal(looksMirrored(points, [1, 2, 3]), false);
+  assert.equal(looksMirrored([], [12]), false);
+});
+
+test("los avisos dicen lo que falta antes de descargar", () => {
+  const points = [point(1), point(2), point(7, { elevation: null }), point(20, { check: true }), point(3), point(3, { name: "OTRO" }), point(null, { name: "SIN" })];
+  const readings = [...["a", "b", "c"].map((p) => reading(1, p)), reading(2, "a"), reading(99, "a"), reading(7, "a"), reading(7, "b"), reading(7, "c")];
+  const problems = judgeReadings(points, readings, new Map());
+  const list = pageWarnings({ points, readings, problems, twins: new Set(), turned: 2 });
+  assert.deepEqual(list.map((w) => w.kind), ["dos puntos", "sin coordenadas", "sin número", "sin elevación", "no salen", "pocas fotos", "pocos puntos", "giradas"]);
+  assert.match(list[0].text, /GCP3 y OTRO tienen el mismo blanco, el 3/);
+  assert.match(list[1].text, /^El blanco 99 no tiene coordenadas/);
+  assert.match(list[4].text, /20 \(GCP20\)/);
+  assert.match(list[5].text, /2 \(GCP2\), 1 foto\./);
+  assert.deepEqual(pageWarnings({ points: [], readings: [], problems: new Map() }), []);
+  assert.deepEqual(pageWarnings({ points: [], readings: [reading(1, "a")], problems: new Map() }).map((w) => w.kind), ["puntos"]);
+});
+
+// ---------- Archivos ----------
+
+test("gcp_list.txt: sistema, tabuladores, longitud primero y el píxel como lo cuenta OpenDroneMap", () => {
+  const points = [point(1, { name: "Muro norte", position: [18.18, -65.82], elevation: 12.345 }), point(2, { check: true }), point(3, { elevation: null }), point(4)];
+  const readings = [reading(1, "DJI 1.JPG", { x: 1000.5, y: 20.25 }), reading(1, "A.JPG"), reading(2, "A.JPG"), reading(3, "A.JPG"), reading(4, "A.JPG"), reading(4, "A.JPG"), reading(8, "A.JPG")];
+  const problems = judgeReadings(points, readings, new Map());
+  assert.equal(
+    toOdmList(points, readings, problems),
+    "EPSG:4326\n" +
+      "-65.820000000\t18.180000000\t12.3450\t100.00\t200.00\tA.JPG\tMuro_norte\n" +
+      "-65.820000000\t18.180000000\t12.3450\t1000.00\t19.75\tDJI%201.JPG\tMuro_norte\n",
+  );
+  // Los de comprobación van aparte: si OpenDroneMap los usa para ajustar, ya no comprueban nada.
+  const checks = toOdmList(points, readings, problems, { checks: true });
+  assert.match(checks, /^EPSG:4326\n-65\.8\d+\t18\.18\d+\t10\.0000\t100\.00\t200\.00\tA\.JPG\tCHK-GCP2\n$/);
+  assert.equal(toOdmList([], readings, problems), null);
+  const metric = { ...point(1), position: null, x: 200000.5, y: 2010000.25 };
+  assert.equal(toOdmList([metric], [readings[1]], new Map(), { crs: "EPSG:32620" }), "EPSG:32620\n200000.5000\t2010000.2500\t10.0000\t100.00\t200.00\tA.JPG\tGCP1\n");
+});
+
+test("el CSV lleva todas las lecturas buenas, con el píxel desde la esquina", () => {
+  const points = [point(1, { name: "A, B" })];
+  const readings = [reading(20, "b.jpg"), reading(1, "a.jpg", { x: 10.1234, y: 20 }), reading(3, "c.jpg"), reading(3, "c.jpg")];
+  assert.equal(toReadingsCsv(points, readings, judgeReadings(points, readings, new Map())), 'photo,target,name,x,y\na.jpg,1,"A, B",10.123,20.000\nb.jpg,20,target 20,100.500,200.500\n');
+});
+
+// ---------- Imprimir ----------
+
+test("el círculo sale de 12 píxeles o más a la altura del vuelo", () => {
+  for (const [size, altitude, dot] of [["48mp", 40, 90], ["48mp", 20, 45], ["12mp", 40, 175], ["48mp", 5, 15]]) {
+    const gsd = MapPlanner.gsd(droneCamera("mini4pro", size), altitude);
+    assert.equal(dotForGsd(gsd), dot);
+    assert.ok(dot / 10 / gsd >= 12 && (dot - 5) / 10 / gsd < 12);
+  }
+  assert.deepEqual(printSheets(45), { cols: 1, rows: 1, side: 180 });
+  assert.deepEqual(printSheets(90), { cols: 2, rows: 2, side: 360 });
+  assert.equal(printSheets(175).cols * printSheets(175).rows, 12);
+});
+
+test("lee los números que se quieren imprimir", () => {
+  assert.deepEqual(parseNumbers("1-5, 8 12;3"), [1, 2, 3, 4, 5, 8, 12]);
+  assert.deepEqual(parseNumbers("158 - 200, 0, x, 7"), [7, 158, 159, 160, 161]);
+  assert.deepEqual(parseNumbers(""), []);
+});
+
+test("el dibujo tiene un arco por cada grupo de sectores negros, y las hojas parten el blanco sin repetirlo", () => {
+  // El 1 es el 000001000111: tres sectores seguidos y uno suelto.
+  assert.equal(codeOf(1), 0b000001000111);
+  assert.equal(targetPath(1, 10).match(/M/g).length, 3);
+  assert.equal(targetPath(161, 10).match(/M/g).length, 3);
+  assert.equal(targetPath(0, 10), "");
+  // El primer sector empieza a las 3 en punto y sube: en el SVG, la y negativa.
+  assert.match(targetPath(1, 10), /ZM35 0A35 35 0 0 0 0 -35L0 -22.5/);
+  assert.match(sheetSvg(1, 45, 0, 0), /Círculo de 45 mm/);
+  const shifts = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([c, r]) => /<g transform="translate\((\S+) (\S+)\)">/.exec(sheetSvg(1, 90, c, r)).slice(1).map(Number));
+  assert.deepEqual(shifts.map((s) => s.map((v) => Math.round(v * 10) / 10)), [[10, 10], [-185.9, 10], [10, -249.4], [-185.9, -249.4]]);
+});

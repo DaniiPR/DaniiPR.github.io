@@ -2,7 +2,8 @@
 // PlanFormatsTest.kt de la app. Correr con: node --test mini4pro/test/formats.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { exportGeoJson, exportGpx, importGpx, importLitchiCsv, newMapComponent, newOrbitComponent, newPhotoComponent, newPlan, newZoneComponent, projection } from "../planner.js";
+import { exportGeoJson, exportGpx, importDronelink, importGpx, importKml, importLitchiCsv, newMapComponent, newOrbitComponent, newPhotoComponent, newPlan, newZoneComponent, projection } from "../planner.js";
+import { CoordinateFile } from "../coordinate-file.js";
 
 const pr = projection([18.18, -65.82]);
 const geo = (x, y) => {
@@ -94,4 +95,28 @@ test("formatos: CSV de Litchi y GPX de otros", () => {
   assert.equal(gpx.name, "Ruta");
   assert.deepEqual(gpx.components[0].points.map((p) => [p.position, p.altitude]), [[[18.1, -65.9], 30], [[18.2, -65.8], 30]]);
   assert.equal(importGpx("<kml></kml>"), null);
+});
+
+test("formatos: un archivo dañado no se traga números ni letras imposibles", () => {
+  const kml = importKml(`<kml><Document><name>Finca&#99999999;&#x110000;&#0; &#209;u</name>
+    <Placemark><name>Línea</name><LineString><coordinates>-66.05,18.4,0 NaN,18.4 -66.05,Infinity -400,18.4 -66.04,95 -66.04 -66.04,18.41,NaN</coordinates></LineString></Placemark>
+    <Placemark><Polygon><outerBoundaryIs><LinearRing><coordinates>-66.05,18.4 -66.04,18.4 -66.04,18.41</coordinates></LinearRing></outerBoundaryIs>
+      <innerBoundaryIs><LinearRing><coordinates>-66.045,18.402 1e300,18.402 -66.044,18.403</coordinates></LinearRing></innerBoundaryIs></Polygon></Placemark></Document></kml>`);
+  assert.equal(kml.name, "Finca Ñu");
+  assert.deepEqual(kml.components[0].path, [[18.4, -66.05], [18.41, -66.04]]);
+  assert.deepEqual([kml.components[1].boundary.length, kml.components[1].exclusions], [3, []]);
+
+  const litchi = importLitchiCsv("latitude,longitude,altitude(m),heading(deg),speed(m/s),curvesize(m),poi_latitude,poi_longitude\n18.4,-66.05,30,NaN,Infinity,x,400,-66\nNaN,-66.05,30,0,5,0,0,0\n18.4,-66.06,NaN,0,5,0,0,0\n18.41,-66.05,1e300,0,5,0,0,0\n18.41,-66.05,40,10,5,0,0,0\n");
+  assert.deepEqual(litchi.components[0].points.map((p) => [p.position, p.altitude, p.heading]), [[[18.4, -66.05], 30, null], [[18.41, -66.05], 40, 10]]);
+  assert.deepEqual([litchi.components[0].speed, litchi.components[0].poi], [5, null]);
+
+  const gpx = importGpx('<gpx><metadata><name></name><desc>sobre el despegue</desc></metadata><rte><rtept lat="18.4" lon="-66.05"><ele>NaN</ele></rtept><rtept lat="NaN" lon="-66.05"/><rtept lat="91" lon="-66.05"/></rte></gpx>');
+  assert.deepEqual([gpx.name, gpx.components[0].points.map((p) => [p.position, p.altitude])], [null, [[[18.4, -66.05], 30]]]);
+
+  const dronelink = (latitude) => JSON.stringify({ type: "PlanComponent", coordinate: { latitude, longitude: -66.05 }, rootComponent: { type: "ListComponent", childComponents: [] } });
+  assert.deepEqual(importDronelink(dronelink(18.4)).plan.takeoff, [18.4, -66.05]);
+  assert.equal(importDronelink(dronelink(1e300)), null);
+
+  const points = CoordinateFile.read("P1,18.4,-66.05,1e999\nP2,18.41,-66.05,12\n").points;
+  assert.deepEqual(points.map((p) => [p.name, p.elevation]), [["P1", null], ["P2", 12]]);
 });

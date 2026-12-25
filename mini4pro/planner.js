@@ -1,5 +1,9 @@
 // Cálculos de misiones: los mismos que la app del teléfono (mission/Planner.kt y Geo.kt).
 // Los puntos son [latitud, longitud]; las distancias en metros, velocidades en m/s y ángulos en grados.
+import { CLEARANCE, cellsOf, centeredPhotos, coveredArea, freePieces, linker, minimumPiece, orderCells } from "./exclusions.js?v=20261225v";
+import { LAST_TIME, cleanFolder, folderMoveOf } from "./folders.js?v=20261225v";
+import { hyperlapseTools, slowestSpeed } from "./hyperlapse.js?v=20261225v";
+import { waypointTools } from "./waypoints.js?v=20261225v";
 
 const EARTH_RADIUS = 6371000;
 const METERS_PER_DEG = 111320;
@@ -160,10 +164,17 @@ export function switchedInterval(interval, fromSize, toSize, fromDrone, toDrone 
   return interval <= before || interval < now ? now : interval;
 }
 
-/** Pone el dron de la misión en cada componente (no se guarda en ellos), para sus cálculos de cámara. */
+/**
+ * Pone el dron de la misión en cada componente (no se guarda en ellos), para sus cálculos de cámara. A
+ * un hyperlapse, además, la velocidad y las fotos que le tocan (ver hyperlapse.js).
+ */
 export function bindDrone(plan) {
   const key = droneOf(plan.drone).key;
-  for (const c of plan.components) if (c.drone !== key) c.drone = key;
+  for (const c of plan.components) {
+    if (c.drone !== key) c.drone = key;
+    Hyperlapse.apply(c);
+  }
+  Exclusions.bind(plan);
   return plan;
 }
 
@@ -255,6 +266,8 @@ export const TRAVEL_HEADINGS = [
   ["forward", "Adelante"],
   ["left", "Izquierda"],
   ["right", "Derecha"],
+  // Siempre hacia `poi`; sin punto puesto, hacia adelante.
+  ["poi", "A un punto"],
 ];
 
 /** Grados respecto a hacia donde vuela. */
@@ -278,6 +291,8 @@ export const WAYPOINT_ACTIONS = [
   ["none", "Nada"],
   ["photo", "Foto"],
   ["hover", "Esperar"],
+  ["videoStart", "Empezar a grabar"],
+  ["videoStop", "Parar de grabar"],
 ];
 
 /** Las panorámicas de DJI Fly (PanoType en Panorama.kt). */
@@ -309,6 +324,7 @@ export const COMMAND_TYPES = [
   ["gimbal", "Mover el gimbal", "°", -90],
   ["heading", "Girar", "°", 0],
   ["altitude", "Cambiar de altura", "m", 30],
+  ["zoom", "Cambiar el zoom", "x", 1],
 ];
 
 /** Forma de una zona restringida. */
@@ -806,10 +822,12 @@ export const MapPlanner = {
     const cameraStops = photos && PhotoPace.mustStop(photoSpacing, interval);
     const speed = photos ? PhotoPace.speed(mission.maxSpeed, photoSpacing, interval) : mission.maxSpeed;
     // Las fotos en los cruces van siempre por distancia.
-    const byTime = photos && mission.capturePriority === "time" && !cameraStops && !crossings;
+    let byTime = photos && mission.capturePriority === "time" && !cameraStops && !crossings;
 
     let legs = [];
     let positions = 0;
+    // Las líneas enteras de cada pasada, por si hay que cortarlas (zonas excluidas).
+    const uncut = [];
     if (mission.boundary.length >= 3) {
       const byPass = [];
       passes.forEach((it, pass) => {
@@ -818,6 +836,7 @@ export const MapPlanner = {
         const area = oblique ? MapPlanner.shifted(mission.boundary, it.facing, -MapPlanner.obliqueShift(mission.altitude, it.pitch)) : mission.boundary;
         let passLegs = MapPlanner.gridLegs(area, it.direction, spacings[pass].line);
         if (oblique) passLegs = passLegs.map((leg) => ({ ...leg, heading: it.facing, gimbalPitch: it.pitch }));
+        uncut.push(passLegs);
         // La primera pasada empieza donde se puso el inicio (o lo más cerca de donde viene el dron);
         // las demás, cerca de donde acabó la anterior.
         const near = pass === 0 ? (mission.start ?? from) : legs.at(-1)?.end;
@@ -843,13 +862,25 @@ export const MapPlanner = {
     const tooLarge = legs.length > MapPlanner.MAX_LEGS;
     if (tooLarge) photos = false;
     // Con prioridad por tiempo, el dron arranca antes del área para llegar a velocidad.
-    const runUp = byTime ? Math.max(3, speed * 2) : 0;
+    let runUp = byTime ? Math.max(3, speed * 2) : 0;
     if (runUp > 0) legs = legs.map((leg) => extendLeg(leg, runUp));
-    const path = legs.flatMap((leg) => [leg.start, leg.end]);
+    // Si la ruta toca una zona excluida, las líneas se cortan y se ordenan de nuevo, con las fotos
+    // por distancia. Si no toca ninguna, el mapa queda como si no hubiera zonas.
+    const cut = !tooLarge && Exclusions.touched(mission, mapPath(legs));
+    let unreached = 0;
+    if (cut) {
+      const grid = crossings ? { directions: passes.map((it) => it.direction), lines: spacings.map((sp) => sp.line), divisions } : null;
+      ({ legs, unreached } = Exclusions.cutLegs(mission, uncut, passes, photos ? photoSpacing : null, grid, from));
+      positions = legs.length;
+      byTime = false;
+      runUp = 0;
+    }
+    const path = mapPath(legs);
     const length = Geo.pathLength(path);
     // AEB solo por distancia (la cámara se pone en AEB así).
     const byDistance = photos && (mission.capturePriority !== "time" || crossings);
-    const captureSpeed = cameraStops ? 0 : byTime || !photos ? null : mission.captureSpeed;
+    // Cortado con prioridad por tiempo, las fotos van por distancia pero sin AEB ni frenar.
+    const captureSpeed = cameraStops ? 0 : byDistance ? mission.captureSpeed : null;
     const draft = {
       legs,
       path,
@@ -861,13 +892,17 @@ export const MapPlanner = {
       lengthMeters: length,
       durationSeconds: 0,
       gsdCmPerPx: MapPlanner.gsd(camera, captureDistance(mission)),
-      areaHectares: Geo.area(mission.boundary) / 10000,
+      areaHectares: Exclusions.freeArea(mission) / 10000,
       runUp,
       byTime,
       captureSpeed,
       cameraStops,
       // Más de MAX_LEGS líneas: demasiado grande para un vuelo, sin fotos calculadas.
       tooLarge,
+      // Si alguna zona excluida corta las líneas, y cuántos pedazos de línea no se vuelan por quedar
+      // encerrados entre zonas.
+      cut,
+      unreached,
     };
     // Las fotos que de verdad toma el piloto automático en cada tramo.
     if (photos) positions = legs.reduce((sum, leg) => sum + MapPlanner.photoDistances(draft, leg).length, 0);
@@ -923,6 +958,7 @@ export const MapPlanner = {
    * fotos, entre una y otra pasa al menos el tiempo mínimo de la cámara. `arrival`: el rumbo con el
    * que llega al primer tramo (null = ya mirando hacia él). Devuelve {segments, photos, turns}: los
    * segundos de cada parte de `path`, cuándo toma cada foto y cuánto gira quieto antes de cada tramo.
+   * Si para llegar a un tramo rodea una zona, ese giro ya va en el propio tramo (como en el primero).
    */
   timing(mission, plan, arrival) {
     const segments = [];
@@ -935,10 +971,23 @@ export const MapPlanner = {
     const headings = MapPlanner.headings(mission, plan.legs);
     plan.legs.forEach((leg, i) => {
       const legHeading = headings[i];
+      // Rodeando una zona: trozo a trozo, girando quieto hacia donde vuela en cada esquina.
+      const around = leg.via?.length ? [plan.legs[i - 1].end, ...leg.via, leg.start] : [];
+      for (let k = 1; k < around.length; k++) {
+        const gap = Geo.distance(around[k - 1], around[k]);
+        let hop = 0;
+        if (gap > MotionTimes.ARRIVAL) {
+          const bearing = Geo.bearing(around[k - 1], around[k]);
+          hop = (heading === null || heading === undefined ? 0 : MotionTimes.turn(angleDifference(heading, bearing))) + MotionTimes.straight(gap, mission.maxSpeed);
+          heading = bearing;
+        }
+        segments.push(hop);
+        clock += hop;
+      }
       let seconds = heading === null || heading === undefined ? 0 : MotionTimes.turn(angleDifference(heading, legHeading));
       turns.push(seconds);
       heading = legHeading;
-      if (i > 0) {
+      if (i > 0 && !around.length) {
         const gap = Geo.distance(plan.legs[i - 1].end, leg.start);
         if (gap > MotionTimes.ARRIVAL) seconds += MotionTimes.straight(gap, mission.maxSpeed);
         segments.push(seconds);
@@ -1046,7 +1095,7 @@ export const MapPlanner = {
     const acrosses = directions.map((d) => ({ x: Math.cos(rad(d)), y: -Math.sin(rad(d)) }));
     const firsts = directions.map((d, i) => lineLayout(polygon, acrosses[i], lines[i])[0]);
     // Los cruces que fotografía la primera pasada: por línea, de qué foto a qué foto (contadas
-    // desde la primera línea de la otra pasada).
+    // desde la primera línea de la otra pasada) en cada pedazo de la línea.
     const shot = new Map();
 
     const photos = (pass, leg) => {
@@ -1067,14 +1116,13 @@ export const MapPlanner = {
       for (let k = from; k <= to; k++) {
         if (pass === 1 && k % divisions[1] === 0) {
           // Un cruce con la línea k / divisiones de la primera pasada: si ya tiene foto, no se repite.
-          const range = shot.get(k / divisions[1]);
           const crossing = line * divisions[0];
-          if (range && crossing >= range[0] && crossing <= range[1]) continue;
+          if (shot.get(k / divisions[1])?.some((range) => crossing >= range[0] && crossing <= range[1])) continue;
         }
         const u = (firsts[other] + k * step) / sign;
         fractions.push(length > 0 ? Math.min(1, Math.abs(u - ua) / length) : 0);
       }
-      if (pass === 0) shot.set(line, [from, to]);
+      if (pass === 0) shot.set(line, [...(shot.get(line) ?? []), [from, to]]);
       return { ...leg, photos: fractions.sort((p, q) => p - q) };
     };
 
@@ -1122,6 +1170,9 @@ function startNearest(point, legs) {
     Geo.distance(point, option[0].start) < Geo.distance(point, best[0].start) ? option : best,
   );
 }
+
+/** El camino de los tramos de un mapa: cada uno con lo que rodea para llegar a él (`via`). */
+const mapPath = (legs) => legs.flatMap((leg) => [...(leg.via ?? []), leg.start, leg.end]);
 
 /** Alarga un tramo `meters` metros por cada extremo. */
 function extendLeg(leg, meters) {
@@ -1673,7 +1724,7 @@ export const OrbitPlanner = {
     const horizontal = Geo.pathLength(path);
     const climb = (mission.finalAltitude ?? mission.altitude) - mission.altitude;
     const length = Math.sqrt(horizontal ** 2 + climb ** 2);
-    const duration = length / Math.max(0.5, mission.speed);
+    const duration = length / Math.max(slowestSpeed(mission), mission.speed);
     const photoCount = mission.captureMode === "photo" ? Math.floor(duration / captureInterval(mission)) + 1 : 0;
     return { path, start: path[0], startBearing, lengthMeters: length, durationSeconds: duration, photoCount };
   },
@@ -1750,11 +1801,15 @@ export const LENS_DEGREES = 70;
 /**
  * Hacia dónde mira el dron en el waypoint `i`: su rumbo propio o, si no tiene, como llega volando
  * (hacia adelante o de lado, según `heading`). En el primero, `arrival` (de donde viene el dron) o
- * el del primer tramo; de lado, siempre el del primer tramo.
+ * el del primer tramo; de lado, siempre el del primer tramo. Mirando a un punto, hacia él (el rumbo
+ * propio solo cuenta donde se detiene).
  */
 export function waypointHeading(component, i, arrival = null) {
   const points = component.points;
-  if (points[i].heading !== null && points[i].heading !== undefined) return points[i].heading;
+  const target = targetOf(component);
+  const aim = target && Geo.distance(points[i].position, target) > 1 ? target : null;
+  if (points[i].heading !== null && points[i].heading !== undefined && (!aim || !WaypointRuns.passes(component, i))) return points[i].heading;
+  if (aim) return Geo.bearing(points[i].position, aim);
   const offset = travelOffset(component.heading);
   const leg = (from) => {
     const a = points[from];
@@ -1765,9 +1820,30 @@ export function waypointHeading(component, i, arrival = null) {
   return leg(i - 1) ?? (i === 0 && !offset ? arrival : null) ?? leg(i) ?? 0;
 }
 
+export const { WaypointRuns, WaypointPlanner, WaypointImport, WaypointTexts, waypointPath, targetOf } = waypointTools({
+  Geo,
+  projection,
+  MotionTimes,
+  angleDifference,
+  travelOffset,
+  waypointHeading,
+  photoSeconds,
+  captureInterval,
+  slowestSpeed,
+  TURN_SECONDS,
+});
+
+/** El modo en que empieza la cámara en unos waypoints: el de la ruta o, sin él, el de la primera foto o grabación. */
+export function waypointsCaptureMode(c) {
+  if (c.captureMode !== "none") return c.captureMode;
+  const first = c.points.find((p) => p.action === "photo" || p.action === "videoStart");
+  return first?.action === "photo" ? "photo" : first?.action === "videoStart" ? "video" : "none";
+}
+
 export const PointsPlanner = {
   waypoints(c) {
     if (!c.points.length) return null;
+    if (WaypointRuns.flows(c)) return WaypointPlanner.plan(c);
     let horizontal = 0;
     let flying = 0;
     // Como lo vuela el piloto automático: sube antes y baja después de cada tramo, gira quieto si el
@@ -1782,11 +1858,11 @@ export const PointsPlanner = {
         const meters = Geo.distance(previous.position, point.position);
         const climb = point.altitude - previous.altitude;
         horizontal += meters;
-        flying += meters / Math.max(0.5, c.speed) + Math.abs(climb) / VERTICAL_SPEED;
+        flying += meters / Math.max(slowestSpeed(c), c.speed) + Math.abs(climb) / VERTICAL_SPEED;
         moving += MotionTimes.climb(Math.max(0, climb)) + MotionTimes.climb(Math.max(0, -climb));
         if (meters > MotionTimes.ARRIVAL) {
           const bearing = Geo.normalize(Geo.bearing(previous.position, point.position) + travelOffset(c.heading));
-          moving += (heading === null ? 0 : MotionTimes.turn(angleDifference(heading, bearing))) + MotionTimes.straight(meters, Math.max(0.5, c.speed));
+          moving += (heading === null ? 0 : MotionTimes.turn(angleDifference(heading, bearing))) + MotionTimes.straight(meters, Math.max(slowestSpeed(c), c.speed));
           heading = bearing;
         }
       }
@@ -1843,6 +1919,19 @@ export const PointsPlanner = {
   },
 };
 
+export const Hyperlapse = hyperlapseTools({
+  OrbitPlanner,
+  PointsPlanner,
+  WaypointRuns,
+  MotionTimes,
+  droneOf,
+  minPhotoInterval,
+  targetOf,
+  newOrbitComponent,
+  newWaypointsComponent,
+  captureModes: CAPTURE_MODES,
+});
+
 /** El modo en que empieza la cámara en unos comandos: el de la primera foto o grabación de la lista. */
 export function commandsCaptureMode(c) {
   const first = c.commands.find((command) => command.type === "photo" || command.type === "videoStart");
@@ -1861,7 +1950,7 @@ export const commandAltitudes = (c) => [c.altitude, ...c.commands.filter((comman
 /** Subida y bajada entre componentes, en m/s (los límites de Dronelink). */
 export const VERTICAL_SPEED = 3;
 
-const uuid = () =>
+export const uuid = () =>
   globalThis.crypto?.randomUUID?.() ??
   "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
     const r = (Math.random() * 16) | 0;
@@ -1882,6 +1971,9 @@ export function newPlan(name = "Misión", components = [], drone = DEFAULT_DRONE
     transitSpeed: 8,
     // Para qué dron es: su cámara y sus límites dan las fotos y los tiempos.
     drone: droneOf(drone).key,
+    // Su carpeta en la lista (null = sin carpeta) y cuándo se movió ahí (ver folders.js).
+    folder: null,
+    folderMove: null,
     components,
   });
 }
@@ -1949,6 +2041,8 @@ export function newMapComponent(boundary = []) {
     headingReference: "north",
     // Con el dron de lado, separar las líneas para la foto girada (mantiene el traslape con más líneas).
     headingSpacing: false,
+    // Zonas excluidas: polígonos donde no se vuela ni se toman fotos (el dron los rodea).
+    exclusions: [],
     verifyFileCreated: false,
     highWindTolerance: false,
     ...emptyCameraSettings(),
@@ -1982,6 +2076,8 @@ export function newOrbitComponent(center = null) {
     captureMode: "none",
     photoInterval: 5,
     photoSize: "48mp",
+    // Segundos que dura el video de un hyperlapse; null = no es un hyperlapse (ver hyperlapse.js).
+    hyperlapse: null,
     ...emptyCameraSettings(),
   };
 }
@@ -2006,13 +2102,27 @@ export function newWaypointsComponent(points = []) {
     captureMode: "none",
     photoInterval: 5,
     photoSize: "48mp",
+    // A cuántos metros de cada punto empieza la curva para pasarlo sin detenerse; 0 = se detiene.
+    curve: 0,
+    // El rumbo y la cámara van cambiando poco a poco de un punto al siguiente.
+    smooth: false,
+    // El punto al que mira con "A un punto", y su altura para que la cámara también le apunte.
+    poi: null,
+    poiAltitude: null,
+    // Zoom de todo el recorrido (1 a 4); null = no lo cambia.
+    zoom: null,
+    // Segundos que dura el video de un hyperlapse; null = no es un hyperlapse (ver hyperlapse.js).
+    hyperlapse: null,
     ...emptyCameraSettings(),
   };
 }
 
-/** Un punto de un recorrido. heading y gimbalPitch null: hacia donde vuela y el del componente. */
+/**
+ * Un punto de un recorrido. heading y gimbalPitch null: hacia donde vuela y el del componente; speed
+ * (del tramo que sale de aquí), curve y zoom null: los del componente.
+ */
 export function newWaypoint(position, altitude) {
-  return { position, altitude, heading: null, gimbalPitch: null, action: "none", hoverSeconds: 3 };
+  return { position, altitude, heading: null, gimbalPitch: null, action: "none", hoverSeconds: 3, speed: null, curve: null, zoom: null };
 }
 
 /** Una foto desde un punto: el dron va ahí, se gira, apunta la cámara y dispara. */
@@ -2164,6 +2274,33 @@ export function newZoneComponent(shape = "polygon", boundary = []) {
   };
 }
 
+/**
+ * Puntos de control (GCP): los blancos en el suelo con coordenadas medidas, para que la fotogrametría
+ * salga con centímetros. No se vuelan. Lo que se calcula con ellos está en ground-control.js.
+ */
+export function newGcpComponent(points = []) {
+  return {
+    id: componentId(),
+    type: "gcp",
+    name: null,
+    enabled: true,
+    points,
+  };
+}
+
+/**
+ * Un blanco: check = de comprobación (no entra en el ajuste, sirve para medir el error), elevation en
+ * metros tal como la dio el agrimensor, target = el número del blanco codificado de 12 bits (1 a 161).
+ */
+export const newControlPoint = (name, position, { elevation = null, check = false, target = null } = {}) => ({ name, position, elevation, check, target });
+
+/** El primer nombre libre: GCP1, GCP2… */
+export function nextControlName(points) {
+  let n = points.length + 1;
+  while (points.some((p) => p.name === `GCP${n}`)) n++;
+  return `GCP${n}`;
+}
+
 const NEW_COMPONENTS = {
   map: newMapComponent,
   corridor: newCorridorComponent,
@@ -2174,23 +2311,56 @@ const NEW_COMPONENTS = {
   facade: newFacadeComponent,
   commands: newCommandsComponent,
   zone: newZoneComponent,
+  gcp: newGcpComponent,
 };
+
+/** Lo que se queda en el suelo: ni ruta, ni altura, ni tiempo. */
+export const neverFlies = (component) => component.type === "zone" || component.type === "gcp";
 
 /** Si esta versión sabe editar y volar el componente (uno de una versión más nueva se guarda tal cual). */
 export const isKnown = (component) => Object.hasOwn(NEW_COMPONENTS, component.type);
 
-const finite = (value, fallback) => (Number.isFinite(value) ? value : fallback);
-const optionalNumber = (value) => (Number.isFinite(value) ? value : null);
+/** Nada de lo que se guarda (metros, grados, segundos) llega a esto: un número así está dañado. */
+const LARGEST = 1e6;
+/** El número, también si viene como texto; null si no lo es o es absurdo. */
+function optionalNumber(value) {
+  const number = typeof value === "string" && value.trim() ? Number(value) : value;
+  return Number.isFinite(number) && Math.abs(number) <= LARGEST ? number : null;
+}
+const finite = (value, fallback) => optionalNumber(value) ?? fallback;
+const positive = (value, fallback) => (optionalNumber(value) > 0 ? optionalNumber(value) : fallback);
+/** Los campos de `json` que `base` no tiene: son de una versión más nueva y se quedan como están. */
+const unknownFields = (json, base) => Object.fromEntries(Object.entries(json).filter(([key]) => !(key in base)));
 
 function normalizeWaypoint(json, altitude) {
-  if (!json || !isPoint(json.position)) return null;
-  const point = { ...newWaypoint(json.position, finite(json.altitude, altitude)) };
+  const position = pointFrom(json?.position);
+  if (!position) return null;
+  const base = newWaypoint(position, finite(json.altitude, altitude));
+  const point = { ...base, ...unknownFields(json, base) };
   point.heading = optionalNumber(json.heading);
   point.gimbalPitch = optionalNumber(json.gimbalPitch);
   if (WAYPOINT_ACTIONS.some(([value]) => value === json.action)) point.action = json.action;
-  if (Number.isFinite(json.hoverSeconds) && json.hoverSeconds >= 0) point.hoverSeconds = json.hoverSeconds;
+  const hover = optionalNumber(json.hoverSeconds);
+  if (hover !== null && hover >= 0) point.hoverSeconds = hover;
+  point.speed = positive(json.speed, null);
+  point.curve = within(json.curve, 0, WaypointRuns.MAX_CURVE);
+  point.zoom = within(json.zoom, 1, WaypointRuns.MAX_ZOOM);
   return point;
 }
+
+function normalizeControlPoint(json, index) {
+  const position = pointFrom(json?.position);
+  if (!position) return null;
+  const point = newControlPoint(typeof json.name === "string" && json.name.trim() ? json.name.trim() : `GCP${index + 1}`, position, {
+    elevation: optionalNumber(json.elevation),
+    check: json.check === true,
+    target: Number.isInteger(json.target) && json.target >= 1 && json.target <= 161 ? json.target : null,
+  });
+  return { ...point, ...unknownFields(json, point) };
+}
+
+/** Un número entre `min` y `max`, o null si no lo es. */
+const within = (value, min, max) => (Number.isFinite(value) && value >= min && value <= max ? value : null);
 
 /** Completa un componente leído de un archivo con los valores por defecto, como en Kotlin. */
 export function normalizeComponent(json) {
@@ -2208,37 +2378,51 @@ export function normalizeComponent(json) {
   if (typeof component.id !== "string" || !component.id) component.id = base.id;
   if (typeof component.name !== "string" || !component.name.trim()) component.name = null;
   component.enabled = component.enabled !== false;
+  // Un número que falta o no es un número toma el de siempre; los que pueden faltar quedan en null.
+  for (const [key, value] of Object.entries(base)) if (typeof value === "number") component[key] = finite(component[key], value);
+  for (const key of ["finalAltitude", "finalRadius", "startBearing", "poiAltitude", "captureSpeed", "targetDistance"]) if (key in base) component[key] = optionalNumber(component[key]);
   if ("terrainFollow" in base) component.terrainFollow = component.terrainFollow === true;
   if ("targetDistance" in base && !(component.targetDistance > 0)) component.targetDistance = null;
   if (type === "map") {
-    component.obliquePitch = finite(component.obliquePitch, base.obliquePitch);
+    component.boundary = pointsFrom(json.boundary);
+    component.start = pointFrom(component.start);
+    for (const key of ["maxSpeed", "minPhotoInterval", "frontDistance", "sideDistance"]) component[key] = positive(component[key], base[key]);
     component.gridPhotos = component.gridPhotos === true;
     component.headingSpacing = component.headingSpacing === true;
+    component.exclusions = (Array.isArray(json.exclusions) ? json.exclusions : [])
+      .map(pointsFrom)
+      .filter((polygon) => polygon.length > 0);
+    // Lo pone la misión (bindDrone), no el archivo.
+    delete component.avoid;
   }
+  if (type === "orbit") {
+    component.center = pointFrom(component.center);
+    for (const key of ["radius", "rotations", "speed", "photoInterval"]) component[key] = positive(component[key], base[key]);
+    if (!(component.finalRadius > 0)) component.finalRadius = null;
+  }
+  if (type === "orbit" || type === "waypoints") component.hyperlapse = Hyperlapse.clean(json.hyperlapse);
   if (type === "waypoints") {
-    component.altitude = finite(component.altitude, base.altitude);
     component.points = (Array.isArray(json.points) ? json.points : []).map((p) => normalizeWaypoint(p, component.altitude)).filter(Boolean);
     if (!(component.speed > 0)) component.speed = base.speed;
     if (!(component.photoInterval > 0)) component.photoInterval = base.photoInterval;
+    component.curve = within(component.curve, 0, WaypointRuns.MAX_CURVE) ?? base.curve;
+    component.smooth = component.smooth === true;
+    component.poi = pointFrom(component.poi);
+    component.zoom = within(component.zoom, 1, WaypointRuns.MAX_ZOOM);
   }
   if (type === "corridor") {
-    component.path = (Array.isArray(json.path) ? json.path : []).filter(isPoint);
+    component.path = pointsFrom(json.path);
     if (!(component.width >= 0)) component.width = base.width;
     if (!(component.maxSpeed > 0)) component.maxSpeed = base.maxSpeed;
     if (!(component.minPhotoInterval > 0)) component.minPhotoInterval = base.minPhotoInterval;
-    if (!Number.isFinite(component.captureSpeed)) component.captureSpeed = null;
   }
   if (type === "facade") {
-    component.boundary = (Array.isArray(json.boundary) ? json.boundary : []).filter(isPoint);
-    component.altitude = finite(component.altitude, base.altitude);
+    component.boundary = pointsFrom(json.boundary);
     component.finalAltitude = finite(json.finalAltitude, component.altitude);
     for (const key of ["distance", "speed", "horizontalDistance", "verticalDistance"]) if (!(component[key] > 0)) component[key] = base[key];
-    component.gimbalPitch = finite(component.gimbalPitch, base.gimbalPitch);
   }
   if (type === "commands") {
-    if (!isPoint(component.position)) component.position = null;
-    component.altitude = finite(component.altitude, base.altitude);
-    component.gimbalPitch = finite(component.gimbalPitch, base.gimbalPitch);
+    component.position = pointFrom(component.position);
     // Un comando de un tipo que esta versión no conoce se salta.
     component.commands = (Array.isArray(json.commands) ? json.commands : [])
       .filter((command) => command && COMMAND_TYPES.some(([key]) => key === command.type))
@@ -2247,23 +2431,25 @@ export function normalizeComponent(json) {
     delete component.captureMode;
   }
   if (type === "zone") {
-    component.boundary = (Array.isArray(json.boundary) ? json.boundary : []).filter(isPoint);
+    component.boundary = pointsFrom(json.boundary);
     component.minAltitude = optionalNumber(component.minAltitude);
     component.maxAltitude = optionalNumber(component.maxAltitude);
     delete component.altitude;
     delete component.captureMode;
   }
+  if (type === "gcp") {
+    component.points = (Array.isArray(json.points) ? json.points : []).map(normalizeControlPoint).filter(Boolean);
+    delete component.altitude;
+    delete component.captureMode;
+  }
   if (type === "photo" || type === "pano") {
-    if (!isPoint(component.position)) component.position = null;
-    component.heading = finite(component.heading, base.heading);
-    component.gimbalPitch = finite(component.gimbalPitch, base.gimbalPitch);
+    component.position = pointFrom(component.position);
     // Siempre toman fotos.
     component.captureMode = "photo";
   }
   if (component.type === "orbit" && json.captureMode === undefined) {
     // Formato anterior: photoInterval null quería decir "sin fotos".
     component.captureMode = json.photoInterval ? "photo" : "none";
-    component.photoInterval = json.photoInterval || base.photoInterval;
   }
   // Un valor desconocido (de otra versión) vuelve al valor por defecto.
   const choices = {
@@ -2290,7 +2476,17 @@ export function normalizeComponent(json) {
   return component;
 }
 
-const isPoint = (p) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
+/**
+ * [latitud, longitud] sin lo que traiga detrás, o null si no es un punto. El mapa se repite hacia los
+ * lados: la longitud puede pasar de 180.
+ */
+function pointFrom(p) {
+  if (!Array.isArray(p)) return null;
+  const [latitude, longitude] = [optionalNumber(p[0]), optionalNumber(p[1])];
+  return latitude !== null && longitude !== null && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 540 ? [latitude, longitude] : null;
+}
+/** Una lista de puntos; los que no se entienden se saltan. */
+const pointsFrom = (list) => (Array.isArray(list) ? list : []).map(pointFrom).filter(Boolean);
 
 /**
  * Lee un plan guardado. Las misiones del formato anterior (v1: un solo mapa u órbita) se
@@ -2313,15 +2509,18 @@ export function normalizePlan(json) {
   const plan = { ...base, ...json, version: 2 };
   if (typeof plan.id !== "string" || !plan.id) plan.id = base.id;
   if (typeof plan.name !== "string" || !plan.name.trim()) plan.name = base.name;
-  if (!Number.isFinite(plan.updatedAt)) plan.updatedAt = base.updatedAt;
+  const at = typeof plan.updatedAt === "string" && plan.updatedAt.trim() ? Number(plan.updatedAt) : plan.updatedAt;
+  plan.updatedAt = typeof at === "number" && at >= 0 && at <= LAST_TIME ? Math.trunc(at) : base.updatedAt;
   if (!FINISH_ACTIONS.some(([key]) => key === plan.finishAction)) plan.finishAction = base.finishAction;
-  if (!isPoint(plan.takeoff)) plan.takeoff = null;
-  if (!Number.isFinite(plan.transitSpeed) || plan.transitSpeed <= 0) plan.transitSpeed = base.transitSpeed;
+  plan.takeoff = pointFrom(plan.takeoff);
+  plan.transitSpeed = positive(plan.transitSpeed, base.transitSpeed);
   // Uno desconocido (de una versión más nueva) se lee como el Mini 4 Pro, igual que en el teléfono.
   plan.drone = droneOf(typeof plan.drone === "string" ? plan.drone : DEFAULT_DRONE).key;
+  plan.folder = cleanFolder(plan.folder);
+  plan.folderMove = folderMoveOf(plan);
   const seen = new Set();
   plan.components = json.components
-    .filter((c) => c && typeof c === "object")
+    .filter((c) => c && typeof c === "object" && !Array.isArray(c))
     .map((c) => {
       const component = normalizeComponent(c);
       while (seen.has(component.id)) component.id = componentId();
@@ -2331,13 +2530,26 @@ export function normalizePlan(json) {
   return bindDrone(plan);
 }
 
+/** Las curvas y el giro gradual solo se guardan si se usan: las misiones de antes quedan igual. */
+function compactWaypoints({ curve, smooth, ...c }) {
+  if (curve) c.curve = curve;
+  if (smooth) c.smooth = smooth;
+  return c;
+}
+
 /** El JSON que se guarda: sin campos vacíos, igual que lo escribe el teléfono. */
 export function serializePlan(plan) {
   const compact = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== null && value !== undefined));
   // El dron va en la misión, no en cada componente; y sin el campo es un Mini 4 Pro.
-  const component = ({ drone, ...c }) => (c.type === "waypoints" && Array.isArray(c.points) ? { ...compact(c), points: c.points.map(compact) } : compact(c));
+  // Tampoco las zonas que esquiva cada mapa (`avoid`), ni las excluidas si no tiene.
+  const component = ({ drone, avoid, ...c }) => {
+    if (c.type === "map" && !c.exclusions?.length) delete c.exclusions;
+    const fields = c.type === "waypoints" ? compactWaypoints(compact(c)) : compact(c);
+    return (c.type === "waypoints" || c.type === "gcp") && Array.isArray(c.points) ? { ...fields, points: c.points.map(compact) } : fields;
+  };
   const { drone, components, ...rest } = plan;
-  const fields = compact(rest);
+  // Después de otra edición ya no importa cuándo se movió de carpeta.
+  const fields = compact({ ...rest, folderMove: folderMoveOf(plan) });
   if (drone && drone !== DEFAULT_DRONE) fields.drone = drone;
   return JSON.stringify({ ...fields, components: components.map(component) }, null, 2) + "\n";
 }
@@ -2356,17 +2568,21 @@ export function copyComponent(component, gap = 10) {
     const to = pr.toGeo({ x: Math.max(...xs) - Math.min(...xs) + gap, y: 0 });
     copy.boundary = Geo.translate(copy.boundary, anchor, to);
     if (copy.start) copy.start = Geo.translate([copy.start], anchor, to)[0];
+    if (copy.exclusions?.length) copy.exclusions = copy.exclusions.map((polygon) => Geo.translate(polygon, anchor, to));
+    delete copy.avoid;
   } else if (copy.type === "corridor") {
     const xs = copy.path.map((p) => pr.toLocal(p).x);
     copy.path = Geo.translate(copy.path, anchor, pr.toGeo({ x: Math.max(...xs) - Math.min(...xs) + copy.width + gap, y: 0 }));
   } else if (copy.type === "orbit") {
     const radius = Math.max(copy.radius, copy.finalRadius ?? 0);
     copy.center = pr.toGeo({ x: 2 * radius + gap, y: 0 });
-  } else if (copy.type === "waypoints") {
+  } else if (copy.type === "waypoints" || copy.type === "gcp") {
     const xs = copy.points.map((p) => pr.toLocal(p.position).x);
     const to = pr.toGeo({ x: Math.max(...xs) - Math.min(...xs) + gap, y: 0 });
     const moved = Geo.translate(copy.points.map((p) => p.position), anchor, to);
     copy.points = copy.points.map((p, i) => ({ ...p, position: moved[i] }));
+    // El punto al que mira va con ellos, a la misma distancia.
+    if (copy.poi) copy.poi = Geo.translate([copy.poi], anchor, to)[0];
   } else if (copy.type === "photo" || copy.type === "pano" || copy.type === "commands") {
     copy.position = pr.toGeo({ x: gap, y: 0 });
   } else if (copy.type === "zone") {
@@ -2389,6 +2605,7 @@ const TYPE_NAMES = {
   facade: "Fachada",
   commands: "Comandos",
   zone: "Zona restringida",
+  gcp: "Puntos de control",
 };
 
 /** "Mapa", "Órbita"…: el nombre del tipo de componente. Alrededor de una estructura, la fachada es una inspección. */
@@ -2418,6 +2635,8 @@ export function anchorOf(component) {
     case "zone":
       if (!component.boundary.length) return null;
       return component.shape === "circle" ? component.boundary[0] : Geo.centroid(component.boundary);
+    case "gcp":
+      return component.points.length ? Geo.centroid(component.points.map((p) => p.position)) : null;
     default:
       return null;
   }
@@ -2431,8 +2650,8 @@ const POINT_TAKEOFF_METERS = 40;
 /** Despegue automático junto a un componente: al sur del área o de la órbita. */
 export function autoTakeoff(component) {
   const anchor = anchorOf(component);
-  // Una zona no se vuela: no se despega junto a ella.
-  if (!anchor || component.type === "zone") return null;
+  // Una zona o unos puntos de control no se vuelan: no se despega junto a ellos.
+  if (!anchor || neverFlies(component)) return null;
   const pr = projection(anchor);
   if (component.type === "map" || component.type === "corridor") {
     const points = component.type === "map" ? component.boundary : componentPoints(component);
@@ -2497,7 +2716,7 @@ export function endAltitude(component) {
   // En columnas, termina arriba o abajo según cuántas columnas haya.
   if (component.type === "facade") return FacadePlanner.plan(component)?.stations.at(-1)?.altitude ?? component.altitude;
   if (component.type === "commands") return commandAltitudes(component).at(-1);
-  if (component.type === "zone") return 0;
+  if (neverFlies(component)) return 0;
   return component.altitude;
 }
 
@@ -2506,7 +2725,7 @@ export function highestAltitude(component) {
   if (component.type === "waypoints") return component.points.length ? Math.max(...component.points.map((p) => p.altitude)) : component.altitude;
   if (component.type === "facade") return FacadePlanner.highest(component);
   if (component.type === "commands") return Math.max(...commandAltitudes(component));
-  if (component.type === "zone") return 0;
+  if (neverFlies(component)) return 0;
   return Math.max(component.altitude, endAltitude(component));
 }
 
@@ -2515,7 +2734,7 @@ export function lowestAltitude(component) {
   if (component.type === "waypoints") return component.points.length ? Math.min(...component.points.map((p) => p.altitude)) : component.altitude;
   if (component.type === "facade") return Math.min(component.altitude, component.finalAltitude);
   if (component.type === "commands") return Math.min(...commandAltitudes(component));
-  if (component.type === "zone") return 0;
+  if (neverFlies(component)) return 0;
   return Math.min(component.altitude, endAltitude(component));
 }
 
@@ -2632,6 +2851,7 @@ export function componentPoints(component) {
     case "orbit":
       return OrbitPlanner.plan(component)?.path ?? [];
     case "waypoints":
+    case "gcp":
       return component.points.map((p) => p.position);
     case "photo":
     case "pano":
@@ -2706,6 +2926,19 @@ class ZoneArea {
       this.radius = 0;
       this.polygon = zone.boundary.map(pr.toLocal);
     }
+    // El rectángulo que la encierra.
+    const xs = this.circle ? [this.center.x - this.radius, this.center.x + this.radius] : this.polygon.map((p) => p.x);
+    const ys = this.circle ? [this.center.y - this.radius, this.center.y + this.radius] : this.polygon.map((p) => p.y);
+    [this.left, this.right, this.bottom, this.top] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  }
+
+  /**
+   * Si a simple vista el tramo de `a` a `b` pasa a más de `meters` m de la zona: así, con cien zonas,
+   * solo se miran los bordes de las que quedan cerca. Que no lo diga no quiere decir que pase cerca.
+   */
+  apart(a, b, meters) {
+    const gap = Math.max(this.left - Math.max(a.x, b.x), Math.min(a.x, b.x) - this.right, this.bottom - Math.max(a.y, b.y), Math.min(a.y, b.y) - this.top);
+    return gap > Math.max(0, meters);
   }
 
   /** Si la zona alcanza algo que vuela entre `bottom` y `top` m sobre el despegue. */
@@ -2804,43 +3037,79 @@ export const ZonePlanner = {
   /**
    * Por dónde ir de `from` a `to` (en metros) sin entrar en las zonas que alcanzan alturas entre
    * `bottom` y `top`: los puntos intermedios (vacío si se puede ir derecho), o null si no hay forma.
-   * Es el camino más corto por fuera, a MARGIN m de las esquinas.
+   * Es el camino más corto por fuera, a `margin` m de las esquinas. Con `room` (las zonas excluidas
+   * de un mapa), tampoco pasa a menos de esos metros de una zona, ni derecho ni por una esquina. En
+   * `known` queda lo que no depende de `from` ni de `to`, para preguntar muchas veces por las mismas
+   * zonas: siempre con las mismas `areas`, alturas y `room`.
    */
-  route(areas, from, to, bottom, top) {
+  route(areas, from, to, bottom, top, margin = ZonePlanner.MARGIN, room = 0, known = new Map()) {
     const blocking = areas.filter((area) => area.reaches(bottom, top));
-    if (!blocking.some((area) => area.crosses(from, to))) return [];
+    if (room === 0 && !blocking.some((area) => area.crosses(from, to))) return [];
     if (blocking.some((area) => area.contains(from) || area.contains(to))) return null;
-    const corners = blocking.flatMap((area) => area.corners(ZonePlanner.MARGIN)).filter((p) => !blocking.some((area) => area.contains(p)));
-    const nodes = [from, to, ...corners];
-    // Cada tramo pasa al menos a la mitad del margen de las zonas (o tan cerca como ya estén sus puntas).
-    const clearance = nodes.map((p) => Math.min(ZonePlanner.MARGIN / 2, Math.min(...blocking.map((area) => area.distance(p, p)))));
-    const open = (i, j) => {
-      const need = Math.min(clearance[i], clearance[j]) - 1e-6;
-      return blocking.every((area) => !area.crosses(nodes[i], nodes[j]) && area.distance(nodes[i], nodes[j]) >= need);
-    };
-    const count = nodes.length;
-    const best = new Array(count).fill(Infinity);
-    const previous = new Array(count).fill(-1);
-    const done = new Array(count).fill(false);
-    best[0] = 0;
-    for (;;) {
-      let u = -1;
-      for (let i = 0; i < count; i++) if (!done[i] && best[i] < Infinity && (u < 0 || best[i] < best[u])) u = i;
-      if (u < 0) return null;
-      if (u === 1) break;
-      done[u] = true;
-      for (let v = 0; v < count; v++) {
-        if (done[v]) continue;
-        const length = best[u] + norm(sub(nodes[v], nodes[u]));
-        if (length < best[v] && open(u, v)) {
-          best[v] = length;
-          previous[v] = u;
+    // Cada tramo pasa al menos a la mitad del margen de las zonas, o a `room` (o tan cerca como ya estén sus puntas).
+    const clear = (p) => blocking.reduce((least, area) => (area.apart(p, p, least) ? least : Math.min(least, area.distance(p, p))), Math.max(margin / 2, room));
+    let around = known.get(margin);
+    if (!around) {
+      const corners = blocking
+        .flatMap((area) => area.corners(margin))
+        .filter((p) => !blocking.some((area) => !area.apart(p, p, room) && (area.contains(p) || (room > 0 && area.distance(p, p) < room))));
+      // `seen`, de una esquina a cada otra: 0 = sin mirar, 1 = se puede ir, 2 = no.
+      around = { corners, clearance: corners.map(clear), seen: [] };
+      known.set(margin, around);
+    }
+    const { corners, clearance, seen } = around;
+    const [clearFrom, clearTo] = [clear(from), clear(to)];
+    const free = (a, b, need) =>
+      // Si el tramo entra en la zona, la distancia es 0: solo hace falta mirarlo aparte sin margen.
+      blocking.every((area) => area.apart(a, b, need) || (area.distance(a, b) >= need && (need > 0 || !area.crosses(a, b))));
+    // Dos caminos igual de largos no se deciden por el redondeo: el mapa sale igual en el teléfono.
+    const tie = room > 0 ? 1e-6 : 0;
+
+    /** El camino más corto pasando solo por las esquinas `near` (sus índices): {via, length}, o null. */
+    const shortest = (near) => {
+      const nodes = [from, to, ...near.map((k) => corners[k])];
+      const need = [clearFrom, clearTo, ...near.map((k) => clearance[k])];
+      const open = (i, j) => {
+        const wanted = Math.min(need[i], need[j]) - 1e-6;
+        if (i < 2 || j < 2) return free(nodes[i], nodes[j], wanted);
+        const row = (seen[near[i - 2]] ??= new Uint8Array(corners.length));
+        row[near[j - 2]] ||= free(nodes[i], nodes[j], wanted) ? 1 : 2;
+        return row[near[j - 2]] === 1;
+      };
+      const count = nodes.length;
+      const best = new Array(count).fill(Infinity);
+      const previous = new Array(count).fill(-1);
+      const done = new Array(count).fill(false);
+      best[0] = 0;
+      for (;;) {
+        let u = -1;
+        for (let i = 0; i < count; i++) if (!done[i] && best[i] < Infinity && (u < 0 || best[i] < best[u] - tie)) u = i;
+        if (u < 0) return null;
+        if (u === 1) break;
+        done[u] = true;
+        for (let v = 0; v < count; v++) {
+          if (done[v]) continue;
+          const length = best[u] + norm(sub(nodes[v], nodes[u]));
+          if (length < best[v] - tie && open(u, v)) {
+            best[v] = length;
+            previous[v] = u;
+          }
         }
       }
+      const via = [];
+      for (let at = previous[1]; at > 0; at = previous[at]) via.unshift(nodes[at]);
+      return { via, length: best[1] };
+    };
+
+    // Primero solo con las esquinas de cerca. Si el camino mide menos que `reach`, por las demás sería
+    // más largo; si no, se busca otra vez con las de más lejos.
+    const detours = corners.map((p) => norm(sub(p, from)) + norm(sub(to, p)));
+    for (let reach = 1.5 * norm(sub(to, from)) + 50; ; reach *= 3) {
+      const near = corners.map((_, k) => k).filter((k) => detours[k] <= reach);
+      const found = shortest(near);
+      if (found && found.length < reach - 1e-3) return found.via;
+      if (near.length === corners.length) return found?.via ?? null;
     }
-    const via = [];
-    for (let at = previous[1]; at > 0; at = previous[at]) via.unshift(nodes[at]);
-    return via;
   },
 
   /** `route` con puntos geográficos. */
@@ -2860,7 +3129,8 @@ export const ZonePlanner = {
   violations(plan, result) {
     const zones = ZonePlanner.active(plan);
     const origin = result.takeoff;
-    if (!zones.length || !origin || result.flown === 0) return [];
+    const covered = Exclusions.covered(result);
+    if (!zones.length || !origin || (result.flown === 0 && !covered.length)) return [];
     const pr = projection(origin);
     const out = [];
     const home = { x: 0, y: 0 };
@@ -2869,6 +3139,12 @@ export const ZonePlanner = {
       const area = new ZoneArea(zone, pr);
       const zoneName = `«${componentName(zone)} ${plan.components.indexOf(zone) + 1}»`;
       const push = (message, at) => out.push({ zone, message, at: pr.toGeo(at) });
+      // Un mapa que las zonas tapan entero no tiene ruta, pero hay que decir por qué.
+      for (const item of covered) {
+        const at = area.reaches(...ZonePlanner.band(item.component)) ? Exclusions.overlap(item.component, zone) : null;
+        if (at) push(`${componentName(item.component)} ${item.number} no se vuela: queda dentro de ${zoneName}`, pr.toLocal(at));
+      }
+      if (!flown.length) continue;
       const cruises = [flown[0].approach, result.home].filter(Boolean).map((t) => Math.max(t.fromAltitude, t.toAltitude));
       if (area.contains(home) && area.reaches(0, cruises.length ? Math.max(...cruises) : 0)) push(`El despegue está dentro de ${zoneName}`, home);
 
@@ -2899,6 +3175,203 @@ export const ZonePlanner = {
 };
 
 /**
+ * Lo que un mapa tiene que esquivar: sus zonas excluidas (`exclusions`: polígonos dibujados en el
+ * mapa) y las zonas restringidas de la misión que alcanzan su altura (`avoid`, que pone `bind` y no
+ * se guarda). Las cuentas están en exclusions.js. Igual que Exclusions en Kotlin.
+ */
+export const Exclusions = {
+  /** Una zona excluida cuenta con tres esquinas y algo de área (m²): antes se está dibujando. */
+  MIN_AREA: 0.1,
+
+  counts: (polygon) => polygon.length >= 3 && Geo.area(polygon) >= Exclusions.MIN_AREA,
+
+  /** Las zonas excluidas del mapa que cuentan, como zonas restringidas a cualquier altura. */
+  own: (mission) =>
+    (mission.exclusions ?? [])
+      .filter(Exclusions.counts)
+      .map((polygon) => Exclusions.shape({ shape: "polygon", boundary: polygon.filter((p, i) => Geo.distance(p, polygon.at(i - 1)) > 0.01) })),
+
+  /** Solo la figura de una zona, sin su nombre ni su identificador. */
+  shape: ({ shape, boundary, minAltitude = null, maxAltitude = null }) => ({ type: "zone", shape, boundary, minAltitude, maxAltitude }),
+
+  /** Todo lo que esquiva el mapa: sus zonas excluidas y las restringidas que lo alcanzan. */
+  of: (mission) => [...Exclusions.own(mission), ...(mission.avoid ?? [])],
+
+  /** Le da a cada mapa las zonas restringidas encendidas que alcanzan su altura; siguiendo el terreno, todas. */
+  bind(plan) {
+    const zones = ZonePlanner.active(plan);
+    for (const c of plan.components) {
+      if (c.type !== "map") continue;
+      const [bottom, top] = ZonePlanner.band(c);
+      const avoid = zones.filter((zone) => bottom <= (zone.maxAltitude ?? Infinity) && top >= (zone.minAltitude ?? -Infinity)).map(Exclusions.shape);
+      if (avoid.length) c.avoid = avoid;
+      else if (c.avoid) delete c.avoid;
+    }
+  },
+
+  /**
+   * Si la ruta `path` del mapa toca lo que tiene que esquivar: pasa a menos de CLEARANCE m de una
+   * zona excluida o entra en una restringida.
+   */
+  touched(mission, path) {
+    const own = Exclusions.own(mission);
+    const avoid = mission.avoid ?? [];
+    if (!path.length || own.length + avoid.length === 0) return false;
+    const pr = projection(Geo.centroid(mission.boundary));
+    const points = path.map(pr.toLocal);
+    const some = (check) => points.some((p, i) => i > 0 && check(points[i - 1], p));
+    return (
+      ZonePlanner.areas(own, pr).some((area) => some((a, b) => area.distance(a, b) < CLEARANCE)) ||
+      ZonePlanner.areas(avoid, pr).some((area) => some((a, b) => area.crosses(a, b)))
+    );
+  },
+
+  /**
+   * Las líneas de un mapa cortadas para no entrar en las zonas, en el orden en que se vuelan:
+   * {legs, unreached}. `lines`: las líneas enteras de cada pasada, como salen de gridLegs;
+   * `spacing`: metros entre fotos (null = sin fotos); `grid`: con las fotos en los cruces, el rumbo,
+   * la separación y las divisiones de cada pasada; `from`: de dónde viene el dron.
+   */
+  cutLegs(mission, lines, passes, spacing, grid, from) {
+    const pr = projection(Geo.centroid(mission.boundary));
+    const areas = ZonePlanner.areas(Exclusions.of(mission), pr);
+    // Todas estas zonas alcanzan el mapa, también las que empiezan a cierta altura.
+    const known = new Map();
+    const link = linker(areas, (a, b, margin, room) => ZonePlanner.route(areas, a, b, -Infinity, Infinity, margin, room, known));
+    const minimum = minimumPiece(spacing ?? MapPlanner.spacing(mission, mission.direction).photo);
+    const start = mission.start ?? from;
+    let near = start ? pr.toLocal(start) : null;
+    let legs = [];
+    let unreached = 0;
+    lines.forEach((passLines, pass) => {
+      const heading = rad(passes[pass].direction);
+      const axis = { x: Math.sin(heading), y: Math.cos(heading) };
+      let pieces = passLines.map((line, i) => {
+        // gridLegs alterna el sentido de las líneas; aquí todas van hacia el rumbo de la pasada.
+        const [first, last] = i % 2 === 1 ? [line.end, line.start] : [line.start, line.end];
+        const a = pr.toLocal(first);
+        const b = pr.toLocal(last);
+        const length = lengthV(sub(b, a));
+        const along = length > 0 ? scale(sub(b, a), 1 / length) : axis;
+        const at = (u) => add(a, scale(along, u));
+        const base = dotV(a, axis);
+        return freePieces(areas, a, along, 0, length, minimum)
+          .map((it) => ({
+            from: base + it.from,
+            to: base + it.to,
+            cut: it.cut,
+            a: at(it.from),
+            b: at(it.to),
+            leg: it.cut ? { ...line, start: pr.toGeo(at(it.from)), end: pr.toGeo(at(it.to)) } : { ...line, start: first, end: last },
+          }))
+          // Por si acaso: un pedazo que no quede bien afuera no se vuela.
+          .filter((it) => areas.every((area) => area.distance(it.a, it.b) >= CLEARANCE / 2));
+      });
+      if (grid) pieces = crossingPieces(mission.boundary, grid, pass, legs, pieces);
+      else if (spacing) for (const it of pieces.flat()) if (it.cut) it.leg.photos = centeredPhotos(it.to - it.from, spacing);
+      const ordered = orderCells(cellsOf(pieces), near, legs.length > 0, link);
+      unreached += ordered.unreached;
+      legs = legs.concat(
+        ordered.legs.map(({ piece: { leg }, flipped, via }) => {
+          if (!flipped) return { ...leg, via: via.map(pr.toGeo) };
+          const photos = leg.photos ? { photos: leg.photos.map((f) => 1 - f).reverse() } : null;
+          return { ...leg, start: leg.end, end: leg.start, ...photos, via: via.map(pr.toGeo) };
+        }),
+      );
+      if (ordered.legs.length) near = ordered.legs.at(-1).end;
+    });
+    return { legs, unreached };
+  },
+
+  /** Los m² del mapa sin lo que tapan las zonas que esquiva. */
+  freeArea(mission) {
+    const holes = Exclusions.of(mission);
+    const area = Geo.area(mission.boundary);
+    if (!holes.length || mission.boundary.length < 3) return area;
+    const pr = projection(Geo.centroid(mission.boundary));
+    const covered = coveredArea(mission.boundary.map(pr.toLocal), holes.map((zone) => ZonePlanner.outline(zone).map(pr.toLocal)));
+    return Math.max(0, area - covered);
+  },
+
+  /**
+   * Las zonas excluidas para exportar el área: `holes`, las que quedan enteras adentro y sin
+   * tocarse, que van como huecos del polígono (dando la vuelta al revés que el borde); `apart`, las
+   * demás.
+   */
+  rings(mission) {
+    const polygons = Exclusions.own(mission).map((zone) => zone.boundary);
+    if (!polygons.length || mission.boundary.length < 3) return { holes: [], apart: polygons };
+    const pr = projection(Geo.centroid(mission.boundary));
+    const local = polygons.map((polygon) => polygon.map(pr.toLocal));
+    const outer = mission.boundary.map(pr.toLocal);
+    const touch = (p, q) => p.some((a, i) => q.some((c, j) => ZoneGeometry.segmentsDistance(a, p[(i + 1) % p.length], c, q[(j + 1) % q.length]) === 0));
+    const turn = (p) => p.reduce((sum, a, i) => sum + cross(a, p[(i + 1) % p.length]), 0);
+    const holes = [];
+    const apart = [];
+    polygons.forEach((polygon, i) => {
+      const own = local[i];
+      const alone = local.every((other, j) => j === i || (!touch(own, other) && !ZoneGeometry.inside(other, own[0]) && !ZoneGeometry.inside(own, other[0])));
+      if (!alone || touch(own, outer) || !ZoneGeometry.inside(outer, own[0])) apart.push(polygon);
+      else holes.push(turn(own) > 0 === turn(outer) > 0 ? [...polygon].reverse() : polygon);
+    });
+    return { holes, apart };
+  },
+
+  /** Un punto del mapa dentro de la zona restringida, o null si no se tocan. */
+  overlap(mission, zone) {
+    const outline = ZonePlanner.outline(zone);
+    const pr = projection(Geo.centroid(mission.boundary));
+    if (coveredArea(mission.boundary.map(pr.toLocal), [outline.map(pr.toLocal)]) <= 0) return null;
+    const area = new ZoneArea(zone, pr);
+    return mission.boundary.find((p) => area.contains(pr.toLocal(p))) ?? Geo.centroid(outline);
+  },
+
+  /** Los mapas encendidos que no se vuelan porque lo que tienen que esquivar los tapa enteros. */
+  covered: (result) =>
+    result.items.filter(
+      ({ component: c, result: route }) => c.type === "map" && c.enabled && !route && c.boundary.length >= 3 && Exclusions.of(c).length > 0 && MapPlanner.plan(c).cut,
+    ),
+
+  /** Lo que hay que decir de los mapas con zonas excluidas: {component, message}. */
+  warnings(result) {
+    const out = [];
+    for (const { component, number, result: route } of result.items) {
+      if (component.type !== "map" || !component.enabled || !route?.unreached) continue;
+      out.push({ component, message: `${componentName(component)} ${number}: ${Exclusions.unreachedText(route.unreached)}` });
+    }
+    for (const { component, number } of Exclusions.covered(result)) {
+      // Dentro de una zona restringida ya lo dice ZonePlanner.violations.
+      if ((component.avoid ?? []).some((zone) => Exclusions.overlap(component, zone))) continue;
+      out.push({ component, message: `${componentName(component)} ${number} no se vuela: sus zonas excluidas lo tapan entero` });
+    }
+    return out;
+  },
+
+  unreachedText: (count) =>
+    count === 1
+      ? "un pedazo de línea queda encerrado entre zonas excluidas y no se vuela"
+      : `${count} pedazos de línea quedan encerrados entre zonas excluidas y no se vuelan`,
+};
+
+/**
+ * Las fotos en los cruces para los pedazos de una pasada cortada (0 = la primera), en `leg.photos`.
+ * `flown`: los tramos de la primera pasada, ya ordenados. Un pedazo tan corto que no tiene ningún
+ * cruce lleva una foto a la mitad; uno al que la otra pasada ya le tomó todas no se vuela.
+ */
+function crossingPieces(boundary, grid, pass, flown, lines) {
+  const photosOf = (first, second) =>
+    MapPlanner.crossingPhotos(boundary, grid.directions, grid.lines, grid.divisions, first, second).slice(pass === 1 ? first.length : 0);
+  const pieces = lines.flat();
+  const whole = pieces.map((it) => it.leg);
+  const all = pass === 0 ? photosOf(whole, []) : photosOf([], whole);
+  const left = pass === 0 ? all : photosOf(flown, whole);
+  pieces.forEach((piece, i) => {
+    piece.leg = { ...piece.leg, photos: all[i].photos.length ? left[i].photos : [0.5] };
+  });
+  return lines.map((line) => line.filter((piece) => !piece.cut || piece.leg.photos.length > 0));
+}
+
+/**
  * Dónde entra un tránsito en la zona: en su tramo recto a la altura de crucero (el regreso a casa
  * puede ir más alto) o al subir o bajar en sus puntas. null si no entra.
  */
@@ -2927,9 +3400,14 @@ function firstInside(area, path) {
   return null;
 }
 
-/** Todos los puntos del plan, con el despegue aunque sea automático, para encuadrarlo en el mapa. */
+/**
+ * Todos los puntos del plan, con el despegue aunque sea automático, para encuadrarlo en el mapa y bajar
+ * el suelo de la zona. Los puntos de control solo cuentan si no hay nada más: uno mal copiado, que cae a
+ * kilómetros, no debe estorbar.
+ */
 export function planPoints(plan) {
-  const points = plan.components.flatMap(componentPoints);
+  const flown = plan.components.filter((c) => c.type !== "gcp").flatMap(componentPoints);
+  const points = flown.length ? flown : plan.components.flatMap(componentPoints);
   const takeoff = takeoffOf(plan);
   if (takeoff) points.push(takeoff);
   return points;
@@ -3065,11 +3543,13 @@ export const TerrainFollow = {
     return points;
   },
 
-  /** La altura sobre el suelo en cada punto de la ruta `path` del componente. */
-  aglAlong: (component, path) =>
-    component.type === "waypoints" && component.points.length === path.length
-      ? component.points.map((p) => p.altitude)
-      : path.map(() => component.altitude),
+  /** La altura sobre el suelo en cada punto de la ruta `path` del componente (o de toda su ruta, `route`). */
+  aglAlong: (component, path, route = null) =>
+    route?.moves
+      ? route.altitudes
+      : component.type === "waypoints" && component.points.length === path.length
+        ? component.points.map((p) => p.altitude)
+        : path.map(() => component.altitude),
 
   /** El suelo más alto (sobre el despegue) en línea recta de `from` a `to`. */
   highestGround(ref, from, to) {
@@ -3510,26 +3990,30 @@ export const PlanTransform = {
     const sin = Math.sin(rad(rotate));
     const r7 = (x) => Math.round(x * 1e7) / 1e7;
     const r6 = (x) => Math.round(x * 1e6) / 1e6;
-    const move = (p) => {
+    // Las coordenadas de un punto de control llevan dos decimales más (0.1 mm).
+    const r9 = (x) => Math.round(x * 1e9) / 1e9;
+    const move = (p, round = r7) => {
       if (!p) return p;
       const v = proj.toLocal(p);
       const x = (v.x * cos + v.y * sin) * k + east;
       const y = (-v.x * sin + v.y * cos) * k + north;
       const g = proj.toGeo({ x, y });
-      return [r7(g[0]), r7(g[1])];
+      return [round(g[0]), round(g[1])];
     };
     const turn = (bearing) => r6((((bearing + rotate) % 360) + 360) % 360);
     const size = (meters) => r6(meters * k);
     for (const c of copy.components) {
       switch (c.type) {
         case "map":
-          c.boundary = c.boundary.map(move);
+          c.boundary = c.boundary.map((p) => move(p));
           c.start = move(c.start ?? null);
+          // Las zonas excluidas se mueven con su mapa.
+          if (c.exclusions?.length) c.exclusions = c.exclusions.map((polygon) => polygon.map((p) => move(p)));
           c.direction = turn(c.direction);
           if (c.heading === "custom" && c.headingReference !== "path") c.headingAngle = turn(c.headingAngle);
           break;
         case "corridor":
-          c.path = c.path.map(move);
+          c.path = c.path.map((p) => move(p));
           c.width = size(c.width);
           break;
         case "orbit":
@@ -3541,6 +4025,9 @@ export const PlanTransform = {
           break;
         case "waypoints":
           c.points = c.points.map((p) => ({ ...p, position: move(p.position), heading: p.heading === null || p.heading === undefined ? p.heading : turn(p.heading) }));
+          for (const p of c.points) if (p.curve) p.curve = Math.min(size(p.curve), WaypointRuns.MAX_CURVE);
+          if (c.curve) c.curve = Math.min(size(c.curve), WaypointRuns.MAX_CURVE);
+          if (c.poi) c.poi = move(c.poi);
           break;
         case "photo":
         case "pano":
@@ -3549,7 +4036,10 @@ export const PlanTransform = {
           break;
         case "facade":
         case "zone":
-          c.boundary = c.boundary.map(move);
+          c.boundary = c.boundary.map((p) => move(p));
+          break;
+        case "gcp":
+          c.points = c.points.map((p) => ({ ...p, position: move(p.position, r9) }));
           break;
         case "commands":
           c.position = move(c.position);
@@ -3560,7 +4050,8 @@ export const PlanTransform = {
       }
     }
     if (copy.takeoff) copy.takeoff = move(copy.takeoff);
-    return copy;
+    // Con otro recorrido, un hyperlapse va a otra velocidad.
+    return bindDrone(copy);
   },
 
   /** Los metros al este y al norte que llevan el centro de la misión a `target`. */
@@ -3603,7 +4094,10 @@ export function exportGpx(plan) {
   const wpts = [];
   if (timeline.takeoff) wpts.push(`<wpt lat="${fixed7(timeline.takeoff[0])}" lon="${fixed7(timeline.takeoff[1])}"><ele>0.0</ele><name>Despegue</name></wpt>`);
   plan.components.forEach((c, i) => {
-    const at = c.type === "zone" || !c.enabled ? null : anchorOf(c);
+    if (c.type === "gcp" && c.enabled) {
+      for (const p of c.points) wpts.push(`<wpt lat="${p.position[0].toFixed(9)}" lon="${p.position[1].toFixed(9)}"><name>${xmlEscape(p.name)}</name></wpt>`);
+    }
+    const at = neverFlies(c) || !c.enabled ? null : anchorOf(c);
     if (at) wpts.push(`<wpt lat="${fixed7(at[0])}" lon="${fixed7(at[1])}"><name>${xmlEscape(`${i + 1}. ${componentName(c)}`)}</name></wpt>`);
   });
   const trkpts = points.map((p) => `<trkpt lat="${fixed7(p.position[0])}" lon="${fixed7(p.position[1])}"><ele>${fixed1(p.altitude)}</ele></trkpt>`);
@@ -3635,7 +4129,12 @@ export function exportGeoJson(plan) {
     const ring = (pts) => [...pts.map(ll), ll(pts[0])];
     switch (c.type) {
       case "map":
-        if (c.boundary.length >= 3) feature({ type: "Polygon", coordinates: [ring(c.boundary)] }, properties);
+        if (c.boundary.length >= 3) {
+          // Las zonas excluidas de adentro son huecos del área; las que se salen, polígonos aparte.
+          const { holes, apart } = Exclusions.rings(c);
+          feature({ type: "Polygon", coordinates: [ring(c.boundary), ...holes.map(ring)] }, properties);
+          for (const polygon of apart) feature({ type: "Polygon", coordinates: [ring(polygon)] }, { name: `${properties.name} · zona excluida`, type: "exclusion", index: i + 1 });
+        }
         break;
       case "corridor":
         if (c.path.length >= 2) feature({ type: "LineString", coordinates: c.path.map(ll) }, { ...properties, width: c.width });
@@ -3646,6 +4145,7 @@ export function exportGeoJson(plan) {
       case "waypoints":
         if (c.points.length >= 2) feature({ type: "LineString", coordinates: c.points.map((p) => ll(p.position)) }, properties);
         else if (c.points.length === 1) feature({ type: "Point", coordinates: ll(c.points[0].position) }, properties);
+        if (targetOf(c)) feature({ type: "Point", coordinates: ll(targetOf(c)) }, { name: `${componentName(c)} · punto al que mira`, type: "poi" });
         break;
       case "photo":
       case "pano":
@@ -3659,6 +4159,13 @@ export function exportGeoJson(plan) {
       case "zone":
         if (c.shape === "circle" && c.boundary.length >= 2) feature({ type: "Point", coordinates: ll(c.boundary[0]) }, { ...properties, radius: Math.round(Geo.distance(c.boundary[0], c.boundary[1]) * 10) / 10 });
         else if (c.boundary.length >= 3) feature({ type: "Polygon", coordinates: [ring(c.boundary)] }, properties);
+        break;
+      case "gcp":
+        for (const p of c.points) {
+          const point = { ...properties, name: p.name, elevation: p.elevation, check: p.check, target: p.target };
+          for (const key of ["elevation", "target"]) if (point[key] === null) delete point[key];
+          feature({ type: "Point", coordinates: [Number(p.position[1].toFixed(9)), Number(p.position[0].toFixed(9))] }, point);
+        }
         break;
       default:
         break;
@@ -3676,6 +4183,7 @@ export function exportGeoJson(plan) {
 /** Litchi deja hasta 15 acciones por punto. */
 const LITCHI_ACTIONS = 15;
 const LITCHI_SKIPPED = "las acciones de video, giro y gimbal de Litchi";
+const LITCHI_TARGETS = "los puntos de interés de Litchi (no son el mismo en todos los puntos)";
 
 /**
  * Una misión de Litchi en CSV (también la exportan YMapper y otros planificadores): un componente
@@ -3696,16 +4204,23 @@ export function importLitchiCsv(text) {
   const gimbal = col("gimbalpitchangle");
   const altitudeMode = col("altitudemode");
   const speedCol = col("speed(m/s)");
+  const curveCol = col("curvesize(m)");
+  const poiLat = col("poi_latitude");
+  const poiLon = col("poi_longitude");
   const points = [];
+  const speeds = [];
+  const curves = [];
+  const targets = [];
+  const aims = [];
   let terrain = false;
   let speed = null;
   const skipped = [];
   for (const line of lines.slice(1)) {
     const v = line.split(",").map((x) => x.trim());
-    const n = (i) => (i >= 0 && v[i] !== undefined && v[i] !== "" ? Number(v[i]) : null);
-    const position = [n(lat), n(lon)];
-    if (!Number.isFinite(position[0]) || !Number.isFinite(position[1]) || n(alt) === null) continue;
-    const point = newWaypoint([Math.round(position[0] * 1e7) / 1e7, Math.round(position[1] * 1e7) / 1e7], Math.round(n(alt) * 10) / 10);
+    const n = (i) => fileNumber(v[i]);
+    const position = filePosition(v[lat], v[lon]);
+    if (!position || n(alt) === null) continue;
+    const point = newWaypoint(position, Math.round(n(alt) * 10) / 10);
     const h = n(heading);
     if (h !== null) point.heading = Math.round((((h % 360) + 360) % 360) * 10) / 10;
     // Modo 2 = el gimbal pasa de un ángulo al siguiente entre puntos.
@@ -3713,23 +4228,46 @@ export function importLitchiCsv(text) {
     for (let k = 1; k <= LITCHI_ACTIONS; k++) {
       const type = n(col(`actiontype${k}`));
       const param = n(col(`actionparam${k}`));
-      if (type === 1) point.action = "photo";
+      const recording = point.action === "videoStart" || point.action === "videoStop";
+      if (type === 1 && !recording) point.action = "photo";
+      else if ((type === 2 || type === 3) && point.action === "none") point.action = type === 2 ? "videoStart" : "videoStop";
       else if (type === 0 && point.action === "none") {
         point.action = "hover";
         point.hoverSeconds = Math.max(1, Math.round((param ?? 3000) / 1000));
-      } else if (type !== null && type >= 2 && !skipped.includes(LITCHI_SKIPPED)) skipped.push(LITCHI_SKIPPED);
+      } else if (type !== null && type >= 1 && !skipped.includes(LITCHI_SKIPPED)) skipped.push(LITCHI_SKIPPED);
     }
     if (n(altitudeMode) === 1) terrain = true;
     const sp = n(speedCol);
     if (speed === null && sp > 0) speed = sp;
+    const poi = filePosition(v[poiLat], v[poiLon]);
+    // Sin punto de interés, Litchi deja 0,0.
+    const target = poi && (poi[0] !== 0 || poi[1] !== 0) ? poi : null;
+    // Modo 1 = la cámara apunta al punto de interés; su altura puede ser sobre el suelo, que aquí no se sabe.
+    const aim = target && n(gimbalMode) === 1 && !n(col("poi_altitudemode")) ? n(col("poi_altitude(m)")) : null;
     points.push(point);
+    speeds.push(sp);
+    curves.push(n(curveCol));
+    targets.push(target);
+    aims.push(aim);
   }
   if (!points.length) return null;
-  const component = newWaypointsComponent(points);
+  let component = newWaypointsComponent(points);
   component.altitude = points[0].altitude;
   component.terrainFollow = terrain;
   if (speed !== null) component.speed = Math.max(1, Math.min(15, speed));
-  if (points.some((p) => p.action === "photo")) component.captureMode = "none";
+  component = WaypointImport.withPoints(component, speeds, curves);
+  const target = WaypointImport.common(targets);
+  if (target) {
+    // Todos miran al mismo punto: el rumbo de cada uno sale solo.
+    component.heading = "poi";
+    component.poi = target;
+    component.poiAltitude = WaypointImport.common(aims);
+    for (const p of component.points) p.heading = null;
+  } else {
+    if (targets.some(Boolean)) skipped.push(LITCHI_TARGETS);
+    // En las curvas, Litchi va girando poco a poco de un rumbo al siguiente.
+    if (component.curve > 0 || component.points.some((p) => p.curve !== null)) component.smooth = true;
+  }
   return { name: null, plan: null, components: [component], skipped };
 }
 
@@ -3744,11 +4282,9 @@ export function importGpx(text) {
   const name = text.match(/<metadata>[\s\S]*?<name>([\s\S]*?)<\/name>/i)?.[1]?.trim() ?? text.match(/<name>([\s\S]*?)<\/name>/i)?.[1]?.trim() ?? null;
   const read = (tag) =>
     [...text.matchAll(new RegExp(`<${tag}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</${tag}>)`, "gi"))].map((m) => {
-      const lat = Number(m[1].match(/lat\s*=\s*["']([^"']+)/i)?.[1]);
-      const lon = Number(m[1].match(/lon\s*=\s*["']([^"']+)/i)?.[1]);
-      const ele = m[2]?.match(/<ele>([^<]+)<\/ele>/i)?.[1];
-      return { position: [lat, lon], ele: ele === undefined ? null : Number(ele) };
-    }).filter((p) => Number.isFinite(p.position[0]) && Number.isFinite(p.position[1]));
+      const position = filePosition(m[1].match(/lat\s*=\s*["']([^"']+)/i)?.[1], m[1].match(/lon\s*=\s*["']([^"']+)/i)?.[1]);
+      return { position, ele: fileNumber(m[2]?.match(/<ele>([^<]+)<\/ele>/i)?.[1]) };
+    }).filter((p) => p.position);
   // Una ruta; si no, una traza (hasta 99 puntos repartidos); si no, los puntos sueltos.
   let pts = read("rtept");
   if (!pts.length) {
@@ -3759,7 +4295,7 @@ export function importGpx(text) {
   }
   if (!pts.length) pts = read("wpt");
   if (!pts.length) return null;
-  const points = pts.map((p) => newWaypoint([Math.round(p.position[0] * 1e7) / 1e7, Math.round(p.position[1] * 1e7) / 1e7], relative && p.ele !== null && Number.isFinite(p.ele) ? Math.max(5, Math.round(p.ele * 10) / 10) : 30));
+  const points = pts.map((p) => newWaypoint(p.position, relative && p.ele !== null ? Math.max(5, Math.round(p.ele * 10) / 10) : 30));
   const component = newWaypointsComponent(points);
   component.altitude = points[0].altitude;
   return { name: name ? kmlText(name) : null, plan: null, components: [component], skipped: [] };
@@ -3835,8 +4371,8 @@ export const PhotoCoverage = {
     return { counts, used };
   },
 
-  /** La cuadrícula del área de un mapa: celdas, cuáles caen adentro y su tamaño. */
-  grid(boundary) {
+  /** La cuadrícula del área de un mapa: celdas, cuáles caen adentro (y fuera de `holes`, por donde no vuela) y su tamaño. */
+  grid(boundary, holes = []) {
     const proj = projection(boundary[0]);
     const pts = boundary.map((p) => proj.toLocal(p));
     const xs = pts.map((p) => p.x);
@@ -3849,6 +4385,7 @@ export const PhotoCoverage = {
     const nx = Math.max(1, Math.ceil(w / cell));
     const ny = Math.max(1, Math.ceil(h / cell));
     const inside = new Uint8Array(nx * ny);
+    const out = ZonePlanner.areas(holes, proj);
     for (let j = 0; j < ny; j++) {
       const y = y0 + (j + 0.5) * cell;
       for (let i = 0; i < nx; i++) {
@@ -3857,7 +4394,7 @@ export const PhotoCoverage = {
         for (let a = 0, b = pts.length - 1; a < pts.length; b = a++) {
           if (pts[a].y > y !== pts[b].y > y && x < ((pts[b].x - pts[a].x) * (y - pts[a].y)) / (pts[b].y - pts[a].y) + pts[a].x) hit = !hit;
         }
-        if (hit) inside[j * nx + i] = 1;
+        if (hit && !out.some((area) => area.contains({ x, y }))) inside[j * nx + i] = 1;
       }
     }
     return { proj, x0, y0, cell, nx, ny, inside };
@@ -3875,7 +4412,7 @@ export const PhotoCoverage = {
     if (!maps.length) return null;
     let used = 0;
     const results = maps.map((map) => {
-      const grid = PhotoCoverage.grid(map.boundary);
+      const grid = PhotoCoverage.grid(map.boundary, Exclusions.of(map));
       const camera = cameraFor(map);
       const wanted = PhotoCoverage.count(grid, planned.filter((p) => p.componentId === map.id), camera, map.altitude).counts;
       const real = PhotoCoverage.count(grid, photos, camera, map.altitude);
@@ -3986,10 +4523,13 @@ export const PhotoCoverage = {
       });
     }
     if (!components.length) return null;
+    // Las zonas restringidas van también: por ahí no se pasa, ni al ir ni al repetir.
+    for (const zone of ZonePlanner.active(plan)) components.push(structuredClone(zone));
     const refly = newPlan(`${plan.name} · huecos`, components, plan.drone);
     refly.takeoff = plan.takeoff ? [...plan.takeoff] : null;
     refly.finishAction = plan.finishAction;
     refly.transitSpeed = plan.transitSpeed;
+    refly.folder = plan.folder ?? null;
     return refly;
   },
 
@@ -4400,9 +4940,10 @@ function componentDetails(component) {
       low === high ? `${num(low)} m` : `${num(low)}–${num(high)} m`,
       `${n} ${n === 1 ? "punto" : "puntos"}`,
       photos ? `${photos} con foto` : null,
-      travelOffset(component.heading) ? "de lado" : null,
-      component.captureMode === "photo" ? `fotos cada ${num(component.photoInterval, component.photoInterval % 1 ? 1 : 0)} s` : null,
-      component.captureMode === "video" ? "video" : null,
+      component.points.some((_, i) => WaypointRuns.passes(component, i)) ? "en curva" : null,
+      targetOf(component) ? "mira a un punto" : travelOffset(component.heading) ? "de lado" : null,
+      Hyperlapse.short(component) ?? (component.captureMode === "photo" ? `fotos cada ${num(captureInterval(component), captureInterval(component) % 1 ? 1 : 0)} s` : null),
+      component.captureMode === "video" || (component.captureMode === "none" && component.points.some((p) => p.action === "videoStart")) ? "video" : null,
     ]
       .filter(Boolean)
       .join(" · ");
@@ -4462,9 +5003,16 @@ function componentDetails(component) {
     }
     return [zoneHeights(component), size, component.enabled ? null : "no cuenta"].filter(Boolean).join(" · ");
   }
+  if (component.type === "gcp") {
+    const check = component.points.filter((p) => p.check).length;
+    const control = component.points.length - check;
+    return [component.points.length ? null : "sin puntos", control ? `${control} de control` : null, check ? `${check} de comprobación` : null, component.enabled ? null : "no cuentan"]
+      .filter(Boolean)
+      .join(" · ");
+  }
   if (component.type === "map") {
     if (component.boundary.length < 3) return `${num(component.altitude)} m · sin área`;
-    const area = Geo.area(component.boundary) / 10000;
+    const area = Exclusions.freeArea(component) / 10000;
     const pattern = MAP_PATTERNS.find(([key]) => key === component.pattern)?.[1] ?? "Normal";
     const spacing =
       component.spacing === "distance"
@@ -4481,7 +5029,7 @@ function componentDetails(component) {
     component.finalRadius !== null && component.finalRadius !== component.radius
       ? `radio ${num(component.radius)} → ${num(component.finalRadius)} m`
       : `radio ${num(component.radius)} m`;
-  return `${altitude} · ${num(component.rotations * 360)}° ${component.clockwise ? "horario" : "antihorario"} · ${radius}`;
+  return [altitude, `${num(component.rotations * 360)}° ${component.clockwise ? "horario" : "antihorario"}`, radius, Hyperlapse.short(component)].filter(Boolean).join(" · ");
 }
 
 /** "todas las alturas", "hasta 40 m", "desde 60 m" o "de 60 a 120 m". */
@@ -4548,6 +5096,7 @@ export const PhotoPoints = {
       case "orbit":
         return PhotoPoints.orbit(component, route);
       case "waypoints":
+        if (route.moves) return WaypointPlanner.shots(component, route).map((shot) => point(shot.position, shot.along));
         return PhotoPoints.waypoints(component);
       case "photo":
         return route.path.slice(0, 1).map((p) => point(p, 0, shotsOf(component.photoType)));
@@ -4575,7 +5124,7 @@ export const PhotoPoints = {
     const points = [];
     let walked = 0;
     plan.legs.forEach((leg, i) => {
-      if (i > 0) walked += Geo.distance(plan.legs[i - 1].end, leg.start);
+      if (i > 0) walked += Geo.pathLength([plan.legs[i - 1].end, ...(leg.via ?? []), leg.start]);
       const length = Geo.distance(leg.start, leg.end);
       for (const d of MapPlanner.photoDistances(plan, leg)) {
         points.push({ position: interpolate(leg.start, leg.end, length > 0 ? d / length : 0), along: walked + d, shots });
@@ -4629,7 +5178,7 @@ export const PhotoPoints = {
       });
     }
     if (c.captureMode === "photo" && lengths.length) {
-      const speed = Math.max(0.5, c.speed);
+      const speed = Math.max(slowestSpeed(c), c.speed);
       const times = lengths.map((l, i) => l / speed + Math.abs(c.points[i + 1].altitude - c.points[i].altitude) / VERTICAL_SPEED);
       const flying = times.reduce((a, b) => a + b, 0);
       if (flying > 0) {
@@ -4672,12 +5221,12 @@ export const MissionParts = {
     return index < 0 ? [id] : ids.slice(index);
   },
 
-  /** La misión con solo `parts` encendidos (las zonas quedan igual); null = la misión entera. */
+  /** La misión con solo `parts` encendidos (las zonas y los puntos de control quedan igual); null = la misión entera. */
   restrict(plan, parts) {
     if (!parts) return plan;
     return {
       ...plan,
-      components: plan.components.map((c) => (c.type === "zone" || parts.includes(c.id) ? c : { ...c, enabled: false })),
+      components: plan.components.map((c) => (neverFlies(c) || parts.includes(c.id) ? c : { ...c, enabled: false })),
     };
   },
 
@@ -4764,6 +5313,30 @@ export const FlightPreview = {
           shoot(shotsEach, at.position, start);
           previous = at;
         });
+      } else if (route.moves) {
+        // Unos waypoints con curvas o algo distinto en un punto: movimiento a movimiento, como se vuela.
+        const start = time;
+        // Desde cuándo graba (null si no).
+        let recording = null;
+        for (const move of route.moves) {
+          const fly = move.kind === "fly";
+          const shot = move.kind === "photo";
+          if (move.recording) recording ??= time;
+          else if (recording !== null) {
+            record(recording);
+            recording = null;
+          }
+          gimbal = move.pitch;
+          const extra = { kind: shot ? "shot" : "route" };
+          if (fly && move.heading !== null) extra.facing = move.heading;
+          if (fly && move.cruise !== null) extra.cruise = move.cruise;
+          if (fly && move.cruise === null) extra.sweep = move.turn;
+          if (!fly && move.heading !== null && (shot || move.kind === "turn" || move.turn !== 0)) extra.spinTo = move.heading + move.turn;
+          if (move.tilt) extra.tilt = move.tilt;
+          push(points[move.from], points[move.to], move.seconds, { ...info, ...extra });
+        }
+        if (recording !== null) record(recording);
+        for (const shot of WaypointPlanner.shots(component, route)) shots.push({ time: start + shot.time, position: shot.position });
       } else if (component.type === "commands") {
         // Uno tras otro, quieto en el punto: espera, fotos, giros y cambios de altura.
         let at = points[0];
@@ -4806,20 +5379,34 @@ export const FlightPreview = {
         const photos = PhotoPoints.of(component, route);
         const headings = MapPlanner.headings(component, route.legs);
         let k = 0;
+        // Por qué parte de `path` va: un tramo por línea, y de una a otra uno o, rodeando una zona, varios.
+        let piece = 0;
         route.legs.forEach((leg, i) => {
           const turn = route.turnSeconds?.[i] ?? 0;
           // En las oblicuas, cada pasada tiene su ángulo.
           gimbal = leg.gimbalPitch ?? component.gimbalPitch;
           const first = { position: leg.start, altitude };
-          if (i > 0) {
+          const around = leg.via?.length ? [route.legs[i - 1].end, ...leg.via, leg.start] : [];
+          let facing = headings[i - 1];
+          for (let j = 1; j < around.length; j++) {
+            // Rodeando una zona: en cada esquina gira quieto hacia donde sigue y vuela mirando adelante.
+            const from = { position: around[j - 1], altitude };
+            const to = { position: around[j], altitude };
+            const gap = Geo.distance(around[j - 1], around[j]);
+            const fly = gap > MotionTimes.ARRIVAL ? MotionTimes.straight(gap, component.maxSpeed) : 0;
+            if (fly > 0) facing = Geo.bearing(around[j - 1], around[j]);
+            push(from, from, route.segmentSeconds[piece++] - fly, { ...info, spinTo: facing });
+            push(from, to, fly, { ...info, facing, cruise: component.maxSpeed });
+          }
+          if (i > 0 && !around.length) {
             const from = { position: route.legs[i - 1].end, altitude };
-            const gap = route.segmentSeconds[2 * i - 1] - turn;
+            const gap = route.segmentSeconds[piece++] - turn;
             // Si no hay cambio de línea que volar, el giro lleva al inicio del tramo.
             push(from, gap > 0 ? from : first, turn, { ...info, spinTo: headings[i] });
             push(from, first, gap, { ...info, facing: headings[i], cruise: component.maxSpeed });
           }
-          const end = time + route.segmentSeconds[2 * i];
-          if (i === 0) push(first, first, turn, { ...info, spinTo: headings[0] });
+          const end = time + route.segmentSeconds[piece++];
+          if (i === 0 || around.length) push(first, first, turn, { ...info, spinTo: headings[i] });
           let at = first;
           const count = MapPlanner.photoDistances(route, leg).length;
           for (let n = 0; n < count; n++, k++) {
@@ -4863,7 +5450,7 @@ export const FlightPreview = {
           for (let k = 0; k < p.shots; k++) shots.push({ time: t, position: p.position });
         }
       }
-      if (component.captureMode === "video") record(arrived);
+      if (component.captureMode === "video" && !route.moves) record(arrived);
       here = points.at(-1);
     }
     if (here && result.home) {
@@ -4902,6 +5489,13 @@ export const FlightPreview = {
         heading = segment.spinTo;
         continue;
       }
+      if (segment.sweep !== undefined) {
+        // Va girando mientras avanza: una curva, o un punto al que mirar.
+        segment.heading = segment.facing;
+        segment.turn = segment.sweep;
+        heading = segment.facing + segment.sweep;
+        continue;
+      }
       if (segment.facing !== undefined) heading = segment.facing;
       else if (segment.kind === "shot") heading = c.type === "photo" || c.type === "pano" ? c.heading : heading;
       else if (Geo.distance(segment.from.position, segment.to.position) > 0.5) heading = Geo.bearing(segment.from.position, segment.to.position);
@@ -4915,7 +5509,7 @@ export const FlightPreview = {
   /** El ángulo con el que la cámara llega a un componente. Igual que initialGimbal en Autopilot.kt. */
   initialGimbal(c) {
     if (c.type === "orbit") return OrbitPlanner.gimbalPitch(c);
-    if (c.type === "waypoints") return c.points[0]?.gimbalPitch ?? c.gimbalPitch;
+    if (c.type === "waypoints") return WaypointRuns.firstPitch(c);
     if (c.type === "pano") return PanoPlan.shots(c.panoType, c.heading, c.gimbalPitch)[0].pitch;
     return c.gimbalPitch ?? 0;
   },
@@ -4956,7 +5550,7 @@ export const FlightPreview = {
       else if (c.heading === "custom") heading = c.headingAngle;
     }
     const altitude = lerp(segment.from.altitude, segment.to.altitude);
-    let { pitch } = segment;
+    let pitch = segment.pitch + (segment.tilt ?? 0) * f;
     if (c?.type === "orbit" && c.center && segment.kind === "route" && c.poiAltitude !== null && c.poiAltitude !== undefined) {
       // Apunta al punto de interés aunque el dron cambie de altura o de radio.
       pitch = -deg(Math.atan2(altitude - c.poiAltitude, Math.max(1, Geo.distance(position, c.center))));
@@ -5048,9 +5642,17 @@ export const FlightActions = {
 
       // Hacia dónde mira: quieto en un rumbo, girando en el lugar, o girando mientras vuela.
       const orbit = !transit && c?.type === "orbit";
-      if (orbit || (s.kind === "shot" && s.turn)) {
+      const aimed = s.sweep !== undefined && targetOf(c) !== null;
+      // En unos waypoints, el giro de una foto es como cualquier otro: solo la panorámica da la vuelta.
+      if (orbit || (s.kind === "shot" && c?.type === "pano" && s.turn)) {
         const text = orbit ? { center: "Mira al centro", outward: "Mira hacia afuera", backward: "Mira hacia atrás", custom: `Mira al ${compass(c.headingAngle ?? 0)}` }[c.heading] ?? "Mira adelante" : "Da la vuelta";
         extend(heading, s, (last) => last.component === c && last.kind === "sweep", { t0, t1, kind: "sweep", label: text, component: c });
+      } else if (aimed) {
+        extend(heading, s, (last) => last.component === c && last.aimed, { t0, t1, kind: "sweep", label: "Mira al punto", component: c, aimed });
+      } else if (Math.abs(s.sweep ?? 0) > 0.01) {
+        // En una curva o girando poco a poco: un solo bloque hasta donde termina de girar.
+        const to = Geo.normalize(s.heading + s.sweep);
+        extend(heading, s, (last) => last.component === c && last.curved, { t0, t1, kind: "sweep", label: `Gira a ${headingText(to)}`, component: c, curved: true, to });
       } else if (Math.abs(s.turn) >= 5) {
         const to = Geo.normalize(s.heading + s.turn);
         heading.push({ t0, t1, kind: "turn", label: `Gira a ${headingText(to)}`, to });
@@ -5064,7 +5666,7 @@ export const FlightActions = {
       const pano = s.kind === "shot" && c?.type === "pano";
       const angles = pano ? PanoPlan.shots(c.panoType, c.heading, c.gimbalPitch).map((shot) => shot.pitch) : [at(t0 + 1e-6), at(t1 - 1e-6)];
       const [from, to] = pano ? [Math.max(...angles), Math.min(...angles)] : angles;
-      const steady = Math.abs(from - to) < 0.5;
+      const steady = Math.abs(from - to) < 0.5 && !s.tilt;
       extend(gimbal, s, (last) => (steady ? last.steady && Math.abs(last.to - to) < 0.5 : !last.steady && last.component === c), { t0, t1, steady, component: c, from, to });
     }
     for (const g of gimbal) g.label = Math.round(g.from) === Math.round(g.to) ? `${num(g.to)}°` : `${num(g.from)}° → ${num(g.to)}°`;
@@ -5125,12 +5727,19 @@ export const Scene3d = {
         const points = ZonePlanner.outline(c);
         if (points.length >= 3) shapes.push({ type: "zone", points, bottom: c.minAltitude ?? 0, top: c.maxAltitude ?? Math.max(Scene3d.ZONE_TOP, (c.minAltitude ?? 0) + 10) });
       }
+      if (c.type === "gcp" && c.points.length) {
+        shapes.push({ type: "gcp", points: c.points.map((p) => p.position), names: c.points.map((p) => p.name), checks: c.points.map((p) => p.check) });
+      }
       if (!route) continue;
-      if (c.type === "map") shapes.push({ type: "area", points: c.boundary });
+      if (c.type === "map") {
+        shapes.push({ type: "area", points: c.boundary });
+        for (const zone of Exclusions.own(c)) shapes.push({ type: "exclusion", points: zone.boundary });
+      }
       else if (c.type === "corridor") {
         const points = CorridorPlanner.outline(c);
         if (points.length >= 3) shapes.push({ type: "area", points });
       } else if (c.type === "orbit") shapes.push({ type: "pole", position: c.center, top: c.poiAltitude ?? 0 });
+      else if (c.type === "waypoints" && targetOf(c)) shapes.push({ type: "pole", position: targetOf(c), top: c.poiAltitude ?? 0 });
       else if (c.type === "facade") {
         shapes.push({ type: "wall", points: FacadePlanner.points(c), closed: c.face !== "line", bottom: 0, top: FacadePlanner.highest(c) });
       }
@@ -5163,6 +5772,18 @@ const kmlTag = (name) => `(?:\\w+:)?${name}`;
 const kmlBlocks = (text, name) => [...text.matchAll(new RegExp(`<${kmlTag(name)}\\b[^>]*>([\\s\\S]*?)</${kmlTag(name)}>`, "g"))].map((m) => m[1]);
 const kmlFirst = (text, name) => kmlBlocks(text, name)[0] ?? null;
 
+/** La letra de ese código; nada si ninguna lo tiene (un archivo dañado). */
+const character = (code) => (code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : "");
+
+/** Un número escrito en un archivo (KML, GPX o CSV); null si no lo es o es absurdo. */
+const fileNumber = (text) => (/^\s*[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?\s*$/i.test(text ?? "") ? optionalNumber(text) : null);
+
+/** El punto de un archivo, con 7 decimales; null si no son una latitud y una longitud. */
+function filePosition(latitude, longitude) {
+  const [lat, lon] = [fileNumber(latitude), fileNumber(longitude)];
+  return lat === null || lon === null || Math.abs(lat) > 90 || Math.abs(lon) > 180 ? null : [round7(lat), round7(lon)];
+}
+
 /** El texto de un elemento: lo de adentro de CDATA tal cual, o con las entidades de XML convertidas. */
 function kmlText(raw) {
   if (raw === null) return null;
@@ -5173,16 +5794,13 @@ function kmlText(raw) {
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&#(\d+);/g, (_, n) => character(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => character(parseInt(n, 16)))
     .replace(/&amp;/g, "&")
     .trim();
 }
 
-const kmlNumber = (text, name) => {
-  const value = Number(kmlText(kmlFirst(text, name)));
-  return kmlFirst(text, name) !== null && Number.isFinite(value) ? value : null;
-};
+const kmlNumber = (text, name) => fileNumber(kmlText(kmlFirst(text, name)));
 
 /** Los puntos de <coordinates>: [lat, lon] y la altura (o null). */
 function kmlCoordinates(text) {
@@ -5191,21 +5809,37 @@ function kmlCoordinates(text) {
   return raw
     .trim()
     .split(/\s+/)
-    .map((tuple) => tuple.split(",").map(Number))
-    .filter((p) => p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]))
-    .map(([lon, lat, alt]) => ({ position: [round7(lat), round7(lon)], altitude: Number.isFinite(alt) ? alt : null }));
+    .map((tuple) => tuple.split(","))
+    .map(([lon, lat, alt]) => ({ position: filePosition(lat, lon), altitude: fileNumber(alt) }))
+    .filter((p) => p.position);
 }
 
 const round7 = (x) => Math.round(x * 1e7) / 1e7;
+
+/** El KML repite el primer punto al final para cerrar el polígono: sin ese. */
+const openRing = (ring) => (ring.length > 1 && ring[0][0] === ring.at(-1)[0] && ring[0][1] === ring.at(-1)[1] ? ring.slice(0, -1) : ring);
+
+/** La velocidad propia de un punto de DJI; null si usa la de todos. */
+const wpmlSpeed = (placemark) => (kmlNumber(placemark, "useGlobalSpeed") === 1 ? null : kmlNumber(placemark, "waypointSpeed"));
+
+/** A cuántos metros de un punto de DJI empieza su curva; 0 si se detiene ahí. */
+function wpmlCurve(placemark, global) {
+  const own = kmlNumber(placemark, "useGlobalTurnParam") === 1 ? null : kmlText(kmlFirst(placemark, "waypointTurnMode"));
+  const damping = kmlNumber(placemark, "waypointTurnDampingDist") ?? 0;
+  const mode = own ?? global;
+  if (mode === "coordinateTurn") return damping;
+  if (mode === "toPointAndPassWithContinuityCurvature") return damping >= WaypointRuns.MIN_CURVE ? damping : WaypointImport.PASS_CURVE;
+  return 0;
+}
 
 /**
  * Lee un KML (de Google Earth, de Dronelink, de DJI o de esta app). Devuelve {name, plan,
  * components}: `plan` si el archivo es de esta app (trae la misión entera); si no, los
  * componentes que salen de él:
- * - cada polígono, un mapa;
+ * - cada polígono, un mapa (sus huecos, zonas excluidas);
  * - cada línea, un corredor;
  * - los puntos, un recorrido de waypoints (o, si es uno solo, el centro de una órbita).
- * Los waypoints de DJI (WPML) traen su altura y su velocidad.
+ * Los waypoints de DJI (WPML) traen su altura, su velocidad y si se pasan en curva.
  */
 export function importKml(text) {
   const withoutPlacemarks = text.replace(new RegExp(`<${kmlTag("Placemark")}\\b[\\s\\S]*?</${kmlTag("Placemark")}>`, "g"), "");
@@ -5226,16 +5860,21 @@ export function importKml(text) {
   const globalHeight = kmlNumber(withoutPlacemarks, "globalHeight");
   const speed = kmlNumber(withoutPlacemarks, "autoFlightSpeed") ?? kmlNumber(withoutPlacemarks, "globalTransitionalSpeed");
 
+  const turnMode = kmlText(kmlFirst(withoutPlacemarks, "globalWaypointTurnMode"));
+
   const components = [];
   const points = [];
   for (const placemark of kmlBlocks(text, "Placemark")) {
     const label = kmlText(kmlFirst(placemark, "name")) || null;
     for (const polygon of kmlBlocks(placemark, "Polygon")) {
-      let ring = kmlCoordinates(kmlFirst(polygon, "outerBoundaryIs") ?? polygon).map((c) => c.position);
-      // El KML repite el primer punto al final para cerrar el polígono.
-      if (ring.length > 1 && ring[0][0] === ring.at(-1)[0] && ring[0][1] === ring.at(-1)[1]) ring = ring.slice(0, -1);
+      const ring = openRing(kmlCoordinates(kmlFirst(polygon, "outerBoundaryIs") ?? polygon).map((c) => c.position));
       if (ring.length < 3) continue;
       const map = { ...newMapComponent(ring), name: label };
+      // Los huecos del polígono son zonas excluidas.
+      map.exclusions = kmlBlocks(polygon, "innerBoundaryIs")
+        .flatMap((inner) => (kmlBlocks(inner, "LinearRing").length ? kmlBlocks(inner, "LinearRing") : [inner]))
+        .map((inner) => openRing(kmlCoordinates(inner).map((c) => c.position)))
+        .filter((hole) => hole.length >= 3);
       map.direction = MapPlanner.longestEdgeDirection(ring) ?? 0;
       components.push(map);
     }
@@ -5254,7 +5893,7 @@ export function importKml(text) {
       } else if (mode === "relativeToGround") {
         altitude = coordinate.altitude;
       }
-      points.push({ position: coordinate.position, altitude: altitude > 0 ? altitude : null, aboveGround: !wpml && mode === "relativeToGround", index: kmlNumber(placemark, "index"), name: label });
+      points.push({ position: coordinate.position, altitude: altitude > 0 ? altitude : null, aboveGround: !wpml && mode === "relativeToGround", index: kmlNumber(placemark, "index"), name: label, speed: wpml ? wpmlSpeed(placemark) : null, curve: wpml ? wpmlCurve(placemark, turnMode) : null });
     }
   }
 
@@ -5266,7 +5905,7 @@ export function importKml(text) {
     const waypoints = newWaypointsComponent(points.map((p) => newWaypoint(p.position, p.altitude ?? KML_DEFAULT_ALTITUDE)));
     waypoints.terrainFollow = wpml ? heightMode === "aboveGroundLevel" || heightMode === "realTimeFollowSurface" : points.every((p) => p.aboveGround && p.altitude !== null);
     if (speed > 0) waypoints.speed = Math.min(15, Math.max(1, speed));
-    components.push(waypoints);
+    components.push(WaypointImport.withPoints(waypoints, points.map((p) => p.speed), points.map((p) => p.curve)));
   }
   return { name, plan: null, components: components.slice(0, KML_MAX_COMPONENTS) };
 }
@@ -5489,7 +6128,7 @@ export function dronelinkBearing(a, b) {
 }
 
 const dlObjects = (array) => (Array.isArray(array) ? array.filter((x) => x && typeof x === "object" && !Array.isArray(x)) : []);
-const dlNumber = (json, name) => (json && typeof json[name] === "number" && Number.isFinite(json[name]) ? json[name] : null);
+const dlNumber = (json, name) => optionalNumber(json?.[name]);
 const dlPath = (json, ...names) => names.reduce((j, name) => (j && typeof j[name] === "object" && j[name] !== null ? j[name] : null), json);
 const dlString = (json, name, fallback = "") => (json && typeof json[name] === "string" ? json[name] : fallback);
 
@@ -5525,6 +6164,7 @@ export function importDronelink(text) {
     const lat = dlNumber(c, "latitude");
     const lon = dlNumber(c, "longitude");
     if (lat === null || lon === null || (Math.abs(lat) < 1e-6 && Math.abs(lon) < 1e-6)) return null;
+    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
     return [round7(lat), round7(lon)];
   };
   const origin = coordinate(plan.coordinate);
@@ -5841,6 +6481,7 @@ const dlCapture = (mode) =>
       ? [dlTyped("CameraCaptureConfiguration", { channel: 0, captureType: "video" })]
       : null;
 const dlPhotoMode = (photoType) => (photoType === "single" ? "single" : "aeb");
+const DL_EXCLUSIONS_NOTE = "Dronelink no tiene zonas excluidas en un mapa, ahí las líneas las cruzan.";
 const DL_AEB_NOTE = "Dronelink usa el AEB de la cámara (sale como AEB 3).";
 
 /**
@@ -5934,6 +6575,7 @@ export function exportDronelink(plan, takeoff = takeoffOf(plan), ids = () => cry
     if (c.boundary.length < 3) return null;
     if (c.pattern === "oblique") notes.push(`${label(c)}: Dronelink no tiene el patrón oblicuo, sale como normal.`);
     if (c.photoType === "aeb5") notes.push(`${label(c)}: ${DL_AEB_NOTE}`);
+    if (Exclusions.own(c).length) notes.push(`${label(c)}: ${DL_EXCLUSIONS_NOTE}`);
     const start = c.start ?? c.boundary[0];
     const json = motionComponent("MapComponent", c.name, c.maxSpeed, start, c.altitude, c.terrainFollow);
     mapFields(json, c);
@@ -5985,6 +6627,7 @@ export function exportDronelink(plan, takeoff = takeoffOf(plan), ids = () => cry
     const bearing = c.startBearing ?? (dronelinkDistance(center, origin) < 0.5 ? 180 : dronelinkBearing(center, origin));
     const start = dronelinkDestination(center, dlRad(bearing), c.radius);
     if (c.poiAltitude !== null && c.poiAltitude !== undefined && c.poiAltitude !== 0) notes.push(`${label(c)}: Dronelink apunta la cámara al centro en el suelo.`);
+    if (Hyperlapse.secondsOf(c) !== null) notes.push(`${label(c)}: ${Hyperlapse.dronelinkNote(c)}`);
     const json = motionComponent("OrbitComponent", c.name, c.speed, start, c.altitude, false);
     const capture = dlCapture(c.captureMode);
     if (capture) json.cameraCaptureConfigurations = capture;
@@ -6009,7 +6652,12 @@ export function exportDronelink(plan, takeoff = takeoffOf(plan), ids = () => cry
   function waypoints(c) {
     const first = c.points[0];
     if (!first) return null;
-    if (c.points.some((p) => (p.action ?? "none") !== "none")) notes.push(`${label(c)}: las fotos y esperas de los puntos no pasan a Dronelink.`);
+    if (c.points.some((p) => p.action === "photo" || p.action === "hover")) notes.push(`${label(c)}: las fotos y esperas de los puntos no pasan a Dronelink.`);
+    if (Hyperlapse.secondsOf(c) !== null) notes.push(`${label(c)}: ${Hyperlapse.dronelinkNote(c)}`);
+    const missing = WaypointImport.missingInDronelink(c);
+    if (missing.length) notes.push(`${label(c)}: no pasa a Dronelink: ${missing.join(", ")}.`);
+    const target = targetOf(c);
+    if (target) notes.push(`${label(c)}: Dronelink mira al punto en cada waypoint y, entre uno y otro, va girando poco a poco.`);
     const system = c.terrainFollow ? "agl" : "atl";
     // Dronelink mira hacia donde vuela y, entre puntos con rumbo, gira poco a poco de uno al otro.
     // Si algún punto tiene rumbo (o vuela de lado), los que no tienen van respecto a la ruta para que no giren de más.
@@ -6019,8 +6667,9 @@ export function exportDronelink(plan, takeoff = takeoffOf(plan), ids = () => cry
     const capture = dlCapture(c.captureMode);
     if (capture) json.cameraCaptureConfigurations = capture;
     json.cornering = "intersect";
-    json.waypoints = c.points.map((p) => {
-      const heading = p.heading ?? null;
+    json.waypoints = c.points.map((p, i) => {
+      // Mirando a un punto, cada waypoint lleva el rumbo y la cámara con los que lo apunta.
+      const heading = target ? waypointHeading(c, i) : (p.heading ?? null);
       const marker = dlTyped("PathComponentMarker", {
         id: ids(),
         distance: 0,
@@ -6034,7 +6683,7 @@ export function exportDronelink(plan, takeoff = takeoffOf(plan), ids = () => cry
             : headings
               ? dlTyped("Orientation3Optional", { z: dlRad(side), zReference: "path" })
               : null,
-        gimbalOrientations: dlGimbal(p.gimbalPitch ?? c.gimbalPitch),
+        gimbalOrientations: dlGimbal(target ? WaypointRuns.pitchAt(c, i) : (p.gimbalPitch ?? c.gimbalPitch)),
       });
       return dlTyped("PathComponentWaypoint", { id: ids(), descriptors: dlTyped("Descriptors"), offset: offset(p.position), marker });
     });
@@ -6150,12 +6799,13 @@ function routePoints(component, route) {
     const stops = route.stations.map((s) => ({ position: s.position, altitude: s.altitude }));
     return route.entry ? [{ position: route.entry, altitude: stops[0].altitude }, ...stops] : stops;
   }
-  const altitudes = routeAltitudes(component, route.path);
+  const altitudes = routeAltitudes(component, route);
   return route.path.map((position, i) => ({ position, altitude: altitudes[i] }));
 }
 
 /** La altura sobre el despegue de cada punto de la ruta de un componente (sin seguir el terreno). */
-function routeAltitudes(component, path) {
+function routeAltitudes(component, { path, moves, altitudes }) {
+  if (moves) return altitudes;
   if (component.type === "waypoints" && component.points.length === path.length) return component.points.map((p) => p.altitude);
   if (component.type === "orbit") {
     const to = component.finalAltitude ?? component.altitude;
@@ -6189,7 +6839,7 @@ export function exportKml(plan, ground = null) {
     if (!component.enabled || !route) continue;
     let points;
     if (ground && TerrainFollow.follows(component)) {
-      points = TerrainFollow.alongRoute(ground, route.path, TerrainFollow.aglAlong(component, route.path)).map((s) => ({ position: s.position, altitude: base + s.altitude }));
+      points = TerrainFollow.alongRoute(ground, route.path, TerrainFollow.aglAlong(component, route.path, route)).map((s) => ({ position: s.position, altitude: base + s.altitude }));
     } else {
       points = routePoints(component, route).map((p) => ({ ...p, altitude: base + p.altitude }));
     }
@@ -6205,7 +6855,12 @@ export function exportKml(plan, ground = null) {
 
     // Lo que se dibujó en el mapa.
     if (component.type === "map") {
-      placemark("areas", `${name} · área`, "area", `<Polygon><outerBoundaryIs><LinearRing><coordinates>${kmlCoords([...component.boundary, component.boundary[0]].map((position) => ({ position, altitude: 0 })))}</coordinates></LinearRing></outerBoundaryIs></Polygon>`);
+      // Las zonas excluidas de adentro son huecos del área; las que se salen, polígonos aparte.
+      const ring = (points) => `<LinearRing><coordinates>${kmlCoords([...points, points[0]].map((position) => ({ position, altitude: 0 })))}</coordinates></LinearRing>`;
+      const { holes, apart } = Exclusions.rings(component);
+      const inner = holes.map((hole) => `<innerBoundaryIs>${ring(hole)}</innerBoundaryIs>`).join("");
+      placemark("areas", `${name} · área`, "area", `<Polygon><outerBoundaryIs>${ring(component.boundary)}</outerBoundaryIs>${inner}</Polygon>`);
+      for (const polygon of apart) placemark("areas", `${name} · zona excluida`, "zone", `<Polygon><outerBoundaryIs>${ring(polygon)}</outerBoundaryIs></Polygon>`);
     } else if (component.type === "corridor") {
       const outline = CorridorPlanner.outline(component);
       const shape = outline.length ? [...outline, outline[0]] : component.path;
@@ -6219,6 +6874,7 @@ export function exportKml(plan, ground = null) {
       component.points.forEach((p, i) =>
         placemark("points", `Punto ${i + 1} · ${num(p.altitude)} m`, "point", `<Point><coordinates>${kmlCoords([{ position: p.position, altitude: 0 }])}</coordinates></Point>`),
       );
+      if (targetOf(component)) placemark("points", `${name} · punto al que mira`, "point", `<Point><coordinates>${kmlCoords([{ position: targetOf(component), altitude: 0 }])}</coordinates></Point>`);
     } else if (component.position) {
       placemark("points", name, "point", `<Point><coordinates>${kmlCoords([{ position: component.position, altitude: 0 }])}</coordinates></Point>`);
     }
@@ -6235,6 +6891,13 @@ export function exportKml(plan, ground = null) {
     const name = `${componentName(component)} ${i + 1} · ${zoneHeights(component)}${component.enabled ? "" : " (no cuenta)"}`;
     placemark("areas", name, "zone", `<Polygon><outerBoundaryIs><LinearRing><coordinates>${kmlCoords([...shape, shape[0]])}</coordinates></LinearRing></outerBoundaryIs></Polygon>`);
   });
+  // Los puntos de control, cada uno con su nombre.
+  for (const component of plan.components) {
+    if (component.type !== "gcp" || !component.enabled) continue;
+    for (const p of component.points) {
+      placemark("points", `${p.name}${p.check ? " · comprobación" : ""}`, "gcp", `<Point><coordinates>${p.position[1].toFixed(9)},${p.position[0].toFixed(9)},0</coordinates></Point>`);
+    }
+  }
   if (result.takeoff) placemark("points", "Despegue", "takeoff", `<Point><coordinates>${kmlCoords([{ position: result.takeoff, altitude: 0 }])}</coordinates></Point>`);
 
   const folder = (title, items) => (items.length ? `<Folder><name>${title}</name>${items.join("")}</Folder>` : "");
@@ -6250,6 +6913,7 @@ ${style("transit", "<LineStyle><color>ccffffff</color><width>2</width></LineStyl
 ${style("area", "<LineStyle><color>ffffffff</color><width>2</width></LineStyle><PolyStyle><color>40f28f2b</color></PolyStyle>")}
 ${style("zone", "<LineStyle><color>ff3a45ff</color><width>2</width></LineStyle><PolyStyle><color>553a45ff</color></PolyStyle>")}
 ${style("point", "<IconStyle><scale>0.8</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/placemark_circle.png</href></Icon></IconStyle>")}
+${style("gcp", "<IconStyle><scale>0.8</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/target.png</href></Icon></IconStyle>")}
 ${style("takeoff", "<IconStyle><Icon><href>http://maps.google.com/mapfiles/kml/shapes/heliport.png</href></Icon></IconStyle>")}
 ${folder("Ruta", placemarks.route)}
 ${folder("Áreas", placemarks.areas)}
@@ -6324,6 +6988,12 @@ export const MissionSplit = {
   /** "Mapa · 2 de 3". */
   partName: (component, index, count) => `${componentName(component)} · ${index + 1} de ${count}`,
 
+  /**
+   * Si la parte tiene algo que volar: una que queda entera dentro de una zona excluida no va. Cada
+   * parte lleva todas las zonas del mapa, aunque no la toquen: son por donde no pasar.
+   */
+  flies: (map) => Exclusions.of(map).length === 0 || MapPlanner.plan(map).legs.length > 0,
+
   /** Cuántas partes puede tener un mapa: una por línea de la primera pasada. */
   maxParts: (map) => MissionSplit.lines(map)?.count ?? 1,
 
@@ -6336,8 +7006,9 @@ export const MissionSplit = {
     const pieces = [];
     for (let i = 0; i < n; i++) {
       const piece = MissionSplit.part(map, lines, Math.floor((i * lines.count) / n), Math.floor(((i + 1) * lines.count) / n) - 1);
-      if (piece) pieces.push(piece);
+      if (piece && MissionSplit.flies(piece)) pieces.push(piece);
     }
+    if (!pieces.length) return [map];
     return pieces.map((piece, i) => ({ ...piece, name: MissionSplit.partName(map, i, pieces.length) }));
   },
 
@@ -6377,16 +7048,17 @@ export const MissionSplit = {
    * más (una línea sola muy larga o muy lejos, o un componente que no es un mapa).
    */
   splitPlan(plan, maxSeconds, at = Date.now()) {
+    bindDrone(plan);
     const takeoff = takeoffOf(plan);
-    // Las zonas restringidas van en todas: son por donde no pasar.
-    const zones = plan.components.filter((c) => c.type === "zone");
+    // Las zonas restringidas van en todas (son por donde no pasar) y los puntos de control también.
+    const zones = plan.components.filter(neverFlies);
     const base = { ...plan, takeoff };
     const seconds = (components) => PlanPlanner.plan({ ...base, components: [...zones, ...components] }).durationSeconds;
     const fits = (components) => seconds(components) <= maxSeconds + 1e-6;
 
     // Lo que se vuela: un componente o un trozo de un mapa (que recuerda el mapa y desde qué línea va).
     const queue = plan.components
-      .filter((c) => c.enabled && c.type !== "zone" && componentPlan(c)?.path?.length > 0)
+      .filter((c) => c.enabled && !neverFlies(c) && componentPlan(c)?.path?.length > 0)
       .map((c) => (c.type === "map" ? { component: c, map: c, lines: MissionSplit.lines(c), from: 0 } : { component: c, map: null, lines: null, from: 0 }));
     const groups = [];
     let current = [];
@@ -6431,10 +7103,10 @@ export const MissionSplit = {
         const k = lo >= 1 ? lo : current.length === 0 ? 1 : 0;
         if (k >= 1) {
           const h = head(k);
-          if (h) take(h, map);
+          if (h && MissionSplit.flies(h)) take(h, map);
           close();
           const r = rest(k);
-          if (r) queue.unshift({ component: r, map, lines, from: piece.from + k });
+          if (r && MissionSplit.flies(r)) queue.unshift({ component: r, map, lines, from: piece.from + k });
           continue;
         }
       }

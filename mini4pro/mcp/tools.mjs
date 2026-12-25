@@ -8,6 +8,7 @@ import {
   COMMAND_TYPES,
   EV_VALUES,
   EXPOSURE_MODES,
+  Exclusions,
   FACADE_FACES,
   FACADE_PATTERNS,
   FACADE_SIDES,
@@ -16,6 +17,7 @@ import {
   FRAME_RATES,
   Geo,
   HEADING_REFERENCES,
+  Hyperlapse,
   ISO_VALUES,
   MAP_HEADINGS,
   MAP_PATTERNS,
@@ -33,6 +35,7 @@ import {
   TRAVEL_HEADINGS,
   VIDEO_RESOLUTIONS,
   WAYPOINT_ACTIONS,
+  WaypointRuns,
   WHITE_BALANCES,
   ZONE_SHAPES,
   ZonePlanner,
@@ -48,10 +51,13 @@ import {
   importKml,
   isKnown,
   minPhotoInterval,
+  neverFlies,
   newCommand,
   newCommandsComponent,
+  newControlPoint,
   newCorridorComponent,
   newFacadeComponent,
+  newGcpComponent,
   newMapComponent,
   newOrbitComponent,
   newPanoComponent,
@@ -68,6 +74,8 @@ import {
   takeoffOf,
   typeName,
 } from "../planner.js";
+import { editedAt, folderNamed, foldersOf, moveToFolder, plain, stampAfter } from "../folders.js";
+import { GroundControl } from "../ground-control.js";
 import { ToolError } from "./rpc.mjs";
 import { isMissionId } from "./store.mjs";
 
@@ -75,7 +83,7 @@ import { isMissionId } from "./store.mjs";
 export const SITE = "https://daniipr.github.io/mini4pro/";
 
 /** Versión del conector: súbela al cambiar algo y vuelve a empaquetar (node mini4pro/mcp/pack.mjs). */
-export const VERSION = "1.0.6";
+export const VERSION = "1.0.11";
 
 /** Lo que dura una batería normal del Mini 4 Pro y cuánto se usa de ella (como MissionRunner en la app). */
 const BATTERY_MINUTES = 28;
@@ -88,6 +96,8 @@ const FAR_METERS = 2000;
 const FAR_FROM_OTHERS = 500000;
 const MAX_COMPONENTS = 50;
 const MAX_POINTS = 1000;
+const MAX_CONTROL_POINTS = 500;
+const MAX_POLYGONS = 100;
 
 const NEW = {
   map: newMapComponent,
@@ -99,6 +109,7 @@ const NEW = {
   facade: newFacadeComponent,
   commands: newCommandsComponent,
   zone: newZoneComponent,
+  gcp: newGcpComponent,
 };
 const TYPES = Object.keys(NEW);
 
@@ -111,7 +122,8 @@ const TYPE_HELP = {
   pano: "Panorama: fotos desde un punto para unirlas después (esfera, 180°, angular o vertical).",
   facade: "Fachada: fotos frente a una pared (face line) o alrededor de una estructura (circle o polygon), en columnas o filas.",
   commands: "Comandos: va a un punto (o se queda donde terminó lo anterior) y hace una lista: esperar, foto, grabar, gimbal, girar, altura.",
-  zone: "Zona restringida: un área donde el dron no entra. No se vuela; los tránsitos la rodean y la misión no se deja volar si una ruta entra.",
+  zone: "Zona restringida: un área donde el dron no entra. No se vuela; los tránsitos y los mapas la rodean y la misión no se deja volar si otra ruta entra.",
+  gcp: "Puntos de control (GCP): los blancos en el suelo con coordenadas medidas, para fotogrametría precisa. No se vuelan. Uno por misión, con todos los puntos. No inventes coordenadas ni elevaciones: son de un agrimensor o de un GPS de precisión.",
 };
 
 // ---------- Los campos de cada componente: tipo, rango y para qué sirven ----------
@@ -121,6 +133,7 @@ const choice = (options, desc, extra = {}) => ({ kind: "enum", options: options.
 const bool = (desc) => ({ kind: "bool", desc });
 const point = (desc, extra = {}) => ({ kind: "point", desc, ...extra });
 const points = (min, desc) => ({ kind: "points", min, desc });
+const polygons = (desc) => ({ kind: "polygons", min: 3, desc });
 
 const COMMON = {
   name: { kind: "text", nullable: true, desc: "Nombre en la lista (null = el del tipo)" },
@@ -132,6 +145,14 @@ const captureMode = choice(CAPTURE_MODES, "Qué graba: fotos, video o nada");
 const photoSize = choice(PHOTO_SIZES, "48 MP (lo más seguido: una foto cada 5 s) o 12 MP (cada 2 s)");
 const photoType = choice(PHOTO_TYPES, "Una foto o AEB de 3 o 5 exposiciones (HDR) en cada punto");
 const interval = (desc) => num(2, 60, "s", `${desc}. Nunca menos de 5 s con 48 MP ni de 2 s con 12 MP`);
+const hyperlapse = num(
+  Hyperlapse.MIN_SECONDS,
+  Hyperlapse.MAX_SECONDS,
+  "s",
+  `Hyperlapse: segundos que debe durar el video que se arma después con las fotos, a ${Hyperlapse.FPS} por segundo (null = no es un hyperlapse; lo normal son ${Hyperlapse.DEFAULT_SECONDS}). ` +
+    "La velocidad y las fotos salen solas: no des speed, captureMode, photoInterval ni photoSize. Queda mejor con exposición manual y balance de blancos fijo, y mirando siempre a un punto",
+  { nullable: true },
+);
 const targetDistance = num(1, 500, "m", "De la cámara a lo fotografiado (por ejemplo hasta un techo), para el GSD y la separación; null = la altura", {
   nullable: true,
 });
@@ -167,6 +188,9 @@ export const SPEC = {
     ...COMMON,
     boundary: points(3, "Esquinas del área, [[lat, lon], …], en orden alrededor"),
     rectangle: RECTANGLE,
+    exclusions: polygons(
+      "Zonas excluidas dentro del área (una laguna, una casa): el dron las rodea y no toma fotos ahí. Un polígono de al menos 3 esquinas por zona; [] = ninguna. Para un obstáculo que tampoco se debe cruzar al ir y volver, usa un componente zone",
+    ),
     altitude: altitude(),
     terrainFollow,
     targetDistance,
@@ -185,7 +209,7 @@ export const SPEC = {
     minPhotoInterval: interval("Lo más seguido que toma fotos"),
     captureMode,
     photoSize,
-    capturePriority: choice(CAPTURE_PRIORITIES, "distance = foto al llegar a cada punto; time = cada N s a velocidad fija"),
+    capturePriority: choice(CAPTURE_PRIORITIES, "distance = foto al llegar a cada punto; time = cada N s a velocidad fija (si el mapa rodea una zona excluida o restringida, las fotos van por distancia)"),
     photoType,
     captureSpeed: num(0, 15, "m/s", "Velocidad fija al fotografiar (0 = se detiene en cada foto; null = automática)", { nullable: true }),
     heading: choice(MAP_HEADINGS, "Hacia dónde mira el dron en las líneas"),
@@ -232,6 +256,7 @@ export const SPEC = {
     captureMode,
     photoInterval: interval("Una foto cada tantos segundos"),
     photoSize,
+    hyperlapse,
     ...CAMERA,
   },
   waypoints: {
@@ -239,16 +264,22 @@ export const SPEC = {
     points: {
       kind: "waypoints",
       min: 1,
-      desc: "Los puntos en orden: [lat, lon] (a la altura del componente) o {position: [lat, lon], altitude, heading, gimbalPitch, action, hoverSeconds}. Cambiarla reemplaza la lista entera",
+      desc: "Los puntos en orden: [lat, lon] (a la altura del componente) o {position: [lat, lon], altitude, heading, gimbalPitch, action, hoverSeconds, speed, curve, zoom}. Cambiarla reemplaza la lista entera",
     },
     altitude: altitude(),
     terrainFollow,
     speed: num(0.8, 15, "m/s", "Velocidad entre puntos"),
-    heading: choice(TRAVEL_HEADINGS, "Hacia dónde mira entre puntos (left/right = de lado, toma travelling)"),
+    curve: num(0, WaypointRuns.MAX_CURVE, "m", "Curvas: a cuántos metros de cada punto empieza a doblar para pasarlo sin detenerse (0 = se detiene en cada punto). Donde hay acción o rumbo propio se detiene igual"),
+    smooth: bool("Giro y cámara graduales: el rumbo y la inclinación van cambiando poco a poco de un punto al siguiente, en vez de cambiar al llegar"),
+    heading: choice(TRAVEL_HEADINGS, "Hacia dónde mira entre puntos (left/right = de lado, toma travelling; poi = siempre al punto de poi)"),
+    poi: point("Con heading poi: el punto al que mira el dron durante todo el recorrido (null = sin poner)", { nullable: true }),
+    poiAltitude: num(-50, 200, "m", "Con heading poi: altura del punto sobre el despegue, para que la cámara también le apunte sola (null = la cámara va por los puntos)", { nullable: true }),
     gimbalPitch: pitch(30),
+    zoom: num(1, WaypointRuns.MAX_ZOOM, "x", "Zoom digital de todo el recorrido (null = sin cambiar). El Mini 4 Pro llega a 2x en fotos de 12 MP, 1x en 48 MP, 3x en 4K y 4x en Full HD", { nullable: true }),
     captureMode,
     photoInterval: interval("Con captureMode photo: una foto cada tantos segundos"),
     photoSize,
+    hyperlapse,
     ...CAMERA,
   },
   photo: {
@@ -317,6 +348,11 @@ export const SPEC = {
     minAltitude: num(0, 500, "m", "Desde qué altura cuenta (null = desde el suelo)", { nullable: true }),
     maxAltitude: num(1, 500, "m", "Hasta qué altura cuenta (null = sin límite)", { nullable: true }),
   },
+  gcp: {
+    name: COMMON.name,
+    enabled: bool("Si cuentan (false = se quedan guardados)"),
+    points: { kind: "controlPoints", desc: "Los blancos: {position, name, elevation, check, target}" },
+  },
 };
 
 const WAYPOINT_SPEC = {
@@ -326,6 +362,17 @@ const WAYPOINT_SPEC = {
   gimbalPitch: num(-90, 30, "°", "Cámara en el punto (null = la del componente)", { nullable: true }),
   action: choice(WAYPOINT_ACTIONS, "Qué hace al llegar"),
   hoverSeconds: num(1, 600, "s", "Segundos que espera con action hover"),
+  speed: num(0.8, 15, "m/s", "Velocidad del tramo que sale de este punto (null = la del componente)", { nullable: true }),
+  curve: num(0, WaypointRuns.MAX_CURVE, "m", "Curva en este punto (null = la del componente; 0 = se detiene aquí)", { nullable: true }),
+  zoom: num(1, WaypointRuns.MAX_ZOOM, "x", "Zoom desde este punto (null = el que traía)", { nullable: true }),
+};
+
+const CONTROL_POINT_SPEC = {
+  position: point("Dónde está el blanco, con todos los decimales que tenga"),
+  name: { kind: "text", desc: "Nombre del punto (sin él, GCP1, GCP2…)" },
+  elevation: num(-500, 9000, "m", "Elevación medida, tal como venga (null = no se sabe)", { nullable: true }),
+  check: bool("true = punto de comprobación: no entra en el ajuste, sirve para medir el error"),
+  target: num(1, 161, "", "Número del blanco codificado de 12 bits (null = no es codificado)", { nullable: true }),
 };
 
 const COMMAND_RANGES = {
@@ -333,6 +380,7 @@ const COMMAND_RANGES = {
   gimbal: [-90, 30],
   heading: [0, 359],
   altitude: [2, 120],
+  zoom: [1, WaypointRuns.MAX_ZOOM],
 };
 
 const PLAN_SPEC = {
@@ -340,6 +388,7 @@ const PLAN_SPEC = {
   al_terminar: choice(FINISH_ACTIONS, "Al terminar: HOVER = se queda en el aire, GO_HOME = vuelve a casa, LAND = aterriza ahí"),
   despegue: point("Dónde despega (null = automático, 20 m al sur del primer componente)", { nullable: true }),
   velocidad_traslado: num(0.8, 15, "m/s", "Velocidad entre componentes y hacia el primero"),
+  carpeta: { kind: "text", nullable: true, desc: "La carpeta de la lista donde se ve (null = sin carpeta); si no existe, se crea" },
 };
 
 // ---------- Leer lo que manda el asistente ----------
@@ -348,7 +397,7 @@ const round = (value, decimals) => Math.round(value * 10 ** decimals) / 10 ** de
 const asNumber = (value) => (typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN);
 const describeRange = (spec) => `${spec.min} a ${spec.max}${spec.unit ? ` ${spec.unit}` : ""}`;
 
-function readPoint(value, where) {
+function readPoint(value, where, decimals = 7) {
   let lat;
   let lon;
   if (Array.isArray(value) && value.length === 2) [lat, lon] = value.map(asNumber);
@@ -360,7 +409,7 @@ function readPoint(value, where) {
   if (Math.abs(lat) > 90 || Math.abs(lon) > 180) {
     throw new ToolError(`${where}: [${lat}, ${lon}] no es una coordenada válida. Los puntos van como [latitud, longitud], no [longitud, latitud] como en GeoJSON`);
   }
-  return [round(lat, 7), round(lon, 7)];
+  return [round(lat, decimals), round(lon, decimals)];
 }
 
 function readPoints(value, where, min) {
@@ -369,6 +418,13 @@ function readPoints(value, where, min) {
   const out = value.map((p, i) => readPoint(p, `${where}[${i}]`));
   if (out.length < min) throw new ToolError(`${where}: hacen falta al menos ${min} puntos`);
   return out;
+}
+
+/** Una lista de polígonos, cada uno con al menos `min` esquinas. */
+function readPolygons(value, where, min) {
+  if (!Array.isArray(value)) throw new ToolError(`${where}: debe ser una lista de polígonos [[[lat, lon], …], …]`);
+  if (value.length > MAX_POLYGONS) throw new ToolError(`${where}: como mucho ${MAX_POLYGONS} polígonos`);
+  return value.map((polygon, i) => readPoints(polygon, `${where}[${i}]`, min));
 }
 
 function readValue(spec, value, where) {
@@ -396,6 +452,8 @@ function readValue(spec, value, where) {
       return readPoint(value, where);
     case "points":
       return readPoints(value, where, spec.min);
+    case "polygons":
+      return readPolygons(value, where, spec.min);
     default:
       throw new ToolError(`${where}: tipo desconocido`);
   }
@@ -447,6 +505,25 @@ function readWaypoints(value, where, component) {
   });
 }
 
+function readControlPoints(value, where) {
+  if (!Array.isArray(value)) throw new ToolError(`${where}: debe ser una lista de puntos`);
+  if (value.length > MAX_CONTROL_POINTS) throw new ToolError(`${where}: como mucho ${MAX_CONTROL_POINTS} puntos`);
+  return value.map((item, i) => {
+    const at = `${where}[${i}]`;
+    const name = `GCP${i + 1}`;
+    if (Array.isArray(item) || item?.position === undefined) return newControlPoint(name, readPoint(item, at, 9));
+    const unknown = Object.keys(item).filter((key) => !(key in CONTROL_POINT_SPEC));
+    if (unknown.length) throw new ToolError(`${at}: no existe ${unknown.join(", ")}. Campos de un punto: ${Object.keys(CONTROL_POINT_SPEC).join(", ")}`);
+    const control = newControlPoint(name, readPoint(item.position, `${at}.position`, 9));
+    for (const [key, spec] of Object.entries(CONTROL_POINT_SPEC)) {
+      if (key !== "position" && item[key] !== undefined) control[key] = readValue(spec, item[key], `${at}.${key}`);
+    }
+    if (!control.name.trim()) control.name = name;
+    if (control.target !== null && !Number.isInteger(control.target)) throw new ToolError(`${at}.target: debe ser un número entero`);
+    return control;
+  });
+}
+
 function readCommands(value, where) {
   if (!Array.isArray(value)) throw new ToolError(`${where}: debe ser una lista [{type, value}]`);
   if (value.length > 200) throw new ToolError(`${where}: como mucho 200 comandos`);
@@ -483,9 +560,29 @@ function missingGeometry(c) {
     case "zone":
       if (c.shape === "circle") return c.boundary.length === 2 ? null : "circle {center, radius} o boundary [centro, borde]";
       return c.boundary.length >= 3 ? null : "boundary (al menos 3 esquinas), rectangle o circle";
+    case "gcp":
+      return c.points.length ? null : "points (al menos 1)";
     default:
       return null;
   }
+}
+
+/** Lo que un hyperlapse calcula solo: si el asistente lo da a la vez, se le dice que no cuenta. */
+function readHyperlapse(component, input, existing, notes) {
+  const was = existing ? Hyperlapse.secondsOf(existing) : null;
+  if (was !== null && input.hyperlapse === undefined && input.captureMode !== undefined && input.captureMode !== "photo") {
+    component.hyperlapse = null;
+    notes.push("dejó de ser un hyperlapse, porque captureMode ya no es photo");
+  }
+  if (Hyperlapse.secondsOf(component) === null) {
+    // La del hyperlapse es demasiado lenta para lo demás.
+    if (was !== null && input.speed === undefined) component.speed = NEW[component.type]().speed;
+    return;
+  }
+  const ignored = ["speed", "captureMode", "photoInterval", "photoSize"].filter((key) => input[key] !== undefined && !(key === "captureMode" && input[key] === "photo"));
+  if (component.type === "waypoints" && component.points.some((p) => p.speed !== null)) ignored.push("speed de los puntos");
+  Hyperlapse.apply(component);
+  if (ignored.length) notes.push(`con hyperlapse no cuenta ${ignored.join(", ")}: la velocidad y las fotos salen de los segundos del video`);
 }
 
 /**
@@ -514,10 +611,12 @@ export function buildComponent(input, existing = null, where = "componente") {
   const notes = [];
   // Primero lo simple; la altura antes de los waypoints, que la usan para los puntos sin altura.
   for (const [key, field] of Object.entries(spec)) {
-    if (input[key] === undefined || field.helper || field.kind === "waypoints" || field.kind === "commands") continue;
+    if (input[key] === undefined || field.helper || field.kind === "waypoints" || field.kind === "commands" || field.kind === "controlPoints") continue;
     component[key] = readValue(field, input[key], `${where}.${key}`);
   }
-  if (input.points !== undefined) component.points = readWaypoints(input.points, `${where}.points`, component);
+  if (input.points !== undefined) {
+    component.points = type === "gcp" ? readControlPoints(input.points, `${where}.points`) : readWaypoints(input.points, `${where}.points`, component);
+  }
   if (input.commands !== undefined) component.commands = readCommands(input.commands, `${where}.commands`);
   if (input.rectangle !== undefined) {
     if (input.boundary !== undefined) throw new ToolError(`${where}: usa boundary o rectangle, no los dos`);
@@ -539,6 +638,8 @@ export function buildComponent(input, existing = null, where = "componente") {
     if (type === "zone") component.shape = "circle";
   }
 
+  if (type === "orbit" || type === "waypoints") readHyperlapse(component, input, existing, notes);
+
   // Como en el editor: nunca más fotos de las que aguanta la cámara.
   for (const key of ["minPhotoInterval", "photoInterval"]) {
     if (key in component && component[key] < minPhotoInterval(component.photoSize, component.drone)) {
@@ -547,6 +648,10 @@ export function buildComponent(input, existing = null, where = "componente") {
         notes.push(`${key} quedó en ${component[key]} s: es lo más seguido que toma fotos el ${droneName(component.drone)} con ${photoSizeLabel(component.drone, component.photoSize)}`);
       }
     }
+  }
+  if (type === "waypoints" && input.poi && input.heading === undefined && component.heading !== "poi") {
+    component.heading = "poi";
+    notes.push("heading quedó en poi: el dron mira al punto de poi durante todo el recorrido");
   }
   if (type === "orbit" && component.finalAltitude === component.altitude) component.finalAltitude = null;
   if (type === "facade" && input.finalAltitude === undefined && !existing && input.altitude !== undefined && component.finalAltitude < component.altitude) {
@@ -593,12 +698,13 @@ export function estimate(plan) {
   const minutes = result.durationSeconds / 60;
   const batteries = result.flown ? Math.max(1, Math.ceil(minutes / (BATTERY_MINUTES * BATTERY_USABLE))) : 0;
   const warnings = [];
+  const covered = Exclusions.covered(result).map((item) => item.component);
   const components = result.items.map((item) => {
     const c = item.component;
     const r = item.result;
     const label = `«${componentName(c)} ${item.number}»`;
     if (!isKnown(c)) warnings.push(`${label} es de una versión más nueva: esta versión no lo vuela`);
-    else if (c.enabled && c.type !== "zone" && !r) warnings.push(`${label} no tiene ${missingGeometry(c) ?? "ruta"} todavía: no se vuela`);
+    else if (c.enabled && !neverFlies(c) && !r && !covered.includes(c)) warnings.push(`${label} no tiene ${missingGeometry(c) ?? "ruta"} todavía: no se vuela`);
     if (c.enabled && r?.tooLarge) {
       warnings.push(`${label} es demasiado grande para un vuelo (más de ${MapPlanner.MAX_LEGS} líneas): la app no lo vuela. Hazlo más pequeño, más alto o con menos traslape`);
     }
@@ -617,16 +723,28 @@ export function estimate(plan) {
       if (r.gsdCmPerPx) out.gsd_cm_px = round(r.gsdCmPerPx, 2);
       if (r.areaHectares) out.area_ha = round(r.areaHectares, 2);
       if (r.legs) out.lineas = r.legs.length;
+      if (r.unreached) out.lineas_sin_volar = r.unreached;
       if (r.lineSpacing) out.entre_lineas_m = round(r.lineSpacing, 1);
       if (r.photoSpacing) out.entre_fotos_m = round(r.photoSpacing, 1);
       if (r.speed) out.velocidad_m_s = round(r.speed, 1);
       if (item.approach) out.llegada = formatDuration(item.approach.durationSeconds);
+      if (c.type === "waypoints" && WaypointRuns.flows(c)) out.pasa_sin_detenerse = `${c.points.filter((_, i) => WaypointRuns.passes(c, i)).length} de ${c.points.length} puntos`;
+    }
+    if (c.enabled && r && Hyperlapse.secondsOf(c) !== null) {
+      out.hyperlapse = Hyperlapse.result(c, r);
+      out.video_s = round(Hyperlapse.videoSeconds(r), 1);
+      for (const text of [...Hyperlapse.warnings(c, r), ...Hyperlapse.tips(c)]) warnings.push(`${label}: ${text}`);
+    }
+    if (c.enabled && c.type === "waypoints") {
+      if (c.heading === "poi" && !c.poi) warnings.push(`${label} mira a un punto, pero falta poi: mientras tanto mira hacia donde vuela`);
+      if (c.captureMode === "photo" && c.points.some((p) => p.action === "videoStart")) warnings.push(`${label} toma fotos cada tantos segundos: videoStart y videoStop no graban. Usa captureMode none`);
     }
     return out;
   });
 
-  if (!result.flown) {
-    const off = plan.components.some((c) => !c.enabled && c.type !== "zone");
+  for (const warning of Exclusions.warnings(result)) warnings.push(warning.message);
+  if (!result.flown && !covered.length) {
+    const off = plan.components.some((c) => !c.enabled && !neverFlies(c));
     warnings.push(
       !plan.components.length
         ? "La misión no tiene componentes todavía"
@@ -636,7 +754,8 @@ export function estimate(plan) {
     );
   }
   for (const violation of ZonePlanner.violations(plan, result)) warnings.push(`${violation.message}: la app no la deja volar así`);
-  const flown = plan.components.filter((c) => c.enabled && isKnown(c) && c.type !== "zone");
+  warnings.push(...GroundControl.review(plan).warnings);
+  const flown = plan.components.filter((c) => c.enabled && isKnown(c) && !neverFlies(c));
   const highest = flown.length ? Math.max(...flown.map(highestAltitude)) : 0;
   if (highest > FAA_LIMIT) warnings.push(`Sube a ${Math.round(highest)} m: más de los ${FAA_LIMIT} m que permite la FAA`);
   if (batteries > 1) {
@@ -669,14 +788,21 @@ export const missionLink = (id, componentId = null) => `${SITE}#m/${id}${compone
 
 /** La misión como se guarda (sin campos vacíos), con las coordenadas a 7 decimales (1 cm). */
 function storedForm(plan) {
-  return JSON.parse(serializePlan(plan), (key, value) => (typeof value === "number" && !Number.isInteger(value) ? round(value, 7) : value));
+  const text = serializePlan({ ...plan, folderMove: null });
+  const form = JSON.parse(text, (key, value) => (typeof value === "number" && !Number.isInteger(value) ? round(value, 7) : value));
+  // Los puntos de control van enteros: 7 decimales son 1 cm y ellos están medidos mejor que eso.
+  JSON.parse(text).components.forEach((c, i) => {
+    if (c.type === "gcp") form.components[i] = c;
+  });
+  return form;
 }
 
 function describeMission(plan, full = true) {
   return {
     mision_id: plan.id,
     nombre: plan.name,
-    actualizada: new Date(plan.updatedAt).toISOString(),
+    ...(plan.folder ? { carpeta: plan.folder } : {}),
+    actualizada: new Date(editedAt(plan)).toISOString(),
     enlace: missionLink(plan.id),
     estimado: estimate(plan),
     ...(full ? { mision: storedForm(plan) } : {}),
@@ -695,6 +821,7 @@ function fieldDocs(spec) {
         if (field.kind === "bool") doc.tipo = "true | false";
         if (field.kind === "point") doc.tipo = "[lat, lon]";
         if (field.kind === "points") doc.tipo = `[[lat, lon], …] (al menos ${field.min})`;
+        if (field.kind === "polygons") doc.tipo = `[[[lat, lon], …], …] (al menos ${field.min} esquinas en cada uno)`;
         if (field.nullable) doc.puede_ser_null = true;
         return [key, doc];
       }),
@@ -713,15 +840,16 @@ const POINT_SCHEMA = { type: "array", items: { type: "number" }, minItems: 2, ma
 
 /** Los campos principales de cada tipo, para la descripción de las herramientas. */
 const MAIN_FIELDS = {
-  map: ["boundary", "rectangle", "altitude", "frontOverlap", "sideOverlap", "direction", "pattern", "gimbalPitch", "maxSpeed", "photoSize", "terrainFollow"],
+  map: ["boundary", "rectangle", "exclusions", "altitude", "frontOverlap", "sideOverlap", "direction", "pattern", "gimbalPitch", "maxSpeed", "photoSize", "terrainFollow"],
   corridor: ["path", "width", "altitude", "frontOverlap", "sideOverlap", "gimbalPitch"],
-  orbit: ["center", "radius", "altitude", "finalAltitude", "finalRadius", "rotations", "clockwise", "speed", "heading", "gimbalPitch", "captureMode", "photoInterval"],
-  waypoints: ["points", "altitude", "speed", "heading", "gimbalPitch", "captureMode"],
+  orbit: ["center", "radius", "altitude", "finalAltitude", "finalRadius", "rotations", "clockwise", "speed", "heading", "gimbalPitch", "captureMode", "photoInterval", "hyperlapse"],
+  waypoints: ["points", "altitude", "speed", "curve", "heading", "poi", "gimbalPitch", "captureMode", "hyperlapse"],
   photo: ["position", "altitude", "heading", "gimbalPitch", "photoType"],
   pano: ["position", "altitude", "panoType", "heading"],
   facade: ["face", "boundary", "circle", "rectangle", "side", "distance", "altitude", "finalAltitude", "pattern"],
   commands: ["position", "altitude", "commands"],
   zone: ["shape", "boundary", "rectangle", "circle", "minAltitude", "maxAltitude"],
+  gcp: ["points"],
 };
 
 function fieldHint(key, field) {
@@ -730,9 +858,11 @@ function fieldHint(key, field) {
   if (field.kind === "point") return `${key} [lat, lon]`;
   if (field.kind === "bool") return `${key} true|false`;
   if (field.kind === "points") return `${key} [[lat, lon]…]`;
+  if (field.kind === "polygons") return `${key} [[[lat, lon]…]…]`;
   if (field.kind === "rectangle") return "rectangle {center, width, length, rotation}";
   if (field.kind === "circle") return "circle {center, radius}";
-  if (field.kind === "waypoints") return "points [[lat, lon] o {position, altitude, action photo|hover|none, heading, gimbalPitch}…]";
+  if (field.kind === "waypoints") return `points [[lat, lon] o {position, altitude, action ${WAYPOINT_ACTIONS.map(([key]) => key).join("|")}, heading, gimbalPitch, speed, curve, zoom}…]`;
+  if (field.kind === "controlPoints") return "points [{position [lat, lon], name, elevation, check true|false, target 1 a 161}…]";
   if (field.kind === "commands") return `commands [{type ${COMMAND_TYPES.map(([key]) => key).join("|")}, value}]`;
   return key;
 }
@@ -757,6 +887,7 @@ const PLAN_PROPERTIES = {
   al_terminar: { type: "string", enum: FINISH_ACTIONS.map(([key]) => key), description: PLAN_SPEC.al_terminar.desc },
   despegue: { ...POINT_SCHEMA, type: ["array", "null"], description: PLAN_SPEC.despegue.desc },
   velocidad_traslado: { type: "number", minimum: 0.8, maximum: 15, description: "m/s entre componentes (por defecto 8)" },
+  carpeta: { type: ["string", "null"], maxLength: 60, description: PLAN_SPEC.carpeta.desc },
 };
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -766,10 +897,13 @@ const DEFINITIONS = [
   {
     name: "listar_misiones",
     title: "Listar misiones",
-    description: "Las misiones guardadas (las mismas de la web y del teléfono): id, nombre, componentes, duración y fotos estimadas.",
+    description: "Las misiones guardadas (las mismas de la web y del teléfono): id, nombre, carpeta, componentes, duración y fotos estimadas.",
     inputSchema: {
       type: "object",
-      properties: { buscar: { type: "string", description: "Solo las que tienen este texto en el nombre (opcional)" } },
+      properties: {
+        buscar: { type: "string", description: "Solo las que tienen este texto en el nombre (opcional)" },
+        carpeta: { type: ["string", "null"], description: "Solo las de esta carpeta; null = solo las que no tienen carpeta (opcional)" },
+      },
     },
     annotations: READ,
   },
@@ -796,7 +930,7 @@ const DEFINITIONS = [
   {
     name: "cambiar_mision",
     title: "Cambiar una misión",
-    description: "Cambia el nombre, qué hace al terminar, el despegue, la velocidad de traslado o el orden de los componentes de una misión.",
+    description: "Cambia el nombre, la carpeta, qué hace al terminar, el despegue, la velocidad de traslado o el orden de los componentes de una misión.",
     inputSchema: {
       type: "object",
       properties: {
@@ -925,9 +1059,10 @@ const DEFINITIONS = [
 export const INSTRUCTIONS = `Planificador de misiones para el DJI Mini 4 Pro: el mismo de la web ${SITE} y de la app Mini4Pro del teléfono. Las misiones se guardan en GitHub y aparecen en la web y en el teléfono al sincronizar.
 - Coordenadas siempre [latitud, longitud] en grados decimales (no [lon, lat] como GeoJSON). Distancias y alturas en metros, velocidades en m/s, ángulos en grados (rumbo 0 = norte, 90 = este; cámara 0 = horizonte, -90 = abajo).
 - La altura es sobre el despegue (o sobre el suelo con terrainFollow). La FAA permite hasta 120 m.
-- Una misión es una lista de componentes que se vuelan en orden: map, corridor, orbit, waypoints, photo, pano, facade, commands y zone. Usa describir_componentes para los campos.
+- Una misión es una lista de componentes que se vuelan en orden: map, corridor, orbit, waypoints, photo, pano, facade, commands, zone y gcp (los dos últimos no se vuelan). Usa describir_componentes para los campos.
 - Para un área sin coordenadas, pídelas al usuario o usa buscar_lugar (con contorno para el borde de un parque o una finca). rectangle {center, width, length, rotation} arma un área rectangular.
 - Antes de crear algo grande, estimar_mision compara opciones sin guardar. Después de crear o cambiar, lee "avisos" y cuéntaselos al usuario, con el enlace para abrir la misión en la web.
+- Las misiones se ordenan en carpetas: carpeta en listar_misiones, crear_mision y cambiar_mision. Las carpetas existen mientras tengan alguna misión.
 - No se pueden borrar misiones ni volar desde aquí: eso se hace en la web o en el teléfono.
 - El usuario habla español.`;
 
@@ -953,7 +1088,9 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
     for (let attempt = 0; ; attempt++) {
       const { sha, mission } = await load(id);
       const extra = change(mission) ?? {};
-      mission.updatedAt = Date.now();
+      // Moverla de carpeta ya puso su hora y no cuenta como edición. Con el reloj atrasado, igual queda
+      // más nueva que la que había: así llega a los demás aparatos.
+      if (!extra.moved) mission.updatedAt = stampAfter(mission.updatedAt);
       const plan = normalizePlan(JSON.parse(serializePlan(mission)));
       try {
         await store.save(plan, sha);
@@ -963,6 +1100,17 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
         throw error;
       }
     }
+  }
+
+  /**
+   * La carpeta que pide el asistente (`carpeta`, o `folder` como en el archivo): undefined si no la
+   * dice. Una que ya existe se usa aunque la escriba con otros acentos o mayúsculas.
+   */
+  async function readFolder({ folder, carpeta = folder }) {
+    if (carpeta === undefined) return undefined;
+    const name = readValue(PLAN_SPEC.carpeta, carpeta, "carpeta");
+    if (name === null) return null;
+    return folderNamed(name, foldersOf((await store.list()).filter((e) => e.mission).map((e) => e.mission)));
   }
 
   function findComponent(plan, ref) {
@@ -1004,19 +1152,22 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
   }
 
   const handlers = {
-    async listar_misiones({ buscar }) {
+    async listar_misiones({ buscar, carpeta }) {
       const text = typeof buscar === "string" ? buscar.trim().toLowerCase() : "";
       const entries = await store.list();
+      const folders = foldersOf(entries.filter(({ mission }) => mission !== null).map(({ mission }) => mission));
       const missions = entries
         .filter(({ mission }) => mission !== null)
         .filter(({ mission }) => !text || mission.name.toLowerCase().includes(text))
-        .sort((a, b) => b.mission.updatedAt - a.mission.updatedAt)
+        .filter(({ mission }) => carpeta === undefined || plain(mission.folder).trim() === plain(carpeta).trim())
+        .sort((a, b) => editedAt(b.mission) - editedAt(a.mission))
         .map(({ id, mission }) => {
           const e = estimate(mission);
           return {
             mision_id: id,
             nombre: mission.name,
-            actualizada: new Date(mission.updatedAt).toISOString(),
+            ...(mission.folder ? { carpeta: mission.folder } : {}),
+            actualizada: new Date(editedAt(mission)).toISOString(),
             componentes: mission.components.map(componentName),
             duracion: e.duracion,
             fotos: e.fotos,
@@ -1024,7 +1175,7 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
           };
         });
       const damaged = entries.filter(({ mission }) => mission === null).length;
-      return { total: missions.length, misiones: missions, ...(damaged ? { archivos_dañados: damaged } : {}) };
+      return { total: missions.length, ...(folders.length ? { carpetas: folders } : {}), misiones: missions, ...(damaged ? { archivos_dañados: damaged } : {}) };
     },
 
     async ver_mision({ mision_id }) {
@@ -1038,6 +1189,7 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
       if (args.nombre === undefined) throw new ToolError("Falta nombre");
       const { components, notes } = readComponents(args.componentes);
       plan.components = components;
+      plan.folder = (await readFolder(args)) ?? null;
       plan.updatedAt = Date.now();
       const final = normalizePlan(JSON.parse(serializePlan(plan)));
       await store.save(final);
@@ -1045,7 +1197,14 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
     },
 
     async cambiar_mision(args) {
+      const folder = await readFolder(args);
+      const edits = Object.keys(args).some((key) => !["mision_id", "carpeta", "folder"].includes(key) && args[key] !== undefined);
       const { plan } = await update(args.mision_id, (mission) => {
+        if (folder !== undefined && !edits) {
+          Object.assign(mission, moveToFolder(mission, folder));
+          return { moved: true };
+        }
+        if (folder !== undefined) mission.folder = folder;
         readPlanFields(args, mission);
         if (args.orden !== undefined) {
           if (!Array.isArray(args.orden)) throw new ToolError("orden: debe ser la lista de id de los componentes");
@@ -1117,7 +1276,7 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
         return {
           tipos: Object.fromEntries(TYPES.map((type) => [type, `${typeName(NEW[type]())}. ${TYPE_HELP[type]}`])),
           mision: fieldDocs(PLAN_SPEC),
-          ajustes_de_camara: `Todos menos zone aceptan (null = sin cambiar): ${Object.keys(CAMERA).join(", ")}. Opciones con describir_componentes y un tipo.`,
+          ajustes_de_camara: `Todos menos zone y gcp aceptan (null = sin cambiar): ${Object.keys(CAMERA).join(", ")}. Opciones con describir_componentes y un tipo.`,
         };
       }
       if (!TYPES.includes(tipo)) throw new ToolError(`tipo debe ser uno de: ${TYPES.join(", ")}`);
@@ -1129,7 +1288,8 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
         por_defecto: defaults(tipo),
       };
       if (tipo === "waypoints") docs.campos_de_un_punto = fieldDocs(WAYPOINT_SPEC);
-      if (tipo !== "zone") docs.ajustes_de_camara = Object.fromEntries(Object.entries(CAMERA).map(([key, field]) => [key, field.options ?? describeRange(field)]));
+      if (tipo === "gcp") docs.campos_de_un_punto = fieldDocs(CONTROL_POINT_SPEC);
+      if (tipo !== "zone" && tipo !== "gcp") docs.ajustes_de_camara = Object.fromEntries(Object.entries(CAMERA).map(([key, field]) => [key, field.options ?? describeRange(field)]));
       return docs;
     },
 
@@ -1153,7 +1313,7 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
         });
         return { ...saved(plan), importados: imported.length, ...skipped };
       }
-      const base = result.plan ? { ...result.plan, id: newPlan().id } : newPlan(result.name || "Importada", imported);
+      const base = result.plan ? { ...result.plan, id: newPlan().id, folder: null } : newPlan(result.name || "Importada", imported);
       if (nombre !== undefined) readPlanFields({ nombre }, base);
       base.updatedAt = Date.now();
       const plan = normalizePlan(JSON.parse(serializePlan(base)));
