@@ -1,5 +1,6 @@
 // Las cuentas del modelo 3D denso que no necesitan la tarjeta gráfica: con qué vecinas se compara cada foto y entre qué
 // distancias se busca.
+import { components, dilate, erode, fillHoles } from "./grid.js?v=20261226c";
 
 /**
  * Las mejores vecinas de cada foto: las que ven los mismos puntos desde un ángulo que deja medir bien (ni casi desde el mismo sitio,
@@ -59,12 +60,90 @@ export function rangesOf(poses, { points, start, photo }) {
 
 /**
  * A qué tamaño se trabaja: la foto entera casi no mejora la malla, y muchas fotos no caben en la tarjeta. `distances`: lo lejos que
- * está lo que ve cada foto; `widest`: lo más ancho que aguanta la tarjeta. Una celda mide dos píxeles vistos a esa distancia,
+ * está lo que ve cada foto del vuelo; `widest`: lo más ancho que aguanta la tarjeta. Una celda mide dos píxeles vistos a esa distancia,
  * entre 2 y 8 cm.
  */
 export function sizeFor(count, lensWidth, lensFocal, distances, widest = 2016) {
-  const width = Math.min(widest, count <= 130 ? 2016 : count <= 320 ? 1344 : 1008);
+  const width = Math.min(widest, count <= 180 ? 2016 : count <= 400 ? 1344 : 1008);
   const focal = (lensFocal * width) / lensWidth;
   const middle = Float64Array.from(distances).sort()[Math.floor(distances.length / 2)];
   return { width, height: (width * 3) / 4, focal, voxel: Math.min(0.08, Math.max(0.02, Math.round((2000 * middle) / focal) / 1000)) };
+}
+
+/** Lo que se ve bien en una foto ya enderezada: [medio ancho, medio alto], en píxeles desde el centro. */
+export function halfOf({ lens, size }, { width, height, focal }) {
+  return [Math.min(width / 2, (focal * Math.min(lens[1], size[0] - lens[1])) / lens[0]), Math.min(height / 2, (focal * Math.min(lens[2], size[1] - lens[2])) / lens[0])];
+}
+
+/**
+ * El terreno que se modela: donde hay puntos vistos por las fotos del vuelo, que miran hacia abajo. Un video dado la vuelta a la
+ * casa alcanza a ver media calle, y eso solo le quitaría detalle al techo. `usual[i]`: si la foto i es de las del vuelo. Da
+ * (x, y) → true si cae adentro.
+ */
+export function areaOf({ points, start, photo }, usual, cell = 1) {
+  const cells = new Map();
+  const spots = [];
+  for (let p = 0; p + 1 < start.length; p += 1) {
+    let seen = 0;
+    for (let o = start[p]; o < start[p + 1]; o += 1) seen += usual[photo[o]] ? 1 : 0;
+    if (seen > 1) spots.push([Math.floor(points[p * 3] / cell), Math.floor(points[p * 3 + 1] / cell)]);
+  }
+  if (!spots.length) return () => true;
+  const reach = Math.ceil(3 / cell);
+  const [x0, y0] = [0, 1].map((c) => spots.reduce((m, s) => Math.min(m, s[c]), Infinity) - reach - 1);
+  const [w, h] = [0, 1].map((c) => spots.reduce((m, s) => Math.max(m, s[c]), -Infinity) + reach + 2 - [x0, y0][c]);
+  for (const [x, y] of spots) cells.set((y - y0) * w + x - x0, (cells.get((y - y0) * w + x - x0) || 0) + 1);
+  const mask = new Uint8Array(w * h);
+  for (const [c, n] of cells) if (n > 1) mask[c] = 1;
+  const area = fillHoles(erode(dilate(mask, w, h, reach), w, h, Math.max(1, reach - 1)), w, h);
+  return (x, y) => {
+    const [u, v] = [Math.floor(x / cell) - x0, Math.floor(y / cell) - y0];
+    return u >= 0 && v >= 0 && u < w && v < h && area[v * w + u] === 1;
+  };
+}
+
+/**
+ * De ese terreno, lo que quedó bien medido: el pedazo seguido más grande donde cada cuadro de `cell` metros tiene por lo menos `least`
+ * puntos. Las fotos inclinadas alcanzan a medir, mal, algo de lo que hay a cien metros, y eso solo gastaría memoria. `clouds`: listas
+ * de [x, y, z] seguidos. Da (x, y) → true si cae adentro o a menos de 2 m.
+ */
+export function measuredArea(clouds, inside, least, cell = 0.5) {
+  const count = new Map();
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const p of clouds) {
+    for (let k = 0; k < p.length; k += 3) {
+      if (!inside(p[k], p[k + 1])) continue;
+      const [u, v] = [Math.floor(p[k] / cell), Math.floor(p[k + 1] / cell)];
+      const key = (v + 32768) * 65536 + u + 32768;
+      count.set(key, (count.get(key) || 0) + 1);
+    }
+  }
+  const good = [...count].filter(([, n]) => n >= least).map(([key]) => [(key % 65536) - 32768, Math.floor(key / 65536) - 32768]);
+  if (!good.length) return inside;
+  const rim = Math.ceil(2 / cell);
+  for (const [u, v] of good) [x0, y0, x1, y1] = [Math.min(x0, u), Math.min(y0, v), Math.max(x1, u), Math.max(y1, v)];
+  [x0, y0] = [x0 - rim - 1, y0 - rim - 1];
+  const [w, h] = [x1 - x0 + rim + 2, y1 - y0 + rim + 2];
+  const mask = new Uint8Array(w * h);
+  for (const [u, v] of good) mask[(v - y0) * w + u - x0] = 1;
+  const { cells } = components(dilate(mask, w, h, 1), w, h);
+  const most = new Uint8Array(w * h);
+  for (const c of cells.reduce((a, b) => (b.length > a.length ? b : a))) most[c] = 1;
+  const area = dilate(most, w, h, rim - 1);
+  return (x, y) => {
+    const [u, v] = [Math.floor(x / cell) - x0, Math.floor(y / cell) - y0];
+    return u >= 0 && v >= 0 && u < w && v < h && area[v * w + u] === 1 && inside(x, y);
+  };
+}
+
+/** (x, y) → si cae dentro del polígono `ring` ([[x, y], ...]). */
+export function within(ring) {
+  return (x, y) => {
+    let odd = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
+      const [a, b] = [ring[i], ring[j]];
+      if (a[1] > y !== b[1] > y && x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]) odd = !odd;
+    }
+    return odd;
+  };
 }

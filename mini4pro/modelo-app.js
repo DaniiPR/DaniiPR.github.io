@@ -1,6 +1,7 @@
-// La página de la sombra del techo: abre un GLB o lo hace con las fotos (photos-model.js), deja escoger los techos, calcula qué les da sombra en el año y da el modelo
+// La página de la sombra del techo: abre un GLB o lo hace con las fotos (photos-model.js), entero o solo la casa; deja escoger los techos, calcula qué les da sombra en el año y da el modelo
 // partido en objetos. El trabajo pesado está en modelo-worker.js y el dibujo en modelo-view.js.
 import { createModelView } from "./modelo-view.js?v=20261226c";
+import { droppedFiles } from "./dropped.js?v=20261226f";
 import { MONTHS } from "./shade.js?v=20261226c";
 
 const $ = (id) => document.getElementById(id);
@@ -21,6 +22,10 @@ let busy = null;
 let toastTimer = 0;
 /** El modelo que se está haciendo con las fotos: {promise, stop}. */
 let making = null;
+/** Las esquinas que se han tocado de la parte que se quiere hacer aparte, [[x, y], ...], o null si no se está marcando. */
+let lot = null;
+/** Triángulos de la casa sola: los que deja Metashape en alta. */
+const LOT_FACES = 1500000;
 
 function toast(text) {
   $("toast-text").textContent = text;
@@ -39,10 +44,18 @@ function setBusy(kind, text = "", part = 0) {
 }
 
 function refresh() {
-  $("model-button").disabled = $("photos-button").disabled = Boolean(busy);
+  $("model-button").disabled = $("photos-button").disabled = $("folder-button").disabled = Boolean(busy);
   $("model-button").hidden = $("photos-button").hidden = Boolean(making);
+  $("folder-button").hidden = Boolean(making) || !("webkitdirectory" in $("folder-file"));
   $("make-cancel").hidden = $("make-bar").hidden = !making;
-  $("keep-model").hidden = !file?.made || !opened || Boolean(making);
+  $("made").hidden = !file?.made || !opened || Boolean(making);
+  $("made-tools").hidden = Boolean(lot);
+  $("lot").hidden = !lot;
+  $("whole-button").hidden = !file?.whole;
+  $("keep-model").disabled = $("lot-button").disabled = $("whole-button").disabled = Boolean(busy);
+  $("lot-make").disabled = Boolean(busy) || (lot?.length ?? 0) < 3;
+  $("lot-undo").disabled = !lot?.length;
+  $("stage").classList.toggle("marking", Boolean(lot));
   $("calculate").disabled = Boolean(busy) || !chosen.size;
   $("save-model").disabled = Boolean(busy) || !result;
   $("save-plan").disabled = Boolean(busy) || !result;
@@ -54,7 +67,7 @@ function refresh() {
 }
 
 function start() {
-  worker = new Worker("modelo-worker.js?v=20261226c", { type: "module" });
+  worker = new Worker("modelo-worker.js?v=20261226f", { type: "module" });
   worker.addEventListener("message", ({ data }) => handlers[data.type](data));
   worker.addEventListener("error", (e) => handlers.error({ during: busy, message: e.message || "La página no pudo cargar su cálculo. Recárgala." }));
 }
@@ -63,7 +76,7 @@ function open(next) {
   if (busy) return;
   file = next;
   $("model-button").textContent = "Escoger GLB";
-  opened = result = null;
+  opened = result = lot = null;
   chosen = new Set();
   $("results").hidden = true;
   $("step-model").classList.remove("error");
@@ -83,6 +96,7 @@ const handlers = {
     $("stage").hidden = false;
     $("model-button").textContent = "Otro GLB";
     $("photos-button").textContent = "Otras fotos";
+    $("folder-button").textContent = "Otra carpeta";
     $("tint-box").hidden = true;
     try {
       view ??= createModelView($("stage"), { onPick: pick, onMove: placeLabels });
@@ -102,8 +116,12 @@ const handlers = {
     setBusy(null);
     showResult();
   },
-  saved({ blob, triangles }) {
+  saved({ blob, triangles, whole }) {
     setBusy(null);
+    if (whole) {
+      download(blob, baseName() + "-" + Math.round(triangles / 1000) + "k.glb");
+      return toast("Listo: " + Math.round(triangles).toLocaleString("en-US") + " triángulos, " + number(blob.size / 1e6, 0) + " MB.");
+    }
     download(blob, baseName() + "-con-sombras.glb");
     const several = new Set(opened.parts.map((p) => p.image)).size > 1;
     toast("Listo: " + Math.round(triangles).toLocaleString("en-US") + " triángulos, " + number(blob.size / 1e6, 0) + " MB." + (several ? " Como el modelo trae varias texturas, cada objeto sale en varias mallas." : ""));
@@ -124,11 +142,13 @@ const handlers = {
 
 // ---------- El modelo desde las fotos ----------
 
-async function make3d(photos) {
+/** Hace el modelo con `photos`, o con `part` ({again, area}) solo una parte del que ya se hizo. */
+async function make3d(photos, part = null) {
   if (busy) return;
-  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261226d");
-  if (photos.length < LEAST_PHOTOS) return toast("Escoge todas las fotos del vuelo: con menos de " + LEAST_PHOTOS + " no sale un modelo.");
-  photos.sort((a, b) => a.name.localeCompare(b.name, "en"));
+  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261226f");
+  if (!part && photos.length < LEAST_PHOTOS) return toast("Escoge todas las fotos del vuelo: con menos de " + LEAST_PHOTOS + " no sale un modelo.");
+  photos?.sort((a, b) => a.name.localeCompare(b.name, "en"));
+  const name = part ? baseName().replace(/-casa$/, "") + "-casa" : "modelo-" + photos[0].name.replace(/\.[^.]*$/, "");
   const before = $("model-status").textContent;
   const show = (text, part) => {
     if (!making) return;
@@ -137,7 +157,7 @@ async function make3d(photos) {
   };
   const started = performance.now();
   $("step-model").classList.remove("error");
-  making = modelFromPhotos(photos, { onProgress: show });
+  making = modelFromPhotos(photos, { onProgress: show, ...part });
   busy = "make";
   refresh();
   try {
@@ -149,8 +169,10 @@ async function make3d(photos) {
       return refresh();
     }
     const time = (performance.now() - started) / 1000;
-    const next = new File([out.blob], "modelo-" + photos[0].name.replace(/\.[^.]*$/, "") + ".glb", { type: "model/gltf-binary" });
-    next.made = "Hecho con " + out.used + " de " + out.total + " fotos en " + (time < 90 ? number(time, 0) + " s." : number(time / 60) + " min.") + " La escala es la del GPS del dron.";
+    const next = new File([out.blob], name + ".glb", { type: "model/gltf-binary" });
+    next.made = "Hecho con " + out.used + " de " + out.total + " fotos en " + (time < 90 ? number(time, 0) + " s." : number(time / 60) + " min.") + (part ? " Solo lo marcado: para la sombra de lo que hay alrededor hace falta el modelo entero." : "") + " La escala es la del GPS del dron.";
+    next.again = out.again;
+    next.whole = part && (file.whole ?? file);
     $("latitude").value = out.latitude.toFixed(1);
     open(next);
   } catch (error) {
@@ -161,12 +183,29 @@ async function make3d(photos) {
 }
 
 /** Lo que se soltó o se escogió: un modelo, o fotos para hacerlo. */
-function take(files) {
+async function take(files) {
+  const { isPhoto, withoutCopies } = await import("./gcp-photos.js?v=20261226b");
+  const photos = files.filter((f) => isPhoto(f.name)).map((f) => ({ file: f }));
+  // En la carpeta de un vuelo puede haber también un modelo viejo.
   const model = files.find((f) => /\.glb$/i.test(f.name));
-  if (model) return open(model);
-  const photos = files.filter((f) => /\.jpe?g$/i.test(f.name));
-  if (photos.length) return make3d(photos);
+  if (model && photos.length < 3) return open(model);
+  if (photos.length) return make3d((await withoutCopies(photos)).map(({ file: f }) => f));
   toast("Hace falta un archivo .glb o las fotos .jpg del vuelo.");
+}
+
+// ---------- Solo la casa ----------
+
+function markLot(corners) {
+  lot = corners;
+  view.clearLines();
+  if (lot?.length) view.ring(lot, PERIMETER, 3);
+  const area = lot ? Math.abs(lot.reduce((s, [x, y], i) => s + x * lot[(i + 1) % lot.length][1] - y * lot[(i + 1) % lot.length][0], 0)) / 2 : 0;
+  $("lot-status").textContent = !lot?.length
+    ? "Toca en el modelo las esquinas del terreno, una por una y en orden."
+    : lot.length < 3
+      ? "Van " + lot.length + ". Hacen falta por lo menos 3 esquinas."
+      : "Van " + lot.length + " esquinas, unos " + number(area, 0) + " m². Sale hasta con " + LOT_FACES.toLocaleString("en-US") + " triángulos y las fotos a todo su detalle.";
+  refresh();
 }
 
 // ---------- Los techos ----------
@@ -190,7 +229,8 @@ function showRoofs() {
 
 function pick(cell) {
   if (busy || !opened) return;
-  const { w } = opened.grid;
+  const { w, x0, y0, cell: size } = opened.grid;
+  if (lot) return markLot([...lot, [x0 + ((cell % w) + 0.5) * size, y0 + (Math.floor(cell / w) + 0.5) * size]]);
   // Un poco de margen: el dedo no siempre cae justo en el techo.
   let id = 0;
   for (let r = 0; r <= 3 && !id; r += 1) for (let dy = -r; dy <= r && !id; dy += 1) for (let dx = -r; dx <= r && !id; dx += 1) id = opened.roofLabel[cell + dy * w + dx] || 0;
@@ -384,16 +424,40 @@ $("model-file").addEventListener("change", (e) => {
   e.target.value = "";
 });
 $("photos-button").addEventListener("click", () => $("photos-file").click());
-$("photos-file").addEventListener("change", (e) => {
-  const picked = [...e.target.files];
-  e.target.value = "";
-  if (picked.length) take(picked);
-});
+$("folder-button").addEventListener("click", () => $("folder-file").click());
+for (const id of ["photos-file", "folder-file"]) {
+  $(id).addEventListener("change", (e) => {
+    const picked = [...e.target.files];
+    e.target.value = "";
+    if (picked.length) take(picked);
+  });
+}
 $("make-cancel").addEventListener("click", () => {
   making?.stop();
   toast("Modelo cancelado.");
 });
-$("keep-model").addEventListener("click", () => download(file, file.name));
+$("keep-model").addEventListener("click", () => {
+  const limit = Number($("keep-limit").value);
+  if (!limit || limit >= opened.triangles) return download(file, file.name);
+  setBusy("save", "Aligerando el modelo");
+  worker.postMessage({ type: "lighten", limit });
+});
+$("whole-button").addEventListener("click", () => open(file.whole));
+$("lot-button").addEventListener("click", () => {
+  setView("top");
+  markLot([]);
+});
+$("lot-undo").addEventListener("click", () => markLot(lot.slice(0, -1)));
+$("lot-cancel").addEventListener("click", () => {
+  markLot(null);
+  if (result) showResult();
+});
+$("lot-make").addEventListener("click", () => {
+  const { origin } = opened;
+  const area = lot.map(([x, y]) => [x + origin[0], y + origin[1]]);
+  markLot(null);
+  make3d(null, { again: file.again, area, faces: LOT_FACES });
+});
 $("view-top").addEventListener("click", () => setView("top"));
 $("view-side").addEventListener("click", () => setView("side"));
 $("tint").addEventListener("change", (e) => view.tint(e.target.checked));
@@ -424,8 +488,7 @@ addEventListener("drop", (e) => {
   e.preventDefault();
   veil = 0;
   $("drop-veil").hidden = true;
-  const dropped = [...(e.dataTransfer?.files ?? [])];
-  if (dropped.length) take(dropped);
+  droppedFiles(e.dataTransfer).then((dropped) => dropped.length && take(dropped));
 });
 
 start();

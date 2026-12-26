@@ -13,8 +13,12 @@ export function bricksOf(scan, voxel, least = 60) {
   const side = N * voxel;
   const hits = new Map();
   scan((x, y, z) => {
-    const key = (Math.floor(x / side) + 512) * 1048576 + (Math.floor(y / side) + 512) * 1024 + Math.floor(z / side) + 512;
-    hits.set(key, (hits.get(key) || 0) + 1);
+    // Si la superficie pasa justo por donde se juntan dos bloques, uno encima del otro, hacen falta los dos.
+    const [a, b] = [Math.floor(z / side - 3 / N), Math.floor(z / side + 3 / N)];
+    for (let k = a; k <= b; k += 1) {
+      const key = (Math.floor(x / side) + 512) * 1048576 + (Math.floor(y / side) + 512) * 1024 + k + 512;
+      hits.set(key, (hits.get(key) || 0) + 1);
+    }
   });
   const found = [];
   for (const [key, count] of hits) if (count >= least) found.push([Math.floor(key / 1048576), Math.floor(key / 1024) % 1024, key % 1024]);
@@ -171,8 +175,66 @@ export function fillTop({ top, w, h }, voxel) {
   return { fill: out, holes };
 }
 
-/** Pone en las celdas que nadie vio lo que dice el relleno: sólido debajo, aire encima. Fuera de `site` no deja nada. */
-export function closeBlocks(field, blocks, { fill, holes }, site, w) {
+/**
+ * Debajo de qué se puede pasar: la copa de un árbol, una marquesina. Son las columnas donde, debajo de lo más alto, alguna foto midió
+ * aire, y las que tienen a la mayoría de su alrededor así. Da el nivel del suelo en cada una, en celdas (NaN en las demás).
+ */
+export function floorsOf(field, blocks, { top, w, h }, voxel) {
+  const [nx, ny, nz] = field.size;
+  const cells = (m) => Math.max(1, Math.round(m / voxel));
+  const least = cells(0.3);
+  const open = new Uint8Array(w * h);
+  const floor = new Float32Array(w * h).fill(NaN);
+  const column = new Int32Array(nz);
+  for (let j = 0; j < ny; j += 1) {
+    for (let i = 0; i < nx; i += 1) {
+      for (let k = 0; k < nz; k += 1) column[k] = field.at[i + nx * (j + ny * k)];
+      for (let y = 0; y < N; y += 1) {
+        for (let x = 0; x < N; x += 1) {
+          const cell = (j * N + y) * w + i * N + x;
+          if (Number.isNaN(top[cell])) continue;
+          let air = 0;
+          let above = UNSEEN;
+          for (let z = Math.floor(top[cell]) - 3; z >= 0; z -= 1) {
+            const b = column[z >> 6];
+            const v = b < 0 ? UNSEEN : blocks[b][x + N * (y + N * (z & 63))];
+            if (v !== UNSEEN && v > 0) air += 1;
+            else if (v !== UNSEEN && above !== UNSEEN && above > 0) floor[cell] = z + v / (v - above);
+            above = v;
+          }
+          if (air >= least) open[cell] = 1;
+          else floor[cell] = NaN;
+        }
+      }
+    }
+  }
+  // Cuántas de las de alrededor están abiertas (0.4 m), sumando por filas y columnas.
+  const r = cells(0.4);
+  const sums = new Float64Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y += 1) for (let x = 0, row = 0; x < w; x += 1) sums[(y + 1) * (w + 1) + x + 1] = sums[y * (w + 1) + x + 1] + (row += open[y * w + x]);
+  const under = new Uint8Array(w * h);
+  for (let y = 0; y < h; y += 1) {
+    const [y0, y1] = [Math.max(0, y - r), Math.min(h, y + r + 1)];
+    for (let x = 0; x < w; x += 1) {
+      const [x0, x1] = [Math.max(0, x - r), Math.min(w, x + r + 1)];
+      const some = sums[y1 * (w + 1) + x1] - sums[y0 * (w + 1) + x1] - sums[y1 * (w + 1) + x0] + sums[y0 * (w + 1) + x0];
+      under[y * w + x] = some > 0.4 * (y1 - y0) * (x1 - x0) ? 1 : 0;
+    }
+  }
+  // El suelo: lo más bajo que se vio cerca. Lo que está mucho más arriba es otra hoja, y debajo de ella también hay aire.
+  const known = Uint8Array.from(floor, (v, c) => (under[c] && !Number.isNaN(v) ? 1 : 0));
+  const from = nearest(known, w, h, under);
+  const spread = floor.map((v, c) => (known[c] ? v : from[c] >= 0 ? floor[from[c]] : Infinity));
+  const low = minimumDisk(spread, w, h, cells(0.5));
+  const leaf = 1.6 / voxel;
+  return floor.map((v, c) => (!under[c] || low[c] === Infinity ? NaN : known[c] && v - low[c] < leaf ? v : low[c]));
+}
+
+/**
+ * Pone en las celdas que nadie vio lo que dice el relleno: sólido debajo, aire encima. Donde se puede pasar por debajo (`floors`),
+ * sólido solo un poco más abajo de lo más alto, y otra vez desde el suelo. Fuera de `site` no deja nada.
+ */
+export function closeBlocks(field, blocks, { fill, holes }, site, w, floors = null) {
   const { list, at, size: [nx, ny] } = field;
   const soft = 1.5;
   list.forEach(([i, j, k], b) => {
@@ -181,13 +243,19 @@ export function closeBlocks(field, blocks, { fill, holes }, site, w) {
       for (let x = 0; x < N; x += 1) {
         const cell = (j * N + y) * w + i * N + x;
         const top = fill[cell] - k * N;
+        const floor = floors ? floors[cell] - k * N : NaN;
+        const slab = 0.2 / field.voxel;
         if (!site[cell]) for (let c = x + N * y; c < block.length; c += N * N) block[c] = UNSEEN;
-        else for (let z = 0, c = x + N * y; z < N; z += 1, c += N * N) if (block[c] === UNSEEN) block[c] = Math.max(-127, Math.min(127, ((z - top) / soft) * 127));
+        else for (let z = 0, c = x + N * y; z < N; z += 1, c += N * N) if (block[c] === UNSEEN) {
+          const over = z - top;
+          // La distancia a la superficie más cercana: la de arriba, la de abajo de la losa o la del suelo.
+          block[c] = Math.max(-127, Math.min(127, ((Number.isNaN(floor) ? over : Math.max(over, Math.min(-slab - over, z - floor))) / soft) * 127));
+        }
       }
     }
   });
   for (const c of holes) {
-    if (!site[c]) continue;
+    if (!site[c] || (floors && !Number.isNaN(floors[c]))) continue;
     const [x, y] = [c % w, Math.floor(c / w)];
     const [i, j] = [Math.floor(x / N), Math.floor(y / N)];
     for (let z = Math.floor(fill[c]); z >= 0; z -= 1) {
@@ -202,13 +270,15 @@ export function closeBlocks(field, blocks, { fill, holes }, site, w) {
 
 /** Una celda más en cada dirección. */
 const P = N + 2;
+/** Dos más: una se gasta al emparejar. */
+const Q = N + 4;
 
-/** Copia el bloque `b` con el borde de sus vecinos (-128 donde no hay). Da null si por él no pasa la superficie. */
+/** Copia el bloque `b` con dos celdas de sus vecinos alrededor (-128 donde no hay). Da null si por él no pasa la superficie. */
 export function padded(field, blocks, b) {
   const [i, j, k] = field.list[b];
   const [nx, ny, nz] = field.size;
-  const out = new Int8Array(P ** 3).fill(UNSEEN);
-  const span = (s) => (s < 0 ? [N - 1, N, 0] : s ? [0, 1, N + 1] : [0, N, 1]);
+  const out = new Int8Array(Q ** 3).fill(UNSEEN);
+  const span = (s) => (s < 0 ? [N - 2, N, 0] : s ? [0, 2, N + 2] : [0, N, 2]);
   for (let c = -1; c <= 1; c += 1) {
     for (let b = -1; b <= 1; b += 1) {
       for (let a = -1; a <= 1; a += 1) {
@@ -216,14 +286,14 @@ export function padded(field, blocks, b) {
         if (u < 0 || v < 0 || t < 0 || u >= nx || v >= ny || t >= nz) continue;
         const n = field.at[u + nx * (v + ny * t)];
         if (n < 0) continue;
-        const [x0, , px] = span(a);
+        const [x0, x1, px] = span(a);
         const [y0, y1, py] = span(b);
         const [z0, z1, pz] = span(c);
         for (let z = z0; z < z1; z += 1) {
           for (let y = y0; y < y1; y += 1) {
             const from = N * (y + N * z);
-            const to = px + P * (py + y - y0 + P * (pz + z - z0));
-            if (a) out[to] = blocks[n][from + x0];
+            const to = px + Q * (py + y - y0 + Q * (pz + z - z0));
+            if (a) for (let x = x0; x < x1; x += 1) out[to + x - x0] = blocks[n][from + x];
             else out.set(blocks[n].subarray(from, from + N), to);
           }
         }
@@ -237,7 +307,33 @@ export function padded(field, blocks, b) {
 }
 
 /**
- * La superficie de un bloque (`pad`, el de `padded`; [i, j, k], su lugar en el campo de `size` bloques): un vértice por celda
+ * Empareja lo medido: cada celda con sus 26 vecinas, las de al lado más que las de las esquinas. Se van los granitos de una sola
+ * celda, que en la malla serían miles de triángulos sueltos. Recibe lo de `padded` y da una celda menos por cada lado.
+ */
+export function evened(pad) {
+  let now = new Float32Array(Q ** 3);
+  let sure = new Float32Array(Q ** 3);
+  for (let c = 0; c < pad.length; c += 1) if (pad[c] !== UNSEEN) [now[c], sure[c]] = [pad[c], 1];
+  for (const s of [1, Q, Q * Q]) {
+    const next = new Float32Array(Q ** 3);
+    const also = new Float32Array(Q ** 3);
+    for (let c = s; c < pad.length - s; c += 1) {
+      next[c] = now[c - s] + 2 * now[c] + now[c + s];
+      also[c] = sure[c - s] + 2 * sure[c] + sure[c + s];
+    }
+    [now, sure] = [next, also];
+  }
+  const out = new Int8Array(P ** 3);
+  for (let z = 0, to = 0; z < P; z += 1) {
+    for (let y = 0; y < P; y += 1) {
+      for (let x = 0, c = 1 + Q * (y + 1 + Q * (z + 1)); x < P; x += 1, c += 1, to += 1) out[to] = pad[c] === UNSEEN ? UNSEEN : Math.round(now[c] / sure[c]);
+    }
+  }
+  return out;
+}
+
+/**
+ * La superficie de un bloque (`pad`, el de `evened`; [i, j, k], su lugar en el campo de `size` bloques): un vértice por celda
  * cruzada y dos triángulos por cada arista cruzada («surface nets»). Los vértices del borde salen iguales en el bloque vecino,
  * con la misma `key`. {position (celdas desde el origen del campo), key (-1 si no es del borde), index}.
  */

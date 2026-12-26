@@ -2,9 +2,10 @@
 // vio, un cable y un poste. Corre con: node --test mini4pro/test/dense.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { partnersOf, rangesOf, sizeFor } from "../dense.js";
-import { bricksOf, closeBlocks, fillTop, padded, siteOf, surfaceOf, topOf } from "../dense-mesh.js";
-import { choose, gainsOf, layout, neighbours, shelves, smoothNormals } from "../dense-paint.js";
+import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, within } from "../dense.js";
+import { bricksOf, closeBlocks, evened, fillTop, floorsOf, padded, siteOf, surfaceOf, topOf } from "../dense-mesh.js";
+import { choose, gainsOf, hiddenColors, joined, layout, neighbours, shelves, smoothNormals, vertexNormals, withoutGhosts } from "../dense-paint.js";
+import { smoothMesh, withoutCrumbs } from "../dense-smooth.js";
 import { denseJob } from "../photos-model.js";
 
 const N = 64;
@@ -52,12 +53,56 @@ test("la distancia que se busca cubre el suelo y el techo, con margen", () => {
 
 test("el tamaño de trabajo baja con muchas fotos o con una tarjeta chica", () => {
   assert.equal(sizeFor(60, 2016, 1485, [14, 14, 14]).width, 2016);
-  assert.equal(sizeFor(200, 2016, 1485, [14]).width, 1344);
+  assert.equal(sizeFor(160, 2016, 1485, [14]).width, 2016);
+  assert.equal(sizeFor(300, 2016, 1485, [14]).width, 1344);
   assert.equal(sizeFor(500, 2016, 1485, [14]).width, 1008);
   const small = sizeFor(60, 2016, 1485, [14], 1008);
   assert.deepEqual([small.width, small.height], [1008, 756]);
   near(sizeFor(60, 2016, 1485, [14]).voxel, 0.019, 0.0015, "celda");
   assert.equal(sizeFor(60, 2016, 1485, [500]).voxel, 0.08);
+});
+
+test("de un cuadro de video se usa solo lo que la cámara vio", () => {
+  const work = { width: 2016, height: 1512, focal: 1500 };
+  assert.deepEqual(halfOf({ lens: [1500, 1008, 756], size: [2016, 1512] }, work), [1008, 756]);
+  // Más ancho que alto: arriba y abajo no hay nada.
+  assert.deepEqual(halfOf({ lens: [1500, 960, 540], size: [1920, 1080] }, work), [960, 540]);
+});
+
+test("el terreno llega hasta donde vieron las fotos del vuelo, no hasta donde vio el video", () => {
+  const cloud = { points: [], start: [0], photo: [] };
+  const add = (x, y, ...photos) => {
+    cloud.points.push(x, y, 0);
+    cloud.photo.push(...photos);
+    cloud.start.push(cloud.photo.length);
+  };
+  for (let x = 0; x < 20; x += 0.5) for (let y = 0; y < 20; y += 0.5) if (Math.hypot(x - 10, y - 10) > 2) add(x, y, 0, 1);
+  for (let x = 40; x < 60; x += 0.5) for (let y = 0; y < 20; y += 0.5) add(x, y, 2, 3);
+  const inside = areaOf(cloud, [true, true, false, false]);
+  assert.ok(inside(5, 5) && inside(10, 10), "el hueco de en medio también");
+  assert.ok(!inside(50, 10) && !inside(28, 10));
+  assert.ok(areaOf({ points: [], start: [0], photo: [] }, [])(99, 99));
+});
+
+test("de lo medido queda el pedazo más grande, sin lo salteado de lejos", () => {
+  const ground = [];
+  for (let x = 0; x < 20; x += 0.1) for (let y = 0; y < 10; y += 0.1) ground.push(x, y, 0);
+  // Lejos: puntos salteados, y una mancha buena pero suelta.
+  const far = [];
+  for (let x = 60; x < 90; x += 1) for (let y = 0; y < 30; y += 1) far.push(x, y, 0);
+  for (let x = 40; x < 43; x += 0.1) for (let y = 0; y < 3; y += 0.1) far.push(x, y, 0);
+  const inside = measuredArea([Float32Array.from(ground), Float32Array.from(far)], (x) => x < 15, 10);
+  assert.ok(inside(1, 1) && inside(14, 9) && inside(-1, 5), "con 2 m de orilla");
+  assert.ok(!inside(17, 5), "lo que ya estaba afuera sigue afuera");
+  assert.ok(!inside(70, 10) && !inside(41, 1) && !inside(-5, 5));
+  const all = () => true;
+  assert.equal(measuredArea([Float32Array.of(0, 0, 0)], all, 10), all);
+});
+
+test("las esquinas marcadas encierran el terreno, aunque tenga entradas", () => {
+  const inside = within([[0, 0], [10, 0], [10, 10], [5, 4], [0, 10]]);
+  assert.ok(inside(2, 2) && inside(1, 7) && inside(9, 7));
+  assert.ok(!inside(5, 8) && !inside(-1, 2) && !inside(11, 5));
 });
 
 /** El patio: suelo en 0, casa de 6 × 4 m y 3 m de alto, un cable de 10 m a 5 m de alto y un poste de 4 m. */
@@ -104,7 +149,7 @@ function modelOf() {
   field.list.forEach((at, b) => {
     const pad = padded(field, blocks, b);
     if (!pad) return;
-    const part = surfaceOf(pad, at, field.size);
+    const part = surfaceOf(evened(pad), at, field.size);
     const id = Array.from(part.key, (key, v) => {
       if (key >= 0 && shared.has(key)) return shared.get(key);
       position.push(...[0, 1, 2].map((c) => field.origin[c] + part.position[v * 3 + c] * VOXEL));
@@ -182,6 +227,114 @@ test("lo que queda afuera del terreno no entra", () => {
   assert.deepEqual([...siteOf(lonely, VOXEL)].reduce((s, v) => s + v, 0), area);
 });
 
+test("debajo de la copa de un árbol queda aire, y debajo de la casa no", () => {
+  // Una copa plana de 4 × 4 m a 4 m de alto, con el suelo medido por debajo; al lado, un techo donde nada se vio por debajo.
+  const crown = (x, y) => x > 2 && x < 6 && y > 2 && y < 6;
+  const roof = (x, y) => x > 9 && x < 13 && y > 2 && y < 6;
+  const field = bricksOf((add) => {
+    for (let x = 0.05; x < 15; x += VOXEL) for (let y = 0.05; y < 9; y += VOXEL) add(x, y, 0), (crown(x, y) || roof(x, y)) && add(x, y, 4);
+  }, VOXEL, 5);
+  const blocks = field.list.map(([i, j, k]) => {
+    const block = new Int8Array(N ** 3).fill(-128);
+    for (let z = 0; z < N; z += 1) for (let y = 0; y < N; y += 1) for (let x = 0; x < N; x += 1) {
+      const [X, Y, Z] = [i, j, k].map((b, c) => field.origin[c] + (b * N + [x, y, z][c]) * VOXEL);
+      if (X < 0 || Y < 0 || X > 15 || Y > 9) continue;
+      const cut = (d) => Math.max(-127, Math.min(127, (d / VOXEL / 3) * 127));
+      if (crown(X, Y) || roof(X, Y)) {
+        if (Z > 3.7) block[x + N * (y + N * z)] = cut(Z - 4);
+        else if (crown(X, Y) && Z < 2 && Z > -0.3) block[x + N * (y + N * z)] = cut(Z);
+      } else if (Z > -0.3) block[x + N * (y + N * z)] = cut(Z);
+    }
+    return block;
+  });
+  const top = topOf(field, blocks);
+  const floors = floorsOf(field, blocks, top, VOXEL);
+  const cell = (x, y) => Math.round((y - field.origin[1]) / VOXEL) * top.w + Math.round((x - field.origin[0]) / VOXEL);
+  near(floors[cell(4, 4)] * VOXEL + field.origin[2], 0, 0.06, "suelo debajo de la copa");
+  assert.ok(Number.isNaN(floors[cell(11, 4)]) && Number.isNaN(floors[cell(7.5, 4)]));
+  closeBlocks(field, blocks, fillTop(top, VOXEL), siteOf(top, VOXEL), top.w, floors);
+  const at = (x, y, z) => {
+    const c = [x, y, z].map((v, a) => Math.round((v - field.origin[a]) / VOXEL));
+    const b = field.at[(c[0] >> 6) + field.size[0] * ((c[1] >> 6) + field.size[1] * (c[2] >> 6))];
+    return blocks[b][(c[0] & 63) + N * ((c[1] & 63) + N * (c[2] & 63))];
+  };
+  assert.ok(at(4, 4, 3) > 0 && at(4, 4, 2.4) > 0, "aire debajo de la copa");
+  assert.ok(at(4, 4, 3.9) < 0 && at(4, 4, -0.2) < 0, "la copa y el suelo siguen sólidos");
+  assert.ok(at(11, 4, 3) < 0 && at(11, 4, 1) < 0, "la casa, cerrada");
+});
+
+test("los granitos de una sola celda se emparejan y un plano queda donde estaba", () => {
+  const Q = N + 4;
+  const pad = new Int8Array(Q ** 3);
+  for (let z = 0, c = 0; z < Q; z += 1) for (let k = 0; k < Q * Q; k += 1, c += 1) pad[c] = Math.max(-127, Math.min(127, (z - 30) * 42));
+  const speck = 20 + Q * (20 + Q * 40);
+  pad[speck] = -20;
+  pad[10 + Q * (10 + Q * 50)] = -128;
+  const out = evened(pad);
+  const P = Q - 2;
+  assert.equal(out.length, P ** 3);
+  assert.ok(out[19 + P * (19 + P * 39)] > 0, "el granito ya no es sólido");
+  assert.equal(out[5 + P * (5 + P * 29)], 0);
+  assert.equal(out[9 + P * (9 + P * 49)], -128, "lo que nadie vio sigue sin verse");
+});
+
+// ---------- El arreglo de la malla ----------
+
+/** Una caja de `s` metros por lado con el centro en (x, y, z), con las caras hacia afuera o hacia adentro. */
+function box(mesh, [x, y, z], [sx, sy, sz], inward = false) {
+  const o = mesh.position.length / 3;
+  for (let k = 0; k < 8; k += 1) mesh.position.push(x + (k & 1 ? sx : -sx) / 2, y + (k & 2 ? sy : -sy) / 2, z + (k & 4 ? sz : -sz) / 2);
+  const faces = [[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4], [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]];
+  for (const [a, b, c] of faces) mesh.index.push(o + a, o + (inward ? c : b), o + (inward ? b : c));
+}
+
+test("se van los pedacitos del aire y las burbujas, y se quedan la casa y un poste", () => {
+  const mesh = { position: [], index: [] };
+  box(mesh, [0, 0, 1.5], [8, 8, 3]);
+  box(mesh, [10, 0, 2], [0.08, 0.08, 4]);
+  box(mesh, [6, 6, 5], [0.1, 0.1, 0.1]);
+  box(mesh, [0, 0, 1.5], [1, 1, 1], true);
+  box(mesh, [20, 0, 1.5], [3, 3, 3]);
+  const index = Uint32Array.from(mesh.index);
+  const out = withoutCrumbs(Float32Array.from(mesh.position), index, neighbours(index));
+  assert.deepEqual([...new Set(Array.from(out, (v) => v >> 3))], [0, 1, 4]);
+});
+
+test("el techo áspero queda parejo, con su filo y sin moverse de su sitio", () => {
+  // Dos aguas que se juntan en x = 0, a 30 grados, en celdas de 2 cm con unos milímetros de aspereza.
+  const [w, h, step] = [41, 21, 0.02];
+  const slope = Math.tan(Math.PI / 6);
+  let seed = 7;
+  const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 0.006;
+  const position = [];
+  const index = [];
+  for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) position.push((x - 20) * step, y * step, -Math.abs(x - 20) * step * slope + noise());
+  for (let y = 0; y + 1 < h; y += 1) for (let x = 0; x + 1 < w; x += 1) {
+    const v = y * w + x;
+    index.push(v, v + 1, v + w, v + 1, v + w + 1, v + w);
+  }
+  const p = Float32Array.from(position);
+  const ids = Uint32Array.from(index);
+  // Cuánto se tuercen los triángulos, en grados, y a qué altura queda el filo.
+  const look = () => {
+    const normal = smoothNormals(p, ids, new Int32Array(ids.length).fill(-1));
+    let sum = 0;
+    for (let k = 0; k < ids.length; k += 3) {
+      const side = Math.sign(p[ids[k] * 3] + p[ids[k + 1] * 3] + p[ids[k + 2] * 3]) * 0.5;
+      const q = (k / 3) * 4;
+      sum += Math.acos(Math.min(1, normal[q] * side + normal[q + 2] * Math.cos(Math.PI / 6))) ** 2;
+    }
+    const ridge = Array.from({ length: h }, (_, y) => p[(y * w + 20) * 3 + 2]);
+    return { rough: (Math.sqrt(sum / (ids.length / 3)) * 180) / Math.PI, ridge: ridge.reduce((s, v) => s + v, 0) / h };
+  };
+  const before = look().rough;
+  smoothMesh(p, ids, neighbours(ids), { most: 0.04 });
+  const after = look();
+  assert.ok(after.rough < before * 0.6, `aspereza: ${after.rough}, antes ${before}`);
+  near(after.ridge, 0, 0.006, "altura del filo");
+  for (let k = 0; k < p.length; k += 3) assert.ok(Math.hypot(p[k] - position[k], p[k + 1] - position[k + 1], p[k + 2] - position[k + 2]) <= 0.0401);
+});
+
 // ---------- La textura ----------
 
 /** Una tira de `n` cuadros en el suelo, dos triángulos cada uno. */
@@ -204,6 +357,47 @@ test("los triángulos vecinos se quedan con la misma foto si es casi igual de bu
   const rated = Uint32Array.from([...Array(12).keys()].flatMap((t) => (t === 4 ? [...note(1, 0.9, 0.5), ...note(0, 0.85, 0.5)] : t > 8 ? [...note(1, 0.9, 0.5), ...note(0, 0.1, 0.5)] : [...note(0, 0.9, 0.5), ...note(1, 0.5, 0.5)])));
   assert.deepEqual([...choose(rated, near3, 2)], [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1]);
   assert.equal(choose(new Uint32Array(48), near3, 2)[0], -1);
+  // La mejor no siempre viene primero.
+  assert.deepEqual([...choose(Uint32Array.from([...note(0, 0.2, 0.5), ...note(1, 0.9, 0.5)]), new Int32Array(3).fill(-1), 2)], [1]);
+  assert.deepEqual([...vertexNormals(smoothNormals(position, index, near3), index, position.length / 3)].slice(0, 4), [0, 0, 1, 0]);
+});
+
+test("la foto que ve otra cosa que las demás pierde", () => {
+  // La foto 0 es la que mejor ve, pero ahí tenía una hoja delante.
+  const rated = Uint32Array.from([...note(0, 0.9, 0.15), ...note(1, 0.6, 0.6), ...note(2, 0.5, 0.62), ...note(0, 0.9, 0.6), ...note(1, 0.6, 0.6), 0, 0]);
+  const near3 = new Int32Array(6).fill(-1);
+  assert.deepEqual([...choose(rated, near3, 3)], [0, 0]);
+  const fair = withoutGhosts(rated, 3, [1, 1, 1]);
+  assert.deepEqual([...choose(fair, near3, 3)], [1, 0]);
+  assert.deepEqual([...fair.subarray(6)], [...rated.subarray(6)], "con dos fotos no se sabe cuál es la rara");
+  // Una foto oscura entera no es una rara: ya viene pareja.
+  assert.deepEqual([...choose(withoutGhosts(Uint32Array.from([...note(0, 0.9, 0.3), ...note(1, 0.6, 0.6), ...note(2, 0.5, 0.6)]), 3, [2, 1, 1]), near3.subarray(3), 3)], [0]);
+});
+
+test("lo que nadie vio lleva un color suave entre los de sus lados", () => {
+  const { index } = strip(6);
+  const label = Int32Array.from([0, 0, -1, -1, -1, -1, -1, -1, -1, -1, 0, 0]);
+  const colors = new Float32Array(14 * 4);
+  // A la izquierda rojo y a la derecha azul, con pesos distintos.
+  for (const v of [0, 1, 2, 3]) colors.set([2, 0, 0, 2], v * 4);
+  for (const v of [10, 11, 12, 13]) colors.set([0, 0, 0.5, 0.5], v * 4);
+  const out = hiddenColors(colors, index, label);
+  const [red, blue] = [(c) => c >> 16, (c) => c & 255];
+  assert.equal(out[0], 0);
+  for (let t = 3; t < 10; t += 1) assert.ok(red(out[t]) <= red(out[t - 1]) && blue(out[t]) >= blue(out[t - 1]), "de rojo a azul sin saltos");
+  assert.ok(red(out[2]) > 180 && blue(out[9]) > 180 && Math.abs(red(out[5]) - blue(out[6])) < 60);
+  assert.equal(hiddenColors(new Float32Array(14 * 4), index, new Int32Array(12).fill(-1))[0], 0x808080);
+});
+
+test("un parche chico se junta con el de al lado si esa foto también lo ve bien", () => {
+  const { index } = strip(10);
+  const near3 = neighbours(index);
+  // En medio, dos triángulos que la foto 1 ve un poco mejor; al final, cuatro que la 0 no ve.
+  const rated = Uint32Array.from([...Array(20).keys()].flatMap((t) => (t > 15 ? [...note(1, 0.9, 0.5), 0, 0] : t === 8 || t === 9 ? [...note(1, 0.9, 0.5), ...note(0, 0.6, 0.5)] : [...note(0, 0.9, 0.5), ...note(1, 0.3, 0.5)])));
+  const label = Int32Array.from([...Array(20).keys()].map((t) => (t > 15 || t === 8 || t === 9 ? 1 : 0)));
+  assert.deepEqual([...joined(label, rated, near3, 2, 6)], [...Array(20).keys()].map((t) => (t > 15 ? 1 : 0)));
+  assert.deepEqual([...joined(label, rated, near3, 2, 2)], [...label], "los de dos o más se quedan");
+  assert.equal(joined(new Int32Array(20).fill(-1), rated, near3, 2)[3], -1);
 });
 
 test("una foto más oscura se aclara hasta igualar a la otra", () => {
@@ -225,30 +419,47 @@ test("los pedazos caben en el atlas sin encimarse y cada esquina cae en su sitio
   const near3 = neighbours(index);
   const label = Int32Array.from([0, 0, 0, 0, 1, 1, 1, 1, 1, 1, -1, -1]);
   const project = (photo, v) => [100 * photo + 10 * Math.floor(v / 2), 10 * (v % 2)];
-  const out = layout({ index, near: near3, label, project }, 256);
+  const colors = new Uint32Array(12).fill(0x204060);
+  colors[11] = 0xff8800;
+  const out = layout({ index, near: near3, label, project, colors }, 256);
   assert.equal(out.charts, 2);
-  // Deshaciendo la copia, cada esquina vuelve al sitio de la foto de donde salió.
+  // Cada esquina sabe de qué foto sale y de dónde, y en el atlas guarda las mismas distancias.
   for (let t = 0; t < 10; t += 1) {
+    const [o, ...rest] = [0, 1, 2].map((k) => out.index[t * 3 + k]);
     for (let e = t * 3; e < t * 3 + 3; e += 1) {
       const v = out.index[e];
       assert.equal(out.vertex[v], index[e]);
-      const [u, w] = [out.uv[v * 2] * 256, out.uv[v * 2 + 1] * 256];
-      const [x, y, wide, tall, px, py, pw, ph] = out.rects.get(label[t]);
+      assert.equal(out.photo[v], label[t] + 1);
+      const [x, y, px, py] = out.spots.subarray(v * 4, v * 4 + 4);
       const want = project(label[t], index[e]);
-      near(px + ((u - x) / wide) * pw, want[0], 0.01, "x en la foto");
-      near(py + ((w - y) / tall) * ph, want[1], 0.01, "y en la foto");
+      near(px, want[0], 0.01, "x en la foto");
+      near(py, want[1], 0.01, "y en la foto");
+      near(out.uv[v * 2] * 256, x, 0.01, "x en el atlas");
+      near(out.uv[v * 2 + 1] * 256, y, 0.01, "y en el atlas");
+    }
+    for (const v of rest) for (const c of [0, 1]) near(out.spots[v * 4 + c] - out.spots[o * 4 + c], (out.spots[v * 4 + 2 + c] - out.spots[o * 4 + 2 + c]) * out.scale, 0.01, "distancia");
+  }
+  assert.deepEqual([...out.lists].map(([photo, list]) => [photo, list.length]), [[0, 12], [1, 18]]);
+  // Los dos que nadie vio caen en el cuadrito de su color.
+  const { palette } = out;
+  for (const [t, color] of [[10, 0x204060], [11, 0xff8800]]) {
+    for (let e = t * 3; e < t * 3 + 3; e += 1) {
+      const v = out.index[e];
+      assert.equal(out.photo[v], 0);
+      const at = (Math.floor(out.uv[v * 2 + 1] * 256 - palette.y) * palette.side + Math.floor(out.uv[v * 2] * 256 - palette.x)) * 4;
+      assert.deepEqual([...palette.data.subarray(at, at + 3)], [color >> 16, (color >> 8) & 255, color & 255]);
     }
   }
-  // Los dos que nadie vio llevan un color de los de al lado.
-  for (let e = 30; e < 36; e += 1) assert.ok(out.uv[out.index[e] * 2] > 0);
 });
 
-test("de la alineación pasan solo las fotos alineadas, y la nube las señala por su lugar nuevo", () => {
+test("de la alineación pasan solo las fotos alineadas, cada una con su lente, y la nube las señala por su lugar nuevo", () => {
   const photos = [7, 8, 9].map((id) => ({ id, file: `f${id}`, camera: { width: 4032, height: 3024 } }));
   const pose = above(0, 0, 10);
-  const aligned = { photos: new Map([7, 9].map((id) => [id, { pose, by: 2 }])), lens: [1, 2, 3], cloud: { points: Float32Array.of(0, 0, 0, 1, 1, 1), start: [0, 2, 5], seenBy: [7, 9, 9, 8, 7] } };
+  // La 9 es un cuadro de video, sin posición: su tamaño sale del archivo.
+  photos[2] = { id: 9, file: "f9", camera: null, info: { width: 3840, height: 2160 } };
+  const aligned = { photos: new Map([[7, { pose, by: 2, lens: [1, 2, 3] }], [9, { pose, by: 2, lens: [4, 5, 6], loose: true }]]), cloud: { points: Float32Array.of(0, 0, 0, 1, 1, 1), start: [0, 2, 5], seenBy: [7, 9, 9, 8, 7] } };
   const job = denseJob(photos, aligned);
   assert.deepEqual(job.files, ["f7", "f9"]);
-  assert.deepEqual(job.dims, [2016, 1512]);
+  assert.deepEqual(job.cameras, [{ lens: [1, 2, 3], size: [2016, 1512], loose: false }, { lens: [4, 5, 6], size: [1920, 1080], loose: true }]);
   assert.deepEqual([job.cloud.start, job.cloud.photo], [[0, 2, 4], [0, 1, 1, 0]]);
 });

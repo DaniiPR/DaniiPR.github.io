@@ -5,6 +5,8 @@
 export const VIEWS = 8;
 /** Copias de la foto a mitad de tamaño: se empieza por la más chica, donde un techo liso todavía tiene algo que comparar. */
 const LEVELS = 4;
+/** Con 8 bits, las manchas leves de una pared pintada se pierden al reducir la foto. */
+const GRAY = "r16float";
 
 const COMMON = /* wgsl */ `
 struct View { a: vec4f, b: vec4f, c: vec4f }
@@ -12,6 +14,7 @@ struct Job {
   size: vec2i, stride: i32, level: f32,
   focal: f32, near: f32, far: f32, seed: u32,
   count: u32, color: u32, lo: f32, hi: f32,
+  grain: f32, none0: f32, none1: f32, none2: f32,
   views: array<View, ${VIEWS}>,
 }
 @group(0) @binding(0) var<uniform> job: Job;
@@ -105,7 +108,7 @@ fn compare(p: vec2i, plane: vec4f) -> f32 {
     let other = square / total - sum * sum;
     let joint = both / total - sum * mean;
     // Un poco de ruido supuesto: donde no hay nada que ver, ningún plano parece perfecto.
-    let e = clamp(1.0 - joint / sqrt((spread + 0.6) * (other + 0.6)), 0.0, 2.0);
+    let e = clamp(1.0 - joint / sqrt((spread + job.grain) * (other + job.grain)), 0.0, 2.0);
     if (e < best.x) { best = vec3f(e, best.xy); }
     else if (e < best.y) { best = vec3f(best.x, e, best.y); }
     else if (e < best.z) { best.z = e; }
@@ -286,6 +289,8 @@ struct Fuse { size: vec2i, focal: f32, trunc: f32, lo: f32, hi: f32, voxel: f32,
 @group(0) @binding(3) var<storage, read> list: array<u32>;
 @group(0) @binding(4) var<storage, read_write> cells: array<u32>;
 
+const DEEP = 4.0;
+
 fn depth(p: vec2i) -> f32 {
   let v = textureLoad(depths, clamp(p, vec2i(0), job.size - 1), 0).r;
   if (v == 0u) { return 0.0; }
@@ -303,7 +308,7 @@ fn fuse(@builtin(global_invocation_id) id: vec3u) {
   if (any(p < vec2i(0)) || any(p >= job.size)) { return; }
   let far = depth(p);
   let d = far - z;
-  if (far == 0.0 || d < -job.trunc) { return; }
+  if (far == 0.0 || d < -DEEP * job.trunc) { return; }
   if (d > job.trunc) {
     // Al lado de una orilla no se sabe bien de quién es el píxel: que un rayo que pasa rozando no se coma el borde del techo.
     for (var i = 0; i < 4; i++) {
@@ -314,7 +319,10 @@ fn fuse(@builtin(global_invocation_id) id: vec3u) {
   let at = brick * ${BRICK ** 3}u + q.x + ${BRICK}u * (q.y + ${BRICK}u * q.z);
   let old = unpack2x16float(cells[at]);
   // Lo visto de cerca es más fino.
-  let w = min(16.0, 100.0 / (z * z));
+  var w = min(16.0, 100.0 / (z * z));
+  // Más adentro de lo que se midió todavía es sólido, pero cada vez menos seguro: sin esto, a una pared lisa, donde las fotos no se
+  // ponen de acuerdo por unos centímetros, las pocas que se pasan de largo le abren un hueco.
+  if (d < -job.trunc) { w *= 0.7 * (DEEP + d / job.trunc) / (DEEP - 1.0); }
   cells[at] = pack2x16float(vec2f((old.x * old.y + clamp(d / job.trunc, -1.0, 1.0) * w) / (old.y + w), min(old.y + w, 60000.0)));
 }
 `;
@@ -331,12 +339,16 @@ fn squeeze(@builtin(global_invocation_id) id: vec3u) {
   var word = 0u;
   for (var i = 0u; i < 4u; i++) {
     let c = unpack2x16float(cells[at * 4u + i]);
-    let v = select(-128, i32(round(clamp(c.x, -1.0, 1.0) * 127.0)), c.y > least.x);
+    // Para saber que hay aire basta con menos fotos que para poner una superficie.
+    let v = select(-128, i32(round(clamp(c.x, -1.0, 1.0) * 127.0)), c.y > select(least.x, least.y, c.x > 0.9));
     word |= (u32(v) & 255u) << (8u * i);
   }
   out[at] = word;
 }
 `;
+
+/** Cuánto se achica la foto en colores que sirve para emparejar los tonos (dos veces: esta, y cuatro veces más). */
+const TINY = 4;
 
 /** Endereza la foto (le quita la curva del lente) y la reduce, y hace las copias más chicas. */
 const FLATTEN = /* wgsl */ `
@@ -356,6 +368,8 @@ fn tone(p: vec2f) -> f32 {
   let x = q.x * d + 2.0 * lens.p1 * q.x * q.y + lens.p2 * (r + 2.0 * q.x * q.x);
   let y = q.y * d + lens.p1 * (r + 2.0 * q.y * q.y) + 2.0 * lens.p2 * q.x * q.y;
   let at = vec2f((x * lens.f + lens.cx) / lens.w, (y * lens.f + lens.cy) / lens.h);
+  // Lo que la cámara no alcanzó a ver queda negro parejo, que no casa con nada.
+  if (any(at < vec2f(0.0)) || any(at > vec2f(1.0))) { return 0.0; }
   return dot(textureSampleLevel(photo, smooth_, at, 0.0).rgb, vec3f(0.299, 0.587, 0.114));
 }
 
@@ -363,6 +377,28 @@ fn tone(p: vec2f) -> f32 {
   var sum = 0.0;
   for (var i = 0; i < 9; i++) { sum += tone(p.xy + (vec2f(f32(i % 3), f32(i / 3)) - 1.0) / 3.0); }
   return vec4f(sum / 9.0);
+}
+
+/** La foto en colores, chica; transparente donde la cámara no vio. */
+@fragment fn shrink(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  var sum = vec4f(0.0);
+  for (var i = 0; i < 64; i++) {
+    let q = ((p.xy + (vec2f(f32(i % 8), f32(i / 8)) - 3.5) / 8.0) * ${TINY}.0 - 0.5 * lens.size) / lens.focal;
+    let r = dot(q, q);
+    let d = 1.0 + r * (lens.k1 + r * lens.k2);
+    let x = q.x * d + 2.0 * lens.p1 * q.x * q.y + lens.p2 * (r + 2.0 * q.x * q.x);
+    let y = q.y * d + lens.p1 * (r + 2.0 * q.y * q.y) + 2.0 * lens.p2 * q.x * q.y;
+    let at = vec2f((x * lens.f + lens.cx) / lens.w, (y * lens.f + lens.cy) / lens.h);
+    if (all(at > vec2f(0.0)) && all(at < vec2f(1.0))) { sum += vec4f(textureSampleLevel(photo, smooth_, at, 0.0).rgb, 1.0); }
+  }
+  return sum / 64.0;
+}
+
+@fragment fn quarter(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  let size = vec2f(textureDimensions(photo));
+  var sum = vec4f(0.0);
+  for (var i = 0; i < 16; i++) { sum += textureSampleLevel(photo, smooth_, (p.xy * 4.0 + (vec2f(f32(i % 4), f32(i / 4)) - 1.5) * 2.0) / size, 0.0); }
+  return sum / 16.0;
 }
 
 @fragment fn halve(@builtin(position) p: vec4f) -> @location(0) vec4f {
@@ -396,15 +432,17 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
   };
   const [stereo, packing, checking] = [compute(STEREO), compute(PACK), compute(CHECK)];
   const flattening = device.createShaderModule({ code: FLATTEN });
-  const draw = (entryPoint) => device.createRenderPipelineAsync({ layout: "auto", vertex: { module: flattening, entryPoint: "whole" }, fragment: { module: flattening, entryPoint, targets: [{ format: "r8unorm" }] }, primitive: { topology: "triangle-list" } });
-  const [start, enlarge, improve, pack, check, fusing, squeezing, flatten, halve] = await Promise.all([stereo("start"), stereo("enlarge"), stereo("improve"), packing("pack"), checking("check"), compute(FUSE)("fuse"), compute(SQUEEZE)("squeeze"), draw("flatten"), draw("halve")]);
+  const draw = (entryPoint, format = GRAY) => device.createRenderPipelineAsync({ layout: "auto", vertex: { module: flattening, entryPoint: "whole" }, fragment: { module: flattening, entryPoint, targets: [{ format }] }, primitive: { topology: "triangle-list" } });
+  const [start, enlarge, improve, pack, check, fusing, squeezing, flatten, halve, shrink, quarter] = await Promise.all([stereo("start"), stereo("enlarge"), stereo("improve"), packing("pack"), checking("check"), compute(FUSE)("fuse"), compute(SQUEEZE)("squeeze"), draw("flatten"), draw("halve"), draw("shrink", "rgba8unorm"), draw("quarter", "rgba8unorm")]);
 
-  const stack = device.createTexture({ size: [width, height, VIEWS + 1], mipLevelCount: LEVELS, format: "r8unorm", usage: T.TEXTURE_BINDING | T.COPY_DST });
+  const stack = device.createTexture({ size: [width, height, VIEWS + 1], mipLevelCount: LEVELS, format: GRAY, usage: T.TEXTURE_BINDING | T.COPY_DST });
   const deep = device.createTexture({ size: [width, height, VIEWS + 1], format: "r16uint", usage: T.TEXTURE_BINDING | T.COPY_DST });
   const planes = [0, 1].map(() => device.createBuffer({ size: width * height * 16, usage: B.STORAGE | B.COPY_SRC }));
   const costs = device.createBuffer({ size: width * height * 4, usage: B.STORAGE | B.COPY_SRC });
   const packed = device.createBuffer({ size: stride * height * 2, usage: B.STORAGE | B.COPY_SRC });
   const photos = new Map();
+  /** Cada foto en colores, 16 veces más chica: su tono sin los detalles. */
+  const tones = new Map();
   const depths = new Map();
   const checked = new Map();
   const spare = [];
@@ -414,33 +452,41 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
     device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: full }, [bitmap.width, bitmap.height]);
     const uniform = device.createBuffer({ size: 48, usage: B.UNIFORM | B.COPY_DST });
     device.queue.writeBuffer(uniform, 0, new Float32Array([width, height, focal, lens[3], lens[0], lens[1], lens[2], lens[4], lens[5], lens[6], w, h]));
-    const texture = device.createTexture({ size: [width, height], mipLevelCount: LEVELS, format: "r8unorm", usage: T.TEXTURE_BINDING | T.RENDER_ATTACHMENT | T.COPY_SRC });
+    const texture = device.createTexture({ size: [width, height], mipLevelCount: LEVELS, format: GRAY, usage: T.TEXTURE_BINDING | T.RENDER_ATTACHMENT | T.COPY_SRC });
     const encoder = device.createCommandEncoder();
-    for (let level = 0; level < LEVELS; level += 1) {
-      const pipeline = level ? halve : flatten;
-      const entries = [{ binding: 1, resource: level ? texture.createView({ baseMipLevel: level - 1, mipLevelCount: 1 }) : full.createView() }, { binding: 2, resource: smooth }];
-      if (!level) entries.push({ binding: 0, resource: { buffer: uniform } });
-      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: texture.createView({ baseMipLevel: level, mipLevelCount: 1 }), loadOp: "clear", storeOp: "store" }] });
+    const paint = (pipeline, from, to, withLens) => {
+      const entries = [{ binding: 1, resource: from }, { binding: 2, resource: smooth }];
+      if (withLens) entries.push({ binding: 0, resource: { buffer: uniform } });
+      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: to, loadOp: "clear", storeOp: "store" }] });
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries }));
       pass.draw(3);
       pass.end();
-    }
+    };
+    const mip = (level) => texture.createView({ baseMipLevel: level, mipLevelCount: 1 });
+    for (let level = 0; level < LEVELS; level += 1) paint(level ? halve : flatten, level ? mip(level - 1) : full.createView(), mip(level), !level);
+    const colors = (by) => device.createTexture({ size: [Math.ceil(width / by), Math.ceil(height / by)], format: "rgba8unorm", usage: T.TEXTURE_BINDING | T.RENDER_ATTACHMENT });
+    const [middle, tone] = [colors(TINY), colors(TINY * 4)];
+    paint(shrink, full.createView(), middle.createView(), true);
+    paint(quarter, middle.createView(), tone.createView(), false);
     device.queue.submit([encoder.finish()]);
+    middle.destroy();
+    tones.get(id)?.destroy();
+    tones.set(id, tone);
     full.destroy();
     uniform.destroy();
     photos.set(id, texture);
   }
 
   /** Los datos de una vuelta. `poses`: la foto y sus vecinas. */
-  function jobBuffer({ poses, level = 0, near = lo, far = hi, seed = 0, color = 0 }) {
-    const raw = new ArrayBuffer(48 + VIEWS * 48);
+  function jobBuffer({ poses, level = 0, near = lo, far = hi, seed = 0, color = 0, grain = 0.6 }) {
+    const raw = new ArrayBuffer(64 + VIEWS * 48);
     const [i, u, f] = [new Int32Array(raw), new Uint32Array(raw), new Float32Array(raw)];
     i.set([width >> level, height >> level, stride]);
     f.set([level, focal / 2 ** level, near, far], 3);
     u.set([seed, poses.length - 1, color], 7);
-    f.set([lo, hi], 10);
-    poses.slice(1).forEach((pose, k) => f.set(between(poses[0], pose), 12 + k * 12));
+    f.set([lo, hi, grain], 10);
+    poses.slice(1).forEach((pose, k) => f.set(between(poses[0], pose), 16 + k * 12));
     const buffer = device.createBuffer({ size: raw.byteLength, usage: B.UNIFORM | B.COPY_DST });
     device.queue.writeBuffer(buffer, 0, raw);
     spare.push(buffer);
@@ -465,8 +511,11 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
     for (const buffer of spare.splice(0)) buffer.destroy();
   };
 
-  /** Mide la foto `ids[0]` contra las demás, con lo que hay entre `near` y `far` metros. `poses`, en el mismo orden. */
-  async function measure(ids, poses, near, far, turns = [8, 4, 3, 2]) {
+  /**
+   * Mide la foto `ids[0]` contra las demás, con lo que hay entre `near` y `far` metros. `poses`, en el mismo orden; `grain`: el ruido
+   * que se le supone. Con menos, las manchas leves de una pared pintada alcanzan para medirla.
+   */
+  async function measure(ids, poses, near, far, grain = 0.6, turns = [8, 4, 3, 2]) {
     let encoder = device.createCommandEncoder();
     ids.forEach((id, layer) => {
       for (let level = 0; level < LEVELS; level += 1) encoder.copyTextureToTexture({ texture: photos.get(id), mipLevel: level }, { texture: stack, mipLevel: level, origin: [0, 0, layer] }, [width >> level, height >> level]);
@@ -477,7 +526,7 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
     const view = stack.createView({ dimension: "2d-array" });
     for (let level = LEVELS - 1; level >= 0; level -= 1) {
       const [w, h] = [width >> level, height >> level];
-      const common = (extra) => [[0, { buffer: jobBuffer({ poses, level, near, far, seed: seed++, ...extra }) }], [1, view], [2, smooth], [3, { buffer: planes[now] }], [4, { buffer: costs }]];
+      const common = (extra) => [[0, { buffer: jobBuffer({ poses, level, near, far, grain, seed: seed++, ...extra }) }], [1, view], [2, smooth], [3, { buffer: planes[now] }], [4, { buffer: costs }]];
       encoder = device.createCommandEncoder();
       if (level === LEVELS - 1) run(encoder, start, common(), w, h);
       else {
@@ -548,7 +597,7 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
   }
 
   function destroy() {
-    for (const list of [photos, depths, checked]) forget(list);
+    for (const list of [photos, tones, depths, checked]) forget(list);
     for (const b of [stack, deep, ...planes, costs, packed]) b.destroy();
   }
 
@@ -562,7 +611,7 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
     const back = device.createBuffer({ size: BATCH * BRICK ** 3, usage: B.MAP_READ | B.COPY_DST });
     const where = device.createBuffer({ size: BATCH * 16, usage: B.STORAGE | B.COPY_DST });
     const limit = device.createBuffer({ size: 16, usage: B.UNIFORM | B.COPY_DST });
-    device.queue.writeBuffer(limit, 0, new Float32Array([least, 0, 0, 0]));
+    device.queue.writeBuffer(limit, 0, new Float32Array([least, least * 0.4, 0, 0]));
     const half = (BRICK * voxel) / 2;
     const radius = half * Math.sqrt(3);
     const slope = Math.hypot(1, width / 2 / focal);
@@ -616,5 +665,5 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
     }
   }
 
-  return { setPhoto, measure, confirm, read, points, forget, destroy, fuse, photos, depths, checked, stride };
+  return { setPhoto, measure, confirm, read, points, forget, destroy, fuse, photos, tones, depths, checked, stride };
 }

@@ -22,7 +22,7 @@
     <link rel="stylesheet" href="styles.css?v=20261226a" />
     <link rel="stylesheet" href="ppk.css?v=20261226a" />
     <link rel="stylesheet" href="gcp.css?v=20261226d" />
-    <link rel="stylesheet" href="modelo.css?v=20261225a" />
+    <link rel="stylesheet" href="modelo.css?v=20261226f" />
   </head>
   <body class="ppk-page gcp-page modelo-page">
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -54,17 +54,45 @@
             <span class="ppk-n">1</span>
             <div class="ppk-step-body">
               <div class="ppk-step-title">Modelo 3D</div>
-              <p class="ppk-step-status" id="model-status">El GLB de Metashape con textura, o las fotos del vuelo.</p>
+              <p class="ppk-step-status" id="model-status">El GLB de Metashape con textura, o las fotos del vuelo. Si grabaste un video dándole la vuelta a la casa, añade sus capturas: con ellas salen las paredes y los árboles.</p>
               <div id="make-bar" class="gcp-bar" hidden><span></span></div>
               <div class="gcp-step-buttons">
                 <button id="photos-button" class="button primary small" type="button">Crear con fotos</button>
+                <button id="folder-button" class="button outline small" type="button">Crear con una carpeta</button>
                 <button id="model-button" class="button outline small" type="button">Escoger GLB</button>
                 <button id="make-cancel" class="button outline small" type="button" hidden>Cancelar</button>
-                <button id="keep-model" class="button outline small" type="button" hidden>Bajar el modelo</button>
+              </div>
+              <div id="made" class="modelo-made" hidden>
+                <div id="made-tools">
+                  <label class="field">
+                    <span>Bajar este modelo</span>
+                    <div class="select-box gcp-select">
+                      <select id="keep-limit">
+                        <option value="0">Completo</option>
+                        <option value="600000">Unos 600,000 triángulos</option>
+                        <option value="300000">Unos 300,000, para Solar Designer</option>
+                      </select>
+                    </div>
+                  </label>
+                  <div class="gcp-step-buttons">
+                    <button id="keep-model" class="button outline small" type="button">Bajar</button>
+                    <button id="lot-button" class="button outline small" type="button">Solo la casa, con más detalle</button>
+                    <button id="whole-button" class="button outline small" type="button" hidden>Volver al modelo entero</button>
+                  </div>
+                </div>
+                <div id="lot" hidden>
+                  <p class="ppk-step-status" id="lot-status" role="status"></p>
+                  <div class="gcp-step-buttons">
+                    <button id="lot-make" class="button primary small" type="button" disabled>Hacer esta parte</button>
+                    <button id="lot-undo" class="button outline small" type="button" disabled>Quitar la última</button>
+                    <button id="lot-cancel" class="button outline small" type="button">Dejarlo así</button>
+                  </div>
+                </div>
               </div>
             </div>
             <input id="model-file" type="file" accept=".glb,model/gltf-binary" hidden />
-            <input id="photos-file" type="file" accept=".jpg,.jpeg,image/jpeg" multiple hidden />
+            <input id="photos-file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" multiple hidden />
+            <input id="folder-file" type="file" webkitdirectory multiple hidden />
           </div>
 
           <div class="ppk-step" id="step-roof">
@@ -127,7 +155,7 @@
       <button id="drop" class="gcp-drop modelo-drop" type="button">
         <svg><use href="#i-cube" /></svg>
         <b>Arrastra aquí el modelo (.glb) o las fotos del vuelo</b>
-        <span>El GLB sale de Metashape con Exportar modelo > Binary glTF, con la textura. Con las fotos (.jpg), la página hace el modelo.</span>
+        <span>El GLB sale de Metashape con Exportar modelo > Binary glTF, con la textura. Con las fotos (.jpg) y las capturas de un video (.jpg o .png), o la carpeta donde están, la página hace el modelo.</span>
       </button>
       <div id="stage" class="modelo-stage" hidden>
         <div id="labels" class="modelo-labels"></div>
@@ -143,6 +171,6 @@
     <div id="toast" class="toast gcp-toast" role="status" hidden><span id="toast-text"></span></div>
     <div id="drop-veil" class="gcp-veil" hidden>Suelta el modelo o las fotos</div>
 
-    <script type="module" src="modelo-app.js?v=20261226d"></script>
+    <script type="module" src="modelo-app.js?v=20261226f"></script>
   </body>
 </html>
