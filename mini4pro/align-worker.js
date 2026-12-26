@@ -78,6 +78,17 @@ const jobs = {
       photo.close();
     }
   },
+  /** Un recorte de cada sitio, con bastante alrededor para reconocerlo: [{crop}]. */
+  async show({ file, spots }) {
+    const photo = await openPhoto(file);
+    try {
+      const out = [];
+      for (const { x, y, radius } of spots) out.push({ crop: await cropAround(photo, { x, y, center: { a: Math.max(9, radius * 2.5) } }) });
+      return out;
+    } finally {
+      photo.close();
+    }
+  },
   /** Mira en la foto cada sitio donde debería haber un blanco: {found: {x, y, center} o null, crop}. */
   async look({ file, spots, inverted, clockwise }) {
     const photo = await openPhoto(file);

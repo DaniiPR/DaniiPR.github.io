@@ -31,8 +31,8 @@ import {
 } from "./gcp-photos.js?v=20261226b";
 import { CoordinateFile } from "./coordinate-file.js?v=20261226a";
 import { setupPrint } from "./gcp-print.js?v=20261226b";
-import { createViewer } from "./gcp-viewer.js?v=20261226b";
-import { alignable, alignPhotos, camerasOf, isHidden, lookFor, missingTargets, placeTargets, toCamerasCsv, unplaced, whereIn } from "./gcp-align.js?v=20261226d";
+import { createViewer } from "./gcp-viewer.js?v=20261226d";
+import { alignable, alignPhotos, camerasOf, isHidden, lookFor, missingTargets, placeTargets, possibleTargets, showSpots, toCamerasCsv, unplaced, whereIn } from "./gcp-align.js?v=20261226d";
 
 const LOCALE = "es-PR";
 const $ = (id) => document.getElementById(id);
@@ -65,7 +65,10 @@ const state = {
   search: null,
   /** Mientras se alinean las fotos: {stop()}. */
   aligning: null,
-  /** Las fotos alineadas: lo de alignPhotos, más `asked`, los sitios donde se buscó un blanco y no se ve claro. */
+  /**
+   * Las fotos alineadas: lo de alignPhotos, más `asked`, los sitios donde se buscó un blanco y no se ve claro, y `possible`, los
+   * de las fotos sin GPS, donde sale muy chiquito para leerlo y hay que confirmarlo a mano.
+   */
   aligned: null,
   reviewShown: REVIEW_PAGE,
   /** Hay cambios a mano sin descargar. */
@@ -202,7 +205,7 @@ async function addPhotos(items) {
     state.photos.push(...batch);
   }
   setPicking(false);
-  state.aligned = null;
+  forgetAligned();
   update();
 }
 
@@ -340,6 +343,11 @@ function takeResult(photo, result) {
 
 const withUrl = (crop) => ({ ...crop, url: URL.createObjectURL(crop.blob) });
 const dropCrop = (r) => r.crop && URL.revokeObjectURL(r.crop.url);
+
+function forgetAligned() {
+  state.aligned?.possible.forEach(dropCrop);
+  state.aligned = null;
+}
 
 function stopSearch() {
   const search = state.search;
@@ -925,8 +933,13 @@ function updateAlign({ placed, problems }) {
   if (all) parts.push(loose ? `De las ${number(all)} sin GPS, como las capturas de video, ya se sabe dónde estaba el dron y hacia dónde miraba en ${number(loose)}` : `No se pudo saber dónde se tomó ninguna de las ${number(all)} sin GPS`);
   parts.push(added ? `Se ${added === 1 ? "añadió" : "añadieron"} ${plural(added, "lectura", "lecturas")}` : placed.size ? "No se añadió ninguna lectura" : "Hace falta leer cada blanco en dos fotos para saber dónde está");
   if (asked.length) parts.push(`En ${plural(asked.length, "sitio más debería haber un blanco y no se ve claro", "sitios más debería haber un blanco y no se ve claro")}`);
+  const possible = possibleSites(taken);
+  if (possible.length) parts.push(`En ${plural(new Set(possible.map((m) => m.photo.id)).size, "foto sin GPS está marcado", "fotos sin GPS está marcado")} el sitio posible de cada blanco, para confirmarlo a mano`);
   setStep("step-align", `${parts.join(". ")}.`, "done");
 }
+
+/** Los sitios posibles en las fotos sin GPS que todavía no tienen lectura. `i` es su puesto en la lista completa. */
+const possibleSites = (taken) => (state.aligned?.possible ?? []).map((m, i) => ({ ...m, i })).filter((m) => !taken.has(`${m.photo.id} ${m.target}`));
 
 $("align-button").addEventListener("click", async () => {
   if (state.aligning || state.search) return;
@@ -944,7 +957,8 @@ $("align-button").addEventListener("click", async () => {
     update();
     const aligned = await state.aligning.promise;
     if (!aligned) return;
-    state.aligned = { ...aligned, asked: [], added: 0 };
+    forgetAligned();
+    state.aligned = { ...aligned, asked: [], possible: [], added: 0 };
     const { problems, placed } = judge();
     // Donde ya hay una lectura de ese número, aunque esté por revisar, no se busca otra.
     const taken = takenSites(problems);
@@ -958,7 +972,17 @@ $("align-button").addEventListener("click", async () => {
       state.readings.push({ target: m.target, x, y, center, ring, axes, evidence: ALIGNED, reason: null, crop: withUrl(m.crop), id: nextId++, photoId: m.photo.id, photo: m.photo.name, confirmed: false, auto: true, aligned: true });
       state.aligned.added += 1;
     }
-    state.aligned.asked = looked.filter((q) => !q.found && !isHidden(aligned, q, placed));
+    const without = (photo) => aligned.photos.get(photo.id)?.loose;
+    state.aligned.asked = looked.filter((q) => !q.found && !without(q.photo) && !isHidden(aligned, q, placed));
+    const again = judge();
+    const done = takenSites(again.problems);
+    const spots = possibleTargets(aligned, loose, again.placed, (id, target) => done.has(`${id} ${target}`));
+    if (spots.length) {
+      show("Marcando el sitio posible de cada blanco en las fotos sin GPS", 0);
+      state.aligning = showSpots(spots, { onProgress: (part) => show("Marcando el sitio posible de cada blanco en las fotos sin GPS", part) });
+      if (!(await state.aligning.promise)) return;
+      state.aligned.possible = spots.filter((m) => m.crop).map((m) => ({ ...m, crop: withUrl(m.crop) }));
+    }
     toast(state.aligned.added ? `Listo: ${plural(state.aligned.added, "lectura nueva", "lecturas nuevas")}.` : "Listo: las fotos están alineadas.");
   } catch (error) {
     console.error(error);
@@ -1133,6 +1157,7 @@ function updateTargets({ here, problems, confidence, items }) {
     byTarget.get(r.target).push(r);
   }
   const targets = [...byTarget.keys()].sort((a, b) => a - b);
+  const possible = possibleSites(taken);
   $("targets").hidden = !targets.length;
   $("targets-count").textContent = number(targets.length);
   setCards(
@@ -1161,6 +1186,7 @@ function updateTargets({ here, problems, confidence, items }) {
             )
             .join("")}</div>
           ${unclearHtml(t, taken)}
+          ${possibleHtml(t, possible)}
         </article>`,
       };
     }),
@@ -1197,7 +1223,25 @@ function unclearHtml(target, taken) {
     .map((m) => `<button class="button outline small" type="button" data-asked="${m.i}" title="${escape(m.photo.name)}">${escape(shortName(m.photo.name))}</button>`)
     .join("")}</div></details>`;
 }
+/** Las fotos sin GPS donde debería salir el blanco, con su recorte: al tocar una se abre en ese sitio para confirmarlo. */
+function possibleHtml(target, possible) {
+  const list = possible.filter((m) => m.target === target);
+  if (!list.length) return "";
+  return `<details class="gcp-unclear"><summary>Sitio posible en ${plural(list.length, "foto", "fotos")} sin GPS, por confirmar</summary><div class="gcp-crops gcp-possible">${list
+    .map((m) => {
+      const [x, y] = [((m.x - m.crop.x0) / m.crop.side) * 100, ((m.y - m.crop.y0) / m.crop.side) * 100];
+      const ring = `<circle cx="${x}" cy="${y}" r="15" stroke-dasharray="6 5" />`;
+      return `<figure><button class="gcp-crop-button" type="button" data-possible="${m.i}" aria-label="Confirmar el ${target} en ${escape(m.photo.name)}"><img src="${m.crop.url}" alt="" draggable="false" /><svg class="gcp-mark" viewBox="0 0 100 100"><g class="halo">${ring}</g><g>${ring}</g></svg></button><figcaption title="${escape(m.photo.name)}">${escape(shortName(m.photo.name))}</figcaption></figure>`;
+    })
+    .join("")}</div></details>`;
+}
 $("target-cards").addEventListener("click", (event) => {
+  const possible = event.target.closest("[data-possible]");
+  if (possible) {
+    const { photo, target, x, y } = state.aligned.possible[Number(possible.dataset.possible)];
+    viewer.open(photo, { id: null, target, x, y, center: null, ring: null, axes: null });
+    return;
+  }
   const asked = event.target.closest("[data-asked]");
   if (asked) {
     const { photo, target, x, y, radius } = state.aligned.asked[Number(asked.dataset.asked)];
@@ -1233,6 +1277,8 @@ function updatePhotoList({ problems, items }) {
   const pending = new Map(state.photos.map((p) => [p.id, new Set()]));
   for (const { r, all } of items) for (const one of all) pending.get(one.photoId)?.add(r.target);
   const numbers = (set) => [...set].sort((a, b) => a - b);
+  const possible = new Map();
+  for (const m of possibleSites(takenSites(problems))) possible.set(m.photo.id, [...(possible.get(m.photo.id) ?? []), m.target]);
   setCards(
     $("photo-list"),
     state.photos.map((p) => {
@@ -1243,6 +1289,7 @@ function updatePhotoList({ problems, items }) {
       else if (p.status === "nueva") text = `<span>${state.search ? "En espera" : "Sin mirar"}</span>`;
       else text = found.length ? `<span class="found">${found.join(", ")}</span>` : review.size ? "" : `<span>Ninguno</span>`;
       if (review.size) text += `<span class="missing">Por revisar: ${numbers(review).join(", ")}</span>`;
+      if (possible.has(p.id)) text += `<span class="possible">Sitio posible: ${numbers(possible.get(p.id)).join(", ")}</span>`;
       return { key: `${p.id}`, html: `<button class="gcp-photo" type="button" data-id="${p.id}"><b>${escape(p.name)}</b>${text}</button>` };
     }),
   );
@@ -1260,6 +1307,7 @@ const marksOf = (photo) => state.readings.filter((r) => r.photoId === photo.id &
 const viewer = createViewer({
   photos: () => state.photos,
   readingsOf: marksOf,
+  possibleIn: (photo) => possibleSites(takenSites(latest.problems)).filter((m) => m.photo === photo),
   nameOf: (target) => pointsByTarget(latest.here).get(target)?.name ?? null,
   options: () => ({ inverted: state.inverted, clockwise: state.clockwise }),
   remove: removeReading,

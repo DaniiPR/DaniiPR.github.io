@@ -64,6 +64,9 @@ si mirara hacia abajo, se compara con los puntos de las fotos ya alineadas y de 
 juntas, cada clase de cámara con su propio lente. Si dañan lo que ya estaba bien, se dejan fuera. En la vista 3D cada cámara es una
 pirámide que se abre hacia donde miraba, y «Cámaras» baja la lista en un CSV: posición, altura sobre el despegue y los tres
 ángulos (pitch -90 es hacia abajo). Hacen falta por lo menos cinco fotos con GPS del mismo sitio.
+En esas fotos el blanco sale muy chiquito para leerlo solo, así que la página marca el sitio posible de cada uno, con su recorte,
+y no cuenta como lectura hasta que se confirma a mano. No propone los que quedan tapados por algo que esté en la nube de puntos;
+las hojas de un árbol a veces se le escapan.
 
 `mini4pro/hyperlapse.html` arma un video acelerado con las fotos de una órbita o de unos waypoints de hyperlapse: las
 ordena, quita el temblor y los saltos de luz, y da un MP4 en 1080p o 4K. El video lo hace el propio navegador

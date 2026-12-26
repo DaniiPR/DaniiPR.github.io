@@ -6,7 +6,7 @@ import { findFeatures } from "../align-features.js";
 import { anglesOf, arrange, comparePhotos, heightsOf, intersect, lookDown, mainGroup, pairsOf, poseOf, probesOf, project, reachOf, solve, trusted, unproject } from "../align.js";
 import { landmarksOf, locate, planFit } from "../align-locate.js";
 import { pyramids } from "../align-view.js";
-import { camerasOf, isHidden, missingTargets, placeTargets, toCamerasCsv, unplaced, whereIn } from "../gcp-align.js";
+import { camerasOf, isHidden, missingTargets, placeTargets, possibleTargets, toCamerasCsv, unplaced, whereIn } from "../gcp-align.js";
 
 const [WIDTH, HEIGHT, FOCAL] = [2016, 1512, 1484.8];
 const LENS = [FOCAL, WIDTH / 2, HEIGHT / 2, 0.0625, -0.049, 0, 0];
@@ -279,6 +279,25 @@ test("para ubicar se usan las que no dicen dónde se tomaron, del tamaño que m�
   const photos = [{ id: 1, camera: { known: true }, info: { width: 4032, height: 3024 } }, frame(2), frame(3), frame(4, { width: 1200, height: 900 }), frame(5, { width: 200, height: 100 }), frame(6, null), frame(7, undefined, { status: "error" })];
   assert.deepEqual(unplaced(photos).map((p) => p.id), [2, 3]);
   assert.deepEqual(unplaced([photos[0]]), []);
+});
+
+test("propone el sitio de cada blanco en las fotos sin GPS, aunque salga muy chiquito, y no donde algo lo tapa", () => {
+  const info = { width: 3840, height: 2160 };
+  const frames = orbit.map((pose, i) => ({ id: 100 + i, info }));
+  const cloud = (points) => ({ points, start: Array.from({ length: points.length / 3 + 1 }, (_, i) => i), seenBy: Array(points.length / 3).fill(1) });
+  const view = (points) => ({ photos: new Map([[1, { pose: world.real[12], by: 2, lens: LENS, loose: false }], ...orbit.map((pose, i) => [100 + i, { pose, by: 2, lens: VIDEO, loose: true }])]), cloud: cloud(points) });
+  // Un círculo de 1.5 cm de radio sale de unos 2 px: no se puede leer, pero se sabe dónde está.
+  const targets = new Map([[31, { place: [2, 1, -2], size: 0.015 }]]);
+  const photos = [{ id: 1, info: camera }, ...frames, { id: 200, info }];
+  const open = possibleTargets(view([]), photos, targets, (id) => id === 103);
+  assert.deepEqual(open.map((m) => m.photo.id), [100, 101, 102, 104, 105, 106, 107], "ni la que traía GPS, ni la que ya se leyó, ni la que no se alineó");
+  const p = project(orbit[0], VIDEO, [2, 1, -2]);
+  assert.ok(Math.hypot(open[0].x - p[0] * 2, open[0].y - p[1] * 2) < 1e-6 && open[0].radius < 3.5);
+  assert.equal(whereIn(view([]), frames[0], targets.get(31)), null, "para leerlo sigue siendo muy chiquito");
+  // Un tanque entre el blanco y el primer cuadro.
+  const { C } = orbit[0];
+  const tank = Array.from({ length: 5 }, (_, i) => [0, 1, 2].map((k) => [2, 1, -2][k] + (C[k] - [2, 1, -2][k]) * (0.2 + i * 0.01))).flat();
+  assert.deepEqual(possibleTargets(view(tank), photos, targets, () => false).map((m) => m.photo.id), [101, 102, 103, 104, 105, 106, 107]);
 });
 
 test("la lista de cámaras dice dónde estaba el dron y hacia dónde miraba", () => {

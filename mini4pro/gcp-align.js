@@ -278,15 +278,18 @@ export function placeTargets(aligned, readings) {
 
 const depth = ({ R, C }, [x, y, z]) => R[6] * (x - C[0]) + R[7] * (y - C[1]) + R[8] * (z - C[2]);
 
-/** Dónde sale un sitio en una foto, en píxeles de la original: {x, y, radius} o null si queda fuera o se ve muy chiquito. */
-export function whereIn(aligned, photo, { place, size }) {
+/**
+ * Dónde sale un sitio en una foto, en píxeles de la original: {x, y, radius} o null si queda fuera o si el círculo se ve de menos
+ * de `least` píxeles de radio.
+ */
+export function whereIn(aligned, photo, { place, size }, least = 3.5) {
   const entry = aligned.photos.get(photo.id);
   const p = entry && project(entry.pose, entry.lens, place);
   if (!p) return null;
   const [x, y] = [p[0] * entry.by, p[1] * entry.by];
   const radius = ((size ?? 0.04) * entry.lens[0] * entry.by) / depth(entry.pose, place);
   const edge = radius * 3.6;
-  if (x < edge || y < edge || x > photo.info.width - edge || y > photo.info.height - edge || radius < 3.5) return null;
+  if (x < edge || y < edge || x > photo.info.width - edge || y > photo.info.height - edge || radius < least) return null;
   return { x, y, radius };
 }
 
@@ -312,17 +315,46 @@ export function isHidden(aligned, { photo, target }, targets) {
   const { points, start, seenBy } = aligned.cloud;
   const [u, v] = project(pose, lens, place);
   const far = depth(pose, place);
+  // Hacia el blanco, para saltar sin más cuentas lo que queda lejos de ese rayo.
+  const { C } = pose;
+  const long = Math.hypot(place[0] - C[0], place[1] - C[1], place[2] - C[2]);
+  const [dx, dy, dz] = [0, 1, 2].map((k) => (place[k] - C[k]) / long);
+  const wide = (120 / lens[0]) ** 2;
   const out = [0, 0];
   let before = 0;
   const own = [];
   for (let p = 0; p * 3 < points.length; p += 1) {
+    const [x, y, z] = [points[p * 3] - C[0], points[p * 3 + 1] - C[1], points[p * 3 + 2] - C[2]];
+    const along = x * dx + y * dy + z * dz;
+    if (along <= 0 || x * x + y * y + z * z > along * along * (1 + wide)) continue;
     const at = [points[p * 3], points[p * 3 + 1], points[p * 3 + 2]];
     if (!project(pose, lens, at, out) || Math.hypot(out[0] - u, out[1] - v) > 60) continue;
-    const front = depth(pose, at) < far - 1;
+    // Lo tapa si queda por delante y a la altura del rayo. En una foto inclinada, el mismo techo del blanco también tiene partes más
+    // cerca de la cámara, pero quedan por debajo.
+    const front = depth(pose, at) < far - 1 && at[2] - place[2] > (long - along) * -dz * 0.5;
     if (front) before += 1;
     for (let o = start[p]; o < start[p + 1]; o += 1) if (seenBy[o] === photo.id) own.push(front);
   }
   return own.length >= 2 ? own.filter(Boolean).length > own.length / 2 : before >= 3;
+}
+
+/** En las fotos sin GPS el blanco casi siempre sale muy chiquito para leerlo; con este radio (px) todavía se distingue. */
+const SMALLEST = 1.5;
+
+/**
+ * El sitio posible de cada blanco en las fotos que no traían GPS, para confirmarlo a mano: [{photo, target, x, y, radius}]. Deja
+ * fuera los que quedan tapados y los que ya tienen lectura (`has(photoId, target)`).
+ */
+export function possibleTargets(aligned, photos, targets, has) {
+  const out = [];
+  for (const photo of photos) {
+    if (!aligned.photos.get(photo.id)?.loose) continue;
+    for (const [target, spot] of targets) {
+      const at = has(photo.id, target) ? null : whereIn(aligned, photo, spot, SMALLEST);
+      if (at && !isHidden(aligned, { photo, target }, targets)) out.push({ photo, target, ...at });
+    }
+  }
+  return out;
 }
 
 /**
@@ -353,14 +385,20 @@ export function toCamerasCsv(cameras) {
 }
 
 /** Busca esos sitios en las fotos originales: a cada uno le añade {found, crop, code}. */
-export function lookFor(missing, { inverted, clockwise, onProgress = () => {} }) {
+export const lookFor = (missing, { inverted, clockwise, onProgress }) => visit(missing, { task: "look", inverted, clockwise }, onProgress);
+
+/** Recorta la foto alrededor de cada sitio, para enseñarlo: a cada uno le añade {crop}. */
+export const showSpots = (spots, { onProgress } = {}) => visit(spots, { task: "show" }, onProgress);
+
+/** Manda a los hilos los sitios de cada foto y a cada uno le añade lo que contesten. */
+function visit(missing, task, onProgress = () => {}) {
   const byPhoto = [...new Set(missing.map((m) => m.photo))].map((photo) => missing.filter((m) => m.photo === photo));
   const crew = createCrew(Math.max(1, Math.min((navigator.hardwareConcurrency || 4) - 2, 6)));
   let done = 0;
   const promise = crew
     .all(
       byPhoto.length,
-      (i) => ({ task: "look", file: byPhoto[i][0].photo.file, inverted, clockwise, spots: byPhoto[i].map(({ target, x, y, radius }) => ({ target, x, y, radius })) }),
+      (i) => ({ ...task, file: byPhoto[i][0].photo.file, spots: byPhoto[i].map(({ target, x, y, radius }) => ({ target, x, y, radius })) }),
       (result, i) => {
         byPhoto[i].forEach((m, k) => Object.assign(m, { found: null, crop: null, code: false }, result?.[k]));
         done += 1;

@@ -10,10 +10,12 @@ const PREVIEW = 2048;
 /** Lado del pedazo de foto donde se busca el círculo al tocar (px). */
 const SNAP_AREA = 640;
 const MARK = "#ffd60a";
+/** Los sitios posibles, del color con que la nube dibuja las cámaras sin GPS. */
+const GUESS = "#ff7ac6";
 
 /**
- * `page`: lo que la ventana necesita de la página: photos(), readingsOf(foto), nameOf(número),
- * options(), save(foto, lectura), remove(id) y toast(texto).
+ * `page`: lo que la ventana necesita de la página: photos(), readingsOf(foto), possibleIn(foto) (los sitios
+ * posibles de los blancos que no se han marcado: [{target, x, y}]), nameOf(número), options(), save(foto, lectura), remove(id) y toast(texto).
  */
 export function createViewer(page) {
   const dialog = $("viewer");
@@ -128,6 +130,7 @@ export function createViewer(page) {
       if (x1 > x0 && y1 > y0) ctx.drawImage(pixels.source, x0, y0, x1 - x0, y1 - y0, x, y, (x1 - x0) * view.scale, (y1 - y0) * view.scale);
     }
     for (const r of page.readingsOf(shown.photo)) if (r.id !== draft?.id) mark(r, r.target, "#ffffff");
+    for (const m of page.possibleIn(shown.photo)) if (m.target !== draft?.target) guess(m);
     if (draft) mark(draft, draft.target, MARK);
   }
 
@@ -167,6 +170,17 @@ export function createViewer(page) {
     }
     stroke(color);
     if (target) label(String(target), sx + a + 6, sy - 6, color);
+  }
+
+  /** Un sitio posible: un círculo a rayas, para que no parezca una lectura. */
+  function guess({ x, y, target }) {
+    const [sx, sy] = toScreen(x, y);
+    ctx.beginPath();
+    ctx.arc(sx, sy, 14, 0, Math.PI * 2);
+    ctx.setLineDash([5, 4]);
+    stroke(GUESS);
+    ctx.setLineDash([]);
+    label(`${target}`, sx + 20, sy - 6, GUESS);
   }
 
   new ResizeObserver(() => dialog.open && draw()).observe(canvas);
@@ -232,6 +246,14 @@ export function createViewer(page) {
     const same = page.readingsOf(photo).find((r) => r.id !== draft?.id && Math.hypot(r.x - x, r.y - y) < Math.max(r.center?.a ?? 0, 10 / view.scale));
     if (same) {
       draft = { ...same };
+      refresh();
+      draw();
+      return;
+    }
+    // Tocar un sitio posible lo propone tal cual, ya con su número.
+    const near = page.possibleIn(photo).find((m) => m.target !== draft?.target && Math.hypot(m.x - x, m.y - y) < 14 / view.scale);
+    if (near && !draft) {
+      draft = { id: null, target: near.target, x: near.x, y: near.y, center: null, ring: null, axes: null };
       refresh();
       draw();
       return;
