@@ -3,8 +3,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { findFeatures } from "../align-features.js";
-import { arrange, comparePhotos, heightsOf, intersect, lookDown, mainGroup, pairsOf, poseOf, probesOf, project, reachOf, solve, trusted, unproject } from "../align.js";
-import { isHidden, missingTargets, placeTargets, whereIn } from "../gcp-align.js";
+import { anglesOf, arrange, comparePhotos, heightsOf, intersect, lookDown, mainGroup, pairsOf, poseOf, probesOf, project, reachOf, solve, trusted, unproject } from "../align.js";
+import { landmarksOf, locate, planFit } from "../align-locate.js";
+import { pyramids } from "../align-view.js";
+import { camerasOf, isHidden, missingTargets, placeTargets, possibleTargets, toCamerasCsv, unplaced, whereIn } from "../gcp-align.js";
 
 const [WIDTH, HEIGHT, FOCAL] = [2016, 1512, 1484.8];
 const LENS = [FOCAL, WIDTH / 2, HEIGHT / 2, 0.0625, -0.049, 0, 0];
@@ -40,17 +42,17 @@ function scene({ tilted = false } = {}) {
   }
   const seen = photos.map((photo, i) => {
     const list = [];
-    for (const { at, code } of spots) {
+    for (const [spot, { at, code }] of spots.entries()) {
       const p = project(real[i], LENS, at);
-      if (p && p[0] > 4 && p[1] > 4 && p[0] < WIDTH - 4 && p[1] < HEIGHT - 4) list.push({ x: p[0] + (random() - 0.5) * 0.4, y: p[1] + (random() - 0.5) * 0.4, code, tall: real[i].C[2] - at[2] });
+      if (p && p[0] > 4 && p[1] > 4 && p[0] < WIDTH - 4 && p[1] < HEIGHT - 4) list.push({ spot, x: p[0] + (random() - 0.5) * 0.4, y: p[1] + (random() - 0.5) * 0.4, code, tall: real[i].C[2] - at[2] });
     }
     const plain = { count: list.length, x: Float32Array.from(list, (f) => f.x), y: Float32Array.from(list, (f) => f.y), size: Float32Array.from(list, (f) => 30 / f.tall), angle: new Float32Array(list.length), code: new Uint8Array(list.length * 128) };
     // El giro de cada punto se ve según hacia dónde mira la foto.
     plain.angle.fill(real[i].R[1] > 0.5 || real[i].R[0] < 0 ? Math.PI : 0);
     list.forEach((f, k) => f.code.forEach((v, o) => (plain.code[k * 128 + o] = Math.round(v))));
-    return { count: plain.count, x: plain.x, y: plain.y, plain: { ...plain, width: WIDTH, height: HEIGHT, pose: poseOf(photo), lens: LENS, from: 0 }, down: null };
+    return { spots: list.map((f) => f.spot), count: plain.count, x: plain.x, y: plain.y, plain: { ...plain, width: WIDTH, height: HEIGHT, pose: poseOf(photo), lens: LENS, from: 0 }, down: null };
   });
-  return { photos, real, seen };
+  return { photos, real, seen, spots };
 }
 
 /** Todo el camino, como lo hace gcp-align.js pero sin hilos. */
@@ -71,7 +73,7 @@ const world = scene();
 const result = align(world);
 
 /** Las poses alineadas, como las guarda la página, con fotos de 4032 de ancho. */
-const aligned = { photos: new Map(result.out.poses.map((pose, i) => [i, { pose, by: 2 }])), lens: result.out.lens, cloud: { points: result.out.points } };
+const aligned = { photos: new Map(result.out.poses.map((pose, i) => [i, { pose, by: 2, lens: result.out.lenses[0], loose: i === 3 }])), origin: [10, 20], cloud: { points: result.out.points } };
 const camera = { width: WIDTH * 2, height: HEIGHT * 2 };
 
 test("resuelve sistemas de cualquier tamaño, también los que no caen justos en un bloque", () => {
@@ -128,7 +130,7 @@ test("un grupo de fotos que no se une a las demás no cuenta como alineado", () 
 
 test("dice dónde falta cada blanco, y una lectura mala no mueve el sitio", () => {
   const target = [2, 1, -2];
-  const photos = world.real.map((_, id) => ({ id, camera }));
+  const photos = world.real.map((_, id) => ({ id, info: camera }));
   const all = photos.flatMap(({ id }) => {
     const p = project(world.real[id], LENS, target);
     return p && p[0] > 60 && p[1] > 60 && p[0] < WIDTH - 60 && p[1] < HEIGHT - 60 ? [{ id: id + 1, photoId: id, target: 31, x: p[0] * 2, y: p[1] * 2, center: { a: 12 } }] : [];
@@ -150,7 +152,7 @@ test("dice dónde falta cada blanco, y una lectura mala no mueve el sitio", () =
 test("sabe si un techo más alto tapa el blanco", () => {
   const pose = poseOf({ center: [0, 0, 12], yaw: 0, pitch: -90 });
   const roof = Float64Array.from([-0.1, 0, 0.1, 0, -0.1, 0.1].flatMap((d) => [3 + d, d, 3]));
-  const view = (points, seenBy = [2, 2, 2, 2, 2, 2]) => ({ photos: new Map([[1, { pose, by: 2 }]]), lens: LENS, cloud: { points, start: [...seenBy.keys(), seenBy.length], seenBy } });
+  const view = (points, seenBy = [2, 2, 2, 2, 2, 2]) => ({ photos: new Map([[1, { pose, by: 2, lens: LENS }]]), cloud: { points, start: [...seenBy.keys(), seenBy.length], seenBy } });
   // El rayo que pasa por el techo sigue hasta el blanco, 6 m más abajo.
   const targets = new Map([[5, { place: [5, 0, -3], size: 0.04 }]]);
   const spot = { photo: { id: 1 }, target: 5 };
@@ -171,6 +173,154 @@ test("la vista desde arriba de una foto inclinada vuelve a sus mismos píxeles",
   const real = project(pose, lens, place);
   assert.ok(Math.hypot(back[0] - real[0], back[1] - real[1]) < 0.05);
   assert.equal(lookDown(gray, 504, 378, poseOf({ center: [0, 0, 20], pitch: -90 }), lens), null, "la que ya mira hacia abajo no hace falta");
+});
+
+/** Cuadros de un video en órbita sobre la misma escena: otra cámara, inclinada, y sin GPS. */
+const VIDEO = [1410, 960, 540, 0.061, -0.05, 0, 0];
+const orbit = Array.from({ length: 8 }, (_, i) => {
+  const turn = (i * Math.PI) / 4;
+  return poseOf({ center: [-16 * Math.sin(turn), -16 * Math.cos(turn), 13], yaw: (turn * 180) / Math.PI, pitch: -45 });
+});
+/** Lo que ve cada cuadro: [{spot, x, y}]. */
+function filmed(pose, random) {
+  return world.spots.flatMap(({ at }, spot) => {
+    const p = project(pose, VIDEO, at);
+    return p && p[0] > 4 && p[1] > 4 && p[0] < 1916 && p[1] < 1076 ? [{ spot, x: p[0] + (random() - 0.5) * 0.4, y: p[1] + (random() - 0.5) * 0.4 }] : [];
+  });
+}
+
+test("de la pose salen los ángulos con que se hizo", () => {
+  for (const [yaw, pitch, roll] of [[30, -35, 2], [-170, -60, -1.5], [90, -10, 0]]) {
+    const a = anglesOf(poseOf({ center: [0, 0, 0], yaw, pitch, roll }));
+    assert.ok(Math.abs(a.yaw - yaw) < 1e-6 && Math.abs(a.pitch - pitch) < 1e-6 && Math.abs(a.roll - roll) < 1e-6, JSON.stringify(a));
+  }
+  const down = anglesOf(poseOf({ center: [0, 0, 0], yaw: 120, pitch: -90 }));
+  assert.ok(Math.abs(down.yaw - 120) < 1e-6 && Math.abs(down.pitch + 90) < 1e-6);
+});
+
+test("el calce desde arriba sale aunque la mitad de los pares esté mal", () => {
+  const random = dice(5);
+  const [c, s] = [Math.cos(0.7) * 18, Math.sin(0.7) * 18];
+  const pairs = Array.from({ length: 60 }, (_, i) => {
+    const [x, y] = [random() * 2 - 1, random() * 2 - 1];
+    return i % 2 ? [x, y, random() * 40, random() * 40] : [x, y, c * x - s * y + 5, s * x + c * y - 3];
+  });
+  const plan = planFit(pairs);
+  assert.ok(plan.count >= 30);
+  assert.ok(Math.abs(plan.tall - 18) < 0.01 && Math.abs(plan.turn - 0.7) < 0.001 && Math.abs(plan.x - 5) < 0.01 && Math.abs(plan.y + 3) < 0.01);
+  assert.equal(planFit(pairs.slice(0, 5)), null, "con tan pocos no se sabe");
+});
+
+test("ubica un cuadro de video que no dice dónde se tomó", () => {
+  const random = dice(21);
+  const landmarks = landmarksOf(result.out, world.seen, 6000);
+  assert.ok(landmarks.count > 1000 && Math.abs(landmarks.ground + 6) < 0.5, `${landmarks.count} puntos, suelo a ${landmarks.ground}`);
+  const [width, height] = [1920, 1080];
+  const gray = new Uint8Array(width * height).fill(120);
+  const guess = [1400, 960, 540, 0, 0, 0, 0];
+  const tilted = poseOf({ center: [0, 0, 0], pitch: -40 });
+  const view = lookDown(gray, width, height, tilted, guess);
+  // En vez de buscar esquinas en una foto de verdad, da los puntos de la escena donde caen en la vista desde arriba.
+  const list = filmed(orbit[1], random).flatMap(({ spot, x, y }) => {
+    const [a, b] = unproject(guess, x, y);
+    const p = project({ R: view.pose.R, C: [0, 0, 0] }, view.lens, [0, 1, 2].map((k) => tilted.R[k] * a + tilted.R[3 + k] * b + tilted.R[6 + k]));
+    return p && p[0] > 0 && p[1] > 0 && p[0] < view.width && p[1] < view.height ? [{ spot, x: p[0], y: p[1] }] : [];
+  });
+  const seen = { count: list.length, x: Float32Array.from(list, (f) => f.x), y: Float32Array.from(list, (f) => f.y), code: new Uint8Array(list.length * 128) };
+  list.forEach((f, k) => world.spots[f.spot].code.forEach((v, o) => (seen.code[k * 128 + o] = Math.round(v))));
+  const found = locate(gray, width, height, landmarks, () => seen, { pitches: [-40], lens: Float64Array.from(guess) });
+  assert.ok(found, "lo encuentra");
+  const off = Math.hypot(...found.pose.C.map((v, k) => v - orbit[1].C[k]));
+  // Contra la escena alineada, que también puede quedar corrida unos centímetros.
+  assert.ok(off < 0.6, `a ${off.toFixed(2)} m`);
+  const [is, was] = [anglesOf(found.pose), anglesOf(orbit[1])];
+  assert.ok(Math.abs(is.yaw - was.yaw) < 1.5 && Math.abs(is.pitch - was.pitch) < 1.5, JSON.stringify([is, was]));
+  // Sin nada que se parezca, dice que no sabe.
+  const nothing = { ...seen, code: Uint8Array.from(seen.code, () => Math.floor(random() * 90)) };
+  assert.equal(locate(gray, width, height, landmarks, () => nothing, { pitches: [-40] }), null);
+});
+
+test("los cuadros de video se ajustan con su propio lente, sin dañar las fotos", () => {
+  const random = dice(33);
+  const n = world.photos.length;
+  const frames = orbit.map((pose) => filmed(pose, random));
+  const photos = [
+    ...world.photos.map((p, i) => ({ ...p, pose: result.out.poses[i] })),
+    // Lo que da la ubicación: medio metro y un grado de error.
+    ...orbit.map((pose, i) => {
+      const { yaw, pitch } = anglesOf(pose);
+      const center = [...pose.C].map((v) => v + (random() - 0.5) * 0.6);
+      return { center, width: 1920, height: 1080, focal: 1400, video: true, pose: poseOf({ center, yaw: yaw + (i % 2 ? 1 : -1), pitch: pitch + 0.7 }) };
+    }),
+  ];
+  const all = [...world.seen.map((f) => ({ count: f.count, x: f.x, y: f.y, spots: f.spots })), ...frames.map((l) => ({ count: l.length, x: Float32Array.from(l, (f) => f.x), y: Float32Array.from(l, (f) => f.y), spots: l.map((f) => f.spot) }))];
+  const pairs = [...result.pairs];
+  const index = all.map((f) => new Map(f.spots.map((s, i) => [s, i])));
+  for (let k = n; k < all.length; k += 1) {
+    for (let j = 0; j < k; j += 1) {
+      // Uno de cada tres puntos que ven los dos: en la vida real no se reconocen todos.
+      const list = all[k].spots.flatMap((s, i) => (s % 3 === 0 && index[j].has(s) ? [index[j].get(s), i] : []));
+      if (list.length > 40) pairs.push({ a: j, b: k, list: Uint32Array.from(list) });
+    }
+  }
+  const out = arrange({ photos, seen: all, pairs, model: "FC8482", lenses: [result.out.lenses[0], Float64Array.of(1400, 960, 540, 0, 0, 0, 0)] });
+  assert.deepEqual([...out.camera], [...Array(n).fill(0), ...Array(8).fill(1)]);
+  assert.ok(out.joined.every((v) => v === 1), "todas quedan unidas");
+  assert.ok(out.error < 0.4, `error de ${out.error} px`);
+  assert.ok(Math.abs(out.lenses[1][0] - VIDEO[0]) < 8, `foco del video ${out.lenses[1][0]}`);
+  assert.ok(Math.abs(out.lenses[0][0] - FOCAL) < 8, `foco de las fotos ${out.lenses[0][0]}`);
+  const between = (a, b) => Math.hypot(...a.map((v, k) => v - b[k]));
+  // Todo puede quedar corrido entero: cuenta la distancia de cada cuadro a las fotos.
+  for (let k = 0; k < 8; k += 1) for (let j = 0; j < n; j += 6) assert.ok(Math.abs(between([...out.poses[n + k].C], out.poses[j].C) - between([...orbit[k].C], world.real[j].C)) < 0.15);
+});
+
+test("para ubicar se usan las que no dicen dónde se tomaron, del tamaño que más se repite", () => {
+  const frame = (id, info = { width: 3840, height: 2160 }, more = {}) => ({ id, camera: null, info, status: "nueva", ...more });
+  const photos = [{ id: 1, camera: { known: true }, info: { width: 4032, height: 3024 } }, frame(2), frame(3), frame(4, { width: 1200, height: 900 }), frame(5, { width: 200, height: 100 }), frame(6, null), frame(7, undefined, { status: "error" })];
+  assert.deepEqual(unplaced(photos).map((p) => p.id), [2, 3]);
+  assert.deepEqual(unplaced([photos[0]]), []);
+});
+
+test("propone el sitio de cada blanco en las fotos sin GPS, aunque salga muy chiquito, y no donde algo lo tapa", () => {
+  const info = { width: 3840, height: 2160 };
+  const frames = orbit.map((pose, i) => ({ id: 100 + i, info }));
+  const cloud = (points) => ({ points, start: Array.from({ length: points.length / 3 + 1 }, (_, i) => i), seenBy: Array(points.length / 3).fill(1) });
+  const view = (points) => ({ photos: new Map([[1, { pose: world.real[12], by: 2, lens: LENS, loose: false }], ...orbit.map((pose, i) => [100 + i, { pose, by: 2, lens: VIDEO, loose: true }])]), cloud: cloud(points) });
+  // Un círculo de 1.5 cm de radio sale de unos 2 px: no se puede leer, pero se sabe dónde está.
+  const targets = new Map([[31, { place: [2, 1, -2], size: 0.015 }]]);
+  const photos = [{ id: 1, info: camera }, ...frames, { id: 200, info }];
+  const open = possibleTargets(view([]), photos, targets, (id) => id === 103);
+  assert.deepEqual(open.map((m) => m.photo.id), [100, 101, 102, 104, 105, 106, 107], "ni la que traía GPS, ni la que ya se leyó, ni la que no se alineó");
+  const p = project(orbit[0], VIDEO, [2, 1, -2]);
+  assert.ok(Math.hypot(open[0].x - p[0] * 2, open[0].y - p[1] * 2) < 1e-6 && open[0].radius < 3.5);
+  assert.equal(whereIn(view([]), frames[0], targets.get(31)), null, "para leerlo sigue siendo muy chiquito");
+  // Un tanque entre el blanco y el primer cuadro.
+  const { C } = orbit[0];
+  const tank = Array.from({ length: 5 }, (_, i) => [0, 1, 2].map((k) => [2, 1, -2][k] + (C[k] - [2, 1, -2][k]) * (0.2 + i * 0.01))).flat();
+  assert.deepEqual(possibleTargets(view(tank), photos, targets, () => false).map((m) => m.photo.id), [101, 102, 103, 104, 105, 106, 107]);
+});
+
+test("la lista de cámaras dice dónde estaba el dron y hacia dónde miraba", () => {
+  const photos = [...world.photos.keys()].map((id) => ({ id, name: `foto, ${id}.JPG`, folder: id === 3 ? "video 1" : undefined }));
+  const cameras = camerasOf(aligned, [...photos, { id: 999, name: "sin alinear.JPG" }]);
+  assert.equal(cameras.length, photos.length);
+  const { lat, lon, altitude, yaw, pitch } = cameras[24];
+  const [x, y, z] = result.out.poses[24].C;
+  assert.ok(Math.abs((lat - 10) * 111195 - y) < 0.01 && Math.abs((lon - 20) * 111195 * Math.cos((10 * Math.PI) / 180) - x) < 0.01);
+  assert.ok(altitude === z && Math.abs(pitch + 90) < 2 && Math.abs(yaw) < 3, `${yaw} ${pitch}`);
+  const lines = toCamerasCsv(cameras).trim().split("\n");
+  assert.equal(lines[0], "photo,folder,lat,lon,altitude,yaw,pitch,roll,gps");
+  assert.ok(lines[1].startsWith('"foto, 0.JPG",,') && lines[1].endsWith(",si"));
+  assert.ok(lines[4].startsWith('"foto, 3.JPG",video 1,') && lines[4].endsWith(",no"));
+});
+
+test("cada cámara se dibuja como una pirámide que se abre hacia donde mira", () => {
+  const lines = pyramids([{ pose: poseOf({ center: [1, 2, 10], yaw: 0, pitch: -90 }), lens: [1000, 500, 250, 0, 0, 0, 0] }], 2);
+  assert.equal(lines.length, 8 * 2 * 3);
+  const corners = [0, 1, 2, 3].map((i) => [...lines.slice(i * 12 + 3, i * 12 + 6)]);
+  assert.deepEqual([...lines.slice(0, 3)], [1, 2, 10], "la punta está en el dron");
+  assert.ok(corners.every((c) => Math.abs(c[2] - 8) < 1e-6), "la base queda 2 m más abajo");
+  assert.ok(Math.abs(Math.max(...corners.map((c) => c[0])) - 2) < 1e-6 && Math.abs(Math.max(...corners.map((c) => c[1])) - 2.5) < 1e-6);
 });
 
 test("encuentra las mismas esquinas en una foto corrida y girada", () => {

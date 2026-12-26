@@ -488,6 +488,10 @@
   color: var(--warn);
 }
 
+.gcp-photo .possible {
+  color: var(--text-2);
+}
+
 .gcp-photo .bad {
   color: var(--danger);
 }
@@ -866,6 +870,16 @@
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 8px;
+}
+
+/* Los recortes de los sitios posibles: en rejilla, como los de las lecturas. */
+.gcp-unclear .gcp-possible {
+  display: grid;
+  gap: 10px;
+}
+
+.gcp-possible .gcp-mark g:last-child {
+  stroke: #ff7ac6;
 }
 
 .gcp-cloud {

@@ -1,7 +1,8 @@
 // Las partes pesadas de alinear las fotos, en otros hilos: leer los puntos de cada foto, comparar dos fotos, ajustar todas y
 // buscar un blanco donde debería estar. El orden lo lleva gcp-align.js.
 import { findFeatures } from "./align-features.js?v=20261226b";
-import { arrange, comparePhotos, heightsOf, readFeatures, trusted } from "./align.js?v=20261226c";
+import { locate } from "./align-locate.js?v=20261226d";
+import { arrange, comparePhotos, heightsOf, readFeatures, trusted } from "./align.js?v=20261226d";
 import { centerNear, detectTargets } from "./cct.js?v=20261226a";
 import { cropAround, openPhoto } from "./photo-pixels.js?v=20261226b";
 
@@ -60,6 +61,33 @@ const jobs = {
   },
   arrange({ task, ...work }) {
     return arrange({ ...work, progress: (part) => self.postMessage({ progress: part }) });
+  },
+  /** De dónde se tomó una foto sin GPS, y sus detalles: {pose, lens, inside, pitch, seen} o null si no se sabe. */
+  async locate({ file, by, width, height, landmarks, pitches }) {
+    const photo = await openPhoto(file);
+    try {
+      if (photo.width !== width || photo.height !== height) throw new Error("la foto no mide lo que dice");
+      const [w, h] = [Math.floor(width / by), Math.floor(height / by)];
+      const gray = shrink(await photo.gray(), width, height, by);
+      const found = locate(gray, w, h, landmarks, findFeatures, { pitches });
+      if (!found) return null;
+      const seen = readFeatures(gray, w, h, found.pose, found.lens, findFeatures);
+      seen.color = colorsAt(photo.source, width, height, { ...seen, shrunk: by });
+      return { ...found, seen };
+    } finally {
+      photo.close();
+    }
+  },
+  /** Un recorte de cada sitio, con bastante alrededor para reconocerlo: [{crop}]. */
+  async show({ file, spots }) {
+    const photo = await openPhoto(file);
+    try {
+      const out = [];
+      for (const { x, y, radius } of spots) out.push({ crop: await cropAround(photo, { x, y, center: { a: Math.max(9, radius * 2.5) } }) });
+      return out;
+    } finally {
+      photo.close();
+    }
   },
   /** Mira en la foto cada sitio donde debería haber un blanco: {found: {x, y, center} o null, crop}. */
   async look({ file, spots, inverted, clockwise }) {
