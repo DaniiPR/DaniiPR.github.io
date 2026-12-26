@@ -1,9 +1,9 @@
 // Cálculos de misiones: los mismos que la app del teléfono (mission/Planner.kt y Geo.kt).
 // Los puntos son [latitud, longitud]; las distancias en metros, velocidades en m/s y ángulos en grados.
-import { CLEARANCE, cellsOf, centeredPhotos, coveredArea, freePieces, linker, minimumPiece, orderCells } from "./exclusions.js?v=20261225z";
-import { LAST_TIME, cleanFolder, folderMoveOf } from "./folders.js?v=20261225z";
-import { hyperlapseTools, slowestSpeed } from "./hyperlapse.js?v=20261225z";
-import { waypointTools } from "./waypoints.js?v=20261225z";
+import { CLEARANCE, cellsOf, centeredPhotos, coveredArea, freePieces, linker, minimumPiece, orderCells } from "./exclusions.js?v=20261226a";
+import { LAST_TIME, cleanFolder, folderMoveOf } from "./folders.js?v=20261226a";
+import { hyperlapseTools, slowestSpeed } from "./hyperlapse.js?v=20261226a";
+import { waypointTools } from "./waypoints.js?v=20261226a";
 
 const EARTH_RADIUS = 6371000;
 const METERS_PER_DEG = 111320;

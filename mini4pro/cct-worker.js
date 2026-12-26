@@ -1,7 +1,7 @@
 // Busca los blancos de una foto en otro hilo, para que la página no se trabe. La foto entra como archivo y
 // salen las lecturas con su recorte; los píxeles no pasan de un hilo a otro.
-import { detectTargets } from "./cct.js?v=20261225z";
-import { cropAround, openPhoto } from "./photo-pixels.js?v=20261225z";
+import { detectTargets } from "./cct.js?v=20261226a";
+import { cropAround, openPhoto } from "./photo-pixels.js?v=20261226a";
 
 /** Lo dudoso que se mira de cada foto, lo más parecido a un blanco primero. Si vale o no lo dice judgeReadings. */
 const MAX_DOUBTS = 8;

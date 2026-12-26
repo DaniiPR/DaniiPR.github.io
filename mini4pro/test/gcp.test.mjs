@@ -9,6 +9,7 @@ import {
   TO_REVIEW,
   dotForGsd,
   expectedPixel,
+  isPhoto,
   jpegInfo,
   judgeReadings,
   judgeWork,
@@ -23,6 +24,7 @@ import {
   photoCamera,
   photoSites,
   pixelGround,
+  pngInfo,
   printSheets,
   sameObject,
   targetFromName,
@@ -32,6 +34,7 @@ import {
   toReadingsCsv,
   unrotatedHead,
   weighReadings,
+  withoutCopies,
 } from "../gcp-photos.js";
 import { sheetSvg } from "../gcp-print.js";
 import { MapPlanner, PhotoCoverage, droneCamera } from "../planner.js";
@@ -193,6 +196,33 @@ test("lee del JPEG el tamaño, el giro, la lente y el XMP de DJI", () => {
   assert.equal(photoCamera(info, null, 0.7), null);
   // Un archivo cortado no la rompe.
   for (let n = 0; n < head.byteLength; n += 7) jpegInfo(head.slice(0, n));
+});
+
+test("abre también los PNG, que son los cuadros sacados de un video", () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x0f, 0, 0, 0, 0x08, 0x70, 8, 2, 0, 0, 0]);
+  const info = pngInfo(png.buffer);
+  assert.deepEqual([info.width, info.height, info.orientation, info.xmp], [3840, 2160, 1, ""]);
+  assert.equal(pngInfo(new Uint8Array(40).buffer), null);
+  assert.equal(pngInfo(png.buffer.slice(0, 20)), null);
+  assert.equal(jpegInfo(png.buffer), null);
+  assert.deepEqual(["a.JPG", "b.jpeg", "frame000010.png", "._a.JPG", "a.DNG", "rsmeta.db", "a.MP4"].filter(isPhoto), ["a.JPG", "b.jpeg", "frame000010.png"]);
+});
+
+test("una foto copiada en otra subcarpeta entra una sola vez, y dos distintas con el mismo nombre se quedan", async () => {
+  const bytes = (seed) => Uint8Array.from({ length: 200000 }, (_, i) => (i * seed) % 251);
+  const item = (folder, name, seed, lastModified = 1) => ({ folder, file: new File([bytes(seed)], name, { lastModified }) });
+  const first = item("Obra", "DJI_0001.JPG", 3);
+  const list = [
+    first,
+    item("Obra/PPK", "DJI_0001.JPG", 3),
+    // Copiada otro día: cambia la fecha, no lo que trae.
+    item("Obra/copia", "DJI_0001.JPG", 3, 2),
+    item("Obra/video 1", "frame000001.png", 5),
+    item("Obra/video 2", "frame000001.png", 7, 2),
+  ];
+  assert.deepEqual((await withoutCopies(list)).map((i) => i.folder), ["Obra", "Obra/video 1", "Obra/video 2"]);
+  assert.deepEqual((await withoutCopies(list, [first])).map((i) => i.folder), ["Obra/video 1", "Obra/video 2"]);
+  assert.deepEqual(await withoutCopies(list, list), []);
 });
 
 test("sabe en qué píxel debería salir un punto, y de vuelta", () => {

@@ -1,7 +1,7 @@
 // La capa del mapa con los límites de altura de la FAA: la cuadrícula coloreada según el techo, con
 // el número en cada celda. Va en un lienzo debajo de las rutas y no recibe clics, así que no estorba
 // al editar. Donde faltan los datos lo dice, para que un lugar vacío no parezca libre.
-import { FaaCeiling, FaaTiles, faaDateText } from "./faa.js?v=20261225z";
+import { FaaCeiling, FaaTiles, faaDateText } from "./faa.js?v=20261226a";
 
 const LAYER_KEY = "mini4pro.faaLayer";
 /** Más lejos que esto las celdas no se distinguen y la consulta sería enorme. */

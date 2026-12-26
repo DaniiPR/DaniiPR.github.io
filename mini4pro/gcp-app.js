@@ -1,8 +1,8 @@
 // La pantalla de la página de blancos: escoger las fotos y las coordenadas, buscar los blancos en otros hilos,
 // revisar lo leído y descargarlo. La lectura está en cct.js, los cálculos en gcp-photos.js, la ventana de
 // la foto en gcp-viewer.js y las hojas para imprimir en gcp-print.js.
-import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261225z";
-import { codeOf, mirrorTarget } from "./cct.js?v=20261225z";
+import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261226a";
+import { codeOf, mirrorTarget } from "./cct.js?v=20261226a";
 import {
   DROPPED,
   GEOGRAPHIC,
@@ -10,6 +10,7 @@ import {
   MIN_PHOTOS,
   READ,
   TO_REVIEW,
+  isPhoto,
   jpegInfo,
   judgeWork,
   missionsWithPoints,
@@ -18,6 +19,7 @@ import {
   parseNumbers,
   parsePoints,
   photoCamera,
+  pngInfo,
   pointsByTarget,
   sameObject,
   skippedNumbers,
@@ -25,10 +27,11 @@ import {
   targetsAround,
   toOdmList,
   toReadingsCsv,
-} from "./gcp-photos.js?v=20261225z";
-import { CoordinateFile } from "./coordinate-file.js?v=20261225z";
-import { setupPrint } from "./gcp-print.js?v=20261225z";
-import { createViewer } from "./gcp-viewer.js?v=20261225z";
+  withoutCopies,
+} from "./gcp-photos.js?v=20261226a";
+import { CoordinateFile } from "./coordinate-file.js?v=20261226a";
+import { setupPrint } from "./gcp-print.js?v=20261226a";
+import { createViewer } from "./gcp-viewer.js?v=20261226a";
 
 const LOCALE = "es-PR";
 const $ = (id) => document.getElementById(id);
@@ -39,7 +42,7 @@ const REVIEW_PAGE = 12;
 const LENS = MINI_4_PRO.focalLengthMm / MINI_4_PRO.sensorWidthMm;
 
 const state = {
-  /** [{id, name, file, info, camera, status: nueva | lista | error, error, megapixels}] */
+  /** [{id, name, file, folder, info, camera, status: nueva | lista | error, error, megapixels}] */
   photos: [],
   /**
    * Todo lo que parece un blanco: [{id, photoId, photo, target, x, y, center, ring, axes, evidence, reason, crop, confirmed,
@@ -70,7 +73,7 @@ const plural = (n, one, many) => `${number(n)} ${n === 1 ? one : many}`;
 const escape = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 /** El nombre que cabe debajo de un recorte: en los del dron lo que cambia va al final, después de la fecha y la hora. */
-const shortName = (name) => name.replace(/\.jpe?g$/i, "").replace(/^DJI_\d{14}_/, "DJI…");
+const shortName = (name) => name.replace(/\.(jpe?g|png)$/i, "").replace(/^DJI_\d{14}_/, "DJI…");
 
 let toastTimer = null;
 function toast(message, { error = false, undo = null } = {}) {
@@ -121,20 +124,21 @@ $("folder-button").addEventListener("click", () => $("folder-file").click());
 $("drop").addEventListener("click", () => $("photos-file").click());
 for (const id of ["photos-file", "folder-file"]) {
   $(id).addEventListener("change", (event) => {
-    const files = [...event.target.files];
+    // Con «Carpeta» el navegador da también lo que hay en las subcarpetas.
+    const items = [...event.target.files].map((file) => ({ file, folder: file.webkitRelativePath.split("/").slice(0, -1).join("/") }));
     event.target.value = "";
-    addPhotos(files);
+    addPhotos(items);
   });
 }
 
-/** Lo soltado sobre la página: archivos sueltos o carpetas, que se recorren enteras. */
+/** Lo soltado sobre la página: archivos sueltos o carpetas, que se recorren enteras. [{file, folder}] */
 async function droppedFiles(transfer) {
   const entries = [...transfer.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
-  if (!entries.length) return [...transfer.files];
-  const files = [];
-  const walk = async (entry) => {
+  if (!entries.length) return [...transfer.files].map((file) => ({ file, folder: "" }));
+  const items = [];
+  const walk = async (entry, folder) => {
     if (entry.isFile) {
-      files.push(await new Promise((ok, fail) => entry.file(ok, fail)));
+      items.push({ file: await new Promise((ok, fail) => entry.file(ok, fail)), folder });
       return;
     }
     const reader = entry.createReader();
@@ -142,11 +146,11 @@ async function droppedFiles(transfer) {
     for (;;) {
       const batch = await new Promise((ok, fail) => reader.readEntries(ok, fail));
       if (!batch.length) break;
-      for (const e of batch) await walk(e);
+      for (const e of batch) await walk(e, folder ? `${folder}/${entry.name}` : entry.name);
     }
   };
-  for (const e of entries) await walk(e);
-  return files;
+  for (const e of entries) await walk(e, "");
+  return items;
 }
 
 const carriesFiles = (event) => event.dataTransfer?.types.includes("Files");
@@ -162,27 +166,31 @@ addEventListener("drop", async (event) => {
   if (!carriesFiles(event)) return;
   event.preventDefault();
   $("drop-veil").hidden = true;
-  const files = await droppedFiles(event.dataTransfer);
-  const tables = files.filter((f) => /\.(csv|txt)$/i.test(f.name));
-  if (tables.length === 1 && files.length === 1) loadCsv(tables[0]);
-  else addPhotos(files);
+  const items = await droppedFiles(event.dataTransfer);
+  if (items.length === 1 && /\.(csv|txt)$/i.test(items[0].file.name)) loadCsv(items[0].file);
+  else addPhotos(items);
 });
 
-async function addPhotos(files) {
-  if (!files.length) return;
+/** Añade las fotos de `items` ([{file, folder}]) que no estén ya. */
+async function addPhotos(items) {
+  if (!items.length) return;
   if (state.search) {
     toast("Espera a que termine la búsqueda para añadir fotos.", { error: true });
     return;
   }
-  const seen = new Set(state.photos.map((p) => `${p.name}|${p.file.size}|${p.file.lastModified}`));
-  const fresh = files.filter((f) => /\.jpe?g$/i.test(f.name) && !f.name.startsWith("._") && !seen.has(`${f.name}|${f.size}|${f.lastModified}`));
-  if (!fresh.length) {
-    const jpg = files.some((f) => /\.jpe?g$/i.test(f.name));
-    toast(jpg ? "Esas fotos ya estaban." : "Ahí no hay fotos JPG. Las DNG no se pueden leer: usa las JPG del mismo vuelo.", { error: !jpg });
+  const photos = items.filter(({ file }) => isPhoto(file.name));
+  if (!photos.length) {
+    toast("Ahí no hay fotos JPG ni PNG. Las DNG no se pueden leer: usa las JPG del mismo vuelo.", { error: true });
     return;
   }
-  fresh.sort((a, b) => a.name.localeCompare(b.name, "en"));
+  photos.sort((a, b) => a.folder.localeCompare(b.folder, "en") || a.file.name.localeCompare(b.file.name, "en"));
   setPicking(true);
+  const fresh = await withoutCopies(photos, state.photos);
+  if (!fresh.length) {
+    setPicking(false);
+    toast("Esas fotos ya estaban.");
+    return;
+  }
   for (let i = 0; i < fresh.length; i += 8) {
     setStep("step-photos", `Mirando ${number(Math.min(i + 8, fresh.length))} de ${plural(fresh.length, "foto", "fotos")}…`);
     const batch = await Promise.all(fresh.slice(i, i + 8).map(readPhoto));
@@ -197,10 +205,11 @@ const setPicking = (busy) => {
 };
 
 /** Los datos de una foto: solo se lee el comienzo del archivo. */
-async function readPhoto(file) {
-  const photo = { id: nextId++, name: file.name, file, info: null, pose: null, camera: null, status: "nueva", error: "" };
+async function readPhoto({ file, folder }) {
+  const photo = { id: nextId++, name: file.name, file, folder, info: null, pose: null, camera: null, status: "nueva", error: "" };
   try {
-    photo.info = jpegInfo(await file.slice(0, HEAD_BYTES).arrayBuffer());
+    const head = await file.slice(0, HEAD_BYTES).arrayBuffer();
+    photo.info = jpegInfo(head) ?? pngInfo(head);
     photo.pose = photo.info ? PhotoCoverage.fromXmp(photo.info.xmp) : null;
     photo.camera = photoCamera(photo.info, photo.pose, LENS);
   } catch {
@@ -266,7 +275,7 @@ function startSearch(photos) {
 }
 
 function startWorker(search) {
-  const worker = new Worker(new URL("./cct-worker.js?v=20261225z", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./cct-worker.js?v=20261226a", import.meta.url), { type: "module" });
   let photo = null;
   const finish = (result) => {
     if (state.search !== search) return;
@@ -725,6 +734,8 @@ function updatePhotosStep() {
   const sizes = [...new Set(state.photos.map((p) => Math.floor(megapixels(p))))].sort((a, b) => b - a);
   const placed = state.photos.filter((p) => p.camera?.known).length;
   const parts = [plural(n, "foto", "fotos"), sizes.length === 1 ? `${sizes[0]} MP` : `de ${sizes[sizes.length - 1]} a ${sizes[0]} MP`];
+  const folders = new Set(state.photos.map((p) => p.folder)).size;
+  if (folders > 1) parts[0] += ` de ${number(folders)} carpetas`;
   if (!placed) parts.push("sin la posición del dron");
   else if (placed < n) parts.push(`${number(placed)} con la posición del dron`);
   setStep("step-photos", parts.join(" · "), "done");
@@ -757,7 +768,7 @@ function warningActions(warning, { sites }) {
 /** De qué trabajo son las fotos de un sitio: su carpeta o, si no se sabe, su fecha. */
 function siteName(site) {
   const photos = state.photos.filter((p) => site.photos.has(p.name));
-  const folders = new Set(photos.map((p) => p.file.webkitRelativePath?.split("/").at(-2) ?? ""));
+  const folders = new Set(photos.map((p) => p.folder.split("/").at(-1)));
   const [folder] = folders;
   if (folders.size === 1 && folder) return ` de «${folder}»`;
   const days = new Set(photos.map((p) => /^DJI_(\d{4})(\d\d)(\d\d)\d{6}_/.exec(p.name)?.slice(1).join("-") ?? ""));

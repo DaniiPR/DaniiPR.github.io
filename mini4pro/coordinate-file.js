@@ -7,7 +7,7 @@
  * hay una manera de que caigan en Puerto Rico o cerca de la misión. En parte de la isla el norte y el
  * este del State Plane se parecen y las dos sirven: ahí queda ambiguous, y la pantalla lo pregunta.
  */
-import { Geodesy, US_FOOT, coordinateSystem } from "./geodesy.js?v=20261225z";
+import { Geodesy, US_FOOT, coordinateSystem } from "./geodesy.js?v=20261226a";
 
 /** Hasta cuántos puntos se leen de un archivo. */
 export const MAX_POINTS = 500;
