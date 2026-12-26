@@ -5,7 +5,7 @@
  *
  * Los bloques salen de FlightActions (planner.js); aquí solo se dibujan.
  */
-import { formatDuration, num } from "./planner.js?v=20261225z";
+import { formatDuration, num } from "./planner.js?v=20261226a";
 
 const SVG = "http://www.w3.org/2000/svg";
 /** Cada cuántos segundos puede ir una marca de la regla, y el sitio que necesita su texto. */

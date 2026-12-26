@@ -1,6 +1,6 @@
 // Abre una foto y da sus píxeles en gris sin llenar la memoria. Lo usan los Web Workers que buscan los blancos
 // (cct-worker.js) y la ventana de la foto (gcp-app.js).
-import { HEAD_BYTES, jpegInfo, unrotatedHead } from "./gcp-photos.js?v=20261225z";
+import { HEAD_BYTES, jpegInfo, pngInfo, unrotatedHead } from "./gcp-photos.js?v=20261226a";
 
 /** Filas que se leen de una vez al pasar a gris: 48 MP a color son 195 MB; así solo hay una franja. */
 const STRIP = 256;
@@ -8,6 +8,7 @@ const STRIP = 256;
 /** La foto como la guardó la cámara: si el EXIF pide girarla, se le quita el giro antes de abrirla. */
 async function unrotated(file) {
   const head = await file.slice(0, HEAD_BYTES).arrayBuffer();
+  if (pngInfo(head)) return new Blob([file], { type: "image/png" });
   const fixed = unrotatedHead(head, jpegInfo(head));
   return fixed ? new Blob([fixed, file.slice(fixed.byteLength)], { type: "image/jpeg" }) : new Blob([file], { type: "image/jpeg" });
 }
@@ -18,7 +19,8 @@ async function unrotated(file) {
  */
 export async function openPhoto(file) {
   const blob = await unrotated(file);
-  const frame = await openFrame(blob);
+  // Un PNG no trae el brillo aparte: abrirlo así sería abrirlo dos veces.
+  const frame = blob.type === "image/jpeg" ? await openFrame(blob) : null;
   if (frame) return frame;
   const bitmap = await createImageBitmap(blob, { colorSpaceConversion: "none" });
   return {

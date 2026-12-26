@@ -1,8 +1,8 @@
 // Las hojas de blancos para imprimir: qué números, de qué tamaño según el vuelo, y cómo se parten en varias
 // hojas carta cuando no caben en una. Cada hoja es un dibujo en milímetros.
-import { DRONES, MapPlanner, droneCamera, hasPhotoSizes, photoSizeLabel } from "./planner.js?v=20261225z";
-import { suggestTargets } from "./cct.js?v=20261225z";
-import { CAPTION, DOT_PIXELS, LETTER, PRINT_MARGIN, PRINT_RING, dotForGsd, parseNumbers, printSheets, skippedNumbers, targetPath } from "./gcp-photos.js?v=20261225z";
+import { DRONES, MapPlanner, droneCamera, hasPhotoSizes, photoSizeLabel } from "./planner.js?v=20261226a";
+import { suggestTargets } from "./cct.js?v=20261226a";
+import { CAPTION, DOT_PIXELS, LETTER, PRINT_MARGIN, PRINT_RING, dotForGsd, parseNumbers, printSheets, skippedNumbers, targetPath } from "./gcp-photos.js?v=20261226a";
 
 const $ = (id) => document.getElementById(id);
 const PRINT_KEY = "mini4pro.gcp.print.v1";

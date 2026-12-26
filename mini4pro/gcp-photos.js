@@ -3,8 +3,8 @@
 // para imprimirlos. Sin pantalla: los cálculos se prueban en Node.
 // Los puntos son [latitud, longitud]; las distancias en metros; los píxeles cuentan desde la esquina
 // de arriba a la izquierda (el centro del primer píxel es 0.5, 0.5), sin el giro del EXIF.
-import { CODES, METASHAPE, SECTORS, codeOf, lookalike, mirrorTarget } from "./cct.js?v=20261225z";
-import { CoordinateFile } from "./coordinate-file.js?v=20261225z";
+import { CODES, METASHAPE, SECTORS, codeOf, lookalike, mirrorTarget } from "./cct.js?v=20261226a";
+import { CoordinateFile } from "./coordinate-file.js?v=20261226a";
 
 const rad = (d) => (d * Math.PI) / 180;
 const EARTH_RADIUS = 6371000;
@@ -246,6 +246,46 @@ function readExif(v, tiff, end, info) {
       if (tag === 0xa405) info.focal35 = u16(at) || null;
     });
   }
+}
+
+/** Lo mismo de un PNG, como los cuadros que se sacan de un video: solo trae el tamaño. null si no es un PNG. */
+export function pngInfo(buffer) {
+  const v = new DataView(buffer);
+  if (v.byteLength < 24 || v.getUint32(0) !== 0x89504e47 || v.getUint32(4) !== 0x0d0a1a0a) return null;
+  return { width: v.getUint32(16), height: v.getUint32(20), orientation: 1, orientationAt: null, focal35: null, xmp: "" };
+}
+
+/** Las fotos que la página sabe abrir. Las que empiezan con «._» son los datos que macOS guarda al lado. */
+export const isPhoto = (name) => /\.(jpe?g|png)$/i.test(name) && !name.startsWith("._");
+
+/** Cuánto se compara de dos archivos que parecen el mismo. */
+const SAMPLE = 64 * 1024;
+
+/**
+ * Las fotos de `items` ([{file, folder}]) que no están ya en `loaded` ni dos veces en la lista: una carpeta suele traer
+ * copias de sus fotos en otra de adentro. Es la misma si se llama y pesa igual y lo del medio del archivo no cambia.
+ */
+export async function withoutCopies(items, loaded = []) {
+  const key = ({ file }) => `${file.name}|${file.size}`;
+  const middle = async ({ file }) => {
+    const from = Math.max(0, Math.floor((file.size - SAMPLE) / 2));
+    return new Uint8Array(await file.slice(from, from + SAMPLE).arrayBuffer());
+  };
+  const kept = new Map();
+  for (const item of loaded) kept.set(key(item), [...(kept.get(key(item)) ?? []), item]);
+  const out = [];
+  for (const item of items) {
+    const alike = kept.get(key(item)) ?? [];
+    let copy = alike.some(({ file }) => file.lastModified === item.file.lastModified);
+    if (!copy && alike.length) {
+      const own = await middle(item);
+      for (const other of alike) copy ||= (await middle(other)).every((byte, i) => byte === own[i]);
+    }
+    if (copy) continue;
+    kept.set(key(item), [...alike, item]);
+    out.push(item);
+  }
+  return out;
 }
 
 /**

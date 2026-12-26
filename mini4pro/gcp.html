@@ -19,9 +19,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="styles.css?v=20261225z" />
-    <link rel="stylesheet" href="ppk.css?v=20261225z" />
-    <link rel="stylesheet" href="gcp.css?v=20261225z" />
+    <link rel="stylesheet" href="styles.css?v=20261226a" />
+    <link rel="stylesheet" href="ppk.css?v=20261226a" />
+    <link rel="stylesheet" href="gcp.css?v=20261226a" />
   </head>
   <body class="ppk-page gcp-page">
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -64,13 +64,13 @@
             <span class="ppk-n">1</span>
             <div class="ppk-step-body">
               <div class="ppk-step-title">Fotos del vuelo</div>
-              <p class="ppk-step-status" id="photos-status">Las JPG originales del dron. También puedes arrastrarlas aquí.</p>
+              <p class="ppk-step-status" id="photos-status">Las JPG originales del dron, o cuadros de un video en PNG. «Carpeta» trae también las de sus subcarpetas.</p>
               <div class="gcp-step-buttons">
                 <button id="photos-button" class="button outline small" type="button">Fotos</button>
                 <button id="folder-button" class="button outline small" type="button">Carpeta</button>
               </div>
             </div>
-            <input id="photos-file" type="file" accept=".jpg,.jpeg,image/jpeg" multiple hidden />
+            <input id="photos-file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" multiple hidden />
             <input id="folder-file" type="file" webkitdirectory multiple hidden />
           </div>
 
@@ -181,7 +181,7 @@
         <button id="drop" class="gcp-drop" type="button">
           <svg><use href="#i-photo" /></svg>
           <b>Arrastra aquí las fotos o la carpeta del vuelo</b>
-          <span>O toca para escogerlas. Se leen en este navegador y no se suben.</span>
+          <span>También entran las de sus subcarpetas. O toca para escoger fotos sueltas. Se leen en este navegador y no se suben.</span>
         </button>
         <div id="warnings"></div>
         <section id="review" hidden>
@@ -277,6 +277,6 @@
     <div id="toast" class="toast gcp-toast" hidden><span id="toast-text"></span><button id="toast-undo" class="button text small" type="button" hidden>Deshacer</button></div>
     <div id="drop-veil" class="gcp-veil" hidden>Suelta las fotos</div>
 
-    <script type="module" src="gcp-app.js?v=20261225z"></script>
+    <script type="module" src="gcp-app.js?v=20261226a"></script>
   </body>
 </html>

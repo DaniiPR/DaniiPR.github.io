@@ -40,7 +40,8 @@ Metashape) o `geo.txt` (WebODM). Todo se calcula en el navegador.
 
 `mini4pro/gcp.html` busca en las fotos del dron los blancos circulares codificados de 12 bits (los de Metashape), dice
 cuál es cada uno y en qué píxel está, y da el `gcp_list.txt` de WebODM y un CSV. También imprime los blancos al tamaño
-que pide la altura de vuelo. Las fotos no salen del navegador.
+que pide la altura de vuelo. Las fotos no salen del navegador. Al escoger o arrastrar una carpeta entran también las de
+sus subcarpetas, en JPG o PNG (los cuadros de un video); una foto copiada en dos carpetas entra una sola vez.
 
 Cada lectura lleva una confianza: lo bien que se ve el blanco en la foto (`evidence` en `cct.js`) más lo que se sabe del
 trabajo (`weighReadings` en `gcp-photos.js`): los números que se usan, la forma según el ángulo de la cámara, el tamaño de
