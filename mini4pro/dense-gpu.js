@@ -1,0 +1,620 @@
+// A qué distancia está cada píxel de una foto, comparándola con sus vecinas en la tarjeta gráfica (WebGPU). Prueba planos
+// pequeños en cada píxel y se queda con el que hace que todas las fotos se vean iguales ahí (PatchMatch).
+
+/** Fotos vecinas con las que se compara cada una. */
+export const VIEWS = 8;
+/** Copias de la foto a mitad de tamaño: se empieza por la más chica, donde un techo liso todavía tiene algo que comparar. */
+const LEVELS = 4;
+
+const COMMON = /* wgsl */ `
+struct View { a: vec4f, b: vec4f, c: vec4f }
+struct Job {
+  size: vec2i, stride: i32, level: f32,
+  focal: f32, near: f32, far: f32, seed: u32,
+  count: u32, color: u32, lo: f32, hi: f32,
+  views: array<View, ${VIEWS}>,
+}
+@group(0) @binding(0) var<uniform> job: Job;
+
+fn ray(p: vec2i) -> vec3f {
+  return vec3f((vec2f(p) + 0.5 - 0.5 * vec2f(job.size)) / job.focal, 1.0);
+}
+`;
+
+const STEREO = COMMON + /* wgsl */ `
+@group(0) @binding(1) var photos: texture_2d_array<f32>;
+@group(0) @binding(2) var smooth_: sampler;
+@group(0) @binding(3) var<storage, read_write> planes: array<vec4f>;
+@group(0) @binding(4) var<storage, read_write> costs: array<f32>;
+@group(0) @binding(5) var<storage, read_write> before: array<vec4f>;
+
+const SIDE = 6;
+const STEP = 2;
+const N = SIDE * SIDE;
+var<private> mine: array<f32, N>;
+var<private> weight: array<f32, N>;
+var<private> total: f32;
+var<private> mean: f32;
+var<private> spread: f32;
+var<private> state: u32;
+
+fn random() -> f32 {
+  state = state * 747796405u + 2891336453u;
+  let w = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+  return f32((w >> 22u) ^ w) / 4294967295.0;
+}
+
+fn look(p: vec2f, layer: i32) -> f32 {
+  return textureSampleLevel(photos, smooth_, p / vec2f(job.size), layer, job.level).r * 255.0;
+}
+
+/** Lo que se ve alrededor del píxel en su propia foto: lo parecido al centro pesa más, para no mezclar el techo con el suelo. */
+fn prepare(p: vec2i) {
+  let center = vec2f(p) + 0.5;
+  let here = look(center, 0);
+  total = 0.0;
+  mean = 0.0;
+  var square = 0.0;
+  for (var i = 0; i < N; i++) {
+    let d = vec2f(f32(i % SIDE), f32(i / SIDE)) * f32(STEP) - f32(STEP * (SIDE - 1)) * 0.5;
+    let v = look(center + d, 0);
+    let w = exp(-abs(v - here) / 18.0 - dot(d, d) / 60.0);
+    mine[i] = v;
+    weight[i] = w;
+    total += w;
+    mean += w * v;
+    square += w * v * v;
+  }
+  mean /= total;
+  spread = square / total - mean * mean;
+}
+
+/** De 0 (idénticas) a 2: el promedio de las tres vecinas que mejor casan, porque a las otras algo les puede tapar la vista. */
+fn compare(p: vec2i, plane: vec4f) -> f32 {
+  let r0 = ray(p);
+  let slope = dot(plane.xyz, r0);
+  if (slope > -0.05 || plane.w < job.near || plane.w > job.far) { return 2.0; }
+  let away = plane.w * slope;
+  let corner = r0 + vec3f(vec2f(-f32(STEP * (SIDE - 1)) * 0.5 / job.focal), 0.0);
+  let step = f32(STEP) / job.focal;
+  var best = vec3f(2.0);
+  for (var k = 0u; k < job.count; k++) {
+    let v = job.views[k];
+    let t = vec3f(v.a.w, v.b.w, v.c.w) / away;
+    let turn = mat3x3f(vec3f(v.a.x, v.b.x, v.c.x), vec3f(v.a.y, v.b.y, v.c.y), vec3f(v.a.z, v.b.z, v.c.z));
+    let from0 = turn * corner + t * dot(plane.xyz, corner);
+    let dx = (turn[0] + t * plane.x) * step;
+    let dy = (turn[1] + t * plane.y) * step;
+    let mid = turn * r0 + t * slope;
+    if (mid.z <= 0.0) { continue; }
+    let half = 0.5 * vec2f(job.size);
+    let c = mid.xy / mid.z * job.focal + half;
+    if (any(c < vec2f(4.0)) || any(c > vec2f(job.size) - 4.0)) { continue; }
+    var sum = 0.0;
+    var square = 0.0;
+    var both = 0.0;
+    for (var i = 0; i < N; i++) {
+      let q = from0 + dx * f32(i % SIDE) + dy * f32(i / SIDE);
+      let s = look(q.xy / q.z * job.focal + half, i32(k) + 1);
+      let w = weight[i];
+      sum += w * s;
+      square += w * s * s;
+      both += w * s * mine[i];
+    }
+    sum /= total;
+    let other = square / total - sum * sum;
+    let joint = both / total - sum * mean;
+    // Un poco de ruido supuesto: donde no hay nada que ver, ningún plano parece perfecto.
+    let e = clamp(1.0 - joint / sqrt((spread + 0.6) * (other + 0.6)), 0.0, 2.0);
+    if (e < best.x) { best = vec3f(e, best.xy); }
+    else if (e < best.y) { best = vec3f(best.x, e, best.y); }
+    else if (e < best.z) { best.z = e; }
+  }
+  return dot(best, vec3f(0.4, 0.35, 0.25));
+}
+
+fn facing(n: vec3f, r: vec3f) -> vec3f {
+  let m = normalize(n);
+  return select(m, -m, dot(m, r) > 0.0);
+}
+
+fn anyPlane(p: vec2i) -> vec4f {
+  let r = ray(p);
+  let z = 1.0 / mix(1.0 / job.far, 1.0 / job.near, random());
+  let n = facing(vec3f(random() - 0.5, random() - 0.5, -0.3 - 0.7 * random()), r);
+  return vec4f(n, z);
+}
+
+@compute @workgroup_size(8, 8)
+fn start(@builtin(global_invocation_id) id: vec3u) {
+  let p = vec2i(id.xy);
+  if (any(p >= job.size)) { return; }
+  let at = p.y * job.size.x + p.x;
+  state = u32(at) * 1973u + job.seed * 9277u + 1u;
+  prepare(p);
+  let plane = anyPlane(p);
+  planes[at] = plane;
+  costs[at] = compare(p, plane);
+}
+
+/** Pasa los planos de la copia chica a la del doble de tamaño. */
+@compute @workgroup_size(8, 8)
+fn enlarge(@builtin(global_invocation_id) id: vec3u) {
+  let p = vec2i(id.xy);
+  if (any(p >= job.size)) { return; }
+  let at = p.y * job.size.x + p.x;
+  let small = job.size / 2;
+  let q = min(p / 2, small - 1);
+  let old = before[q.y * small.x + q.x];
+  let center = vec3f((vec2f(q) + 0.5 - 0.5 * vec2f(small)) / (job.focal * 0.5), 1.0);
+  prepare(p);
+  let plane = vec4f(old.xyz, clamp(old.w * dot(old.xyz, center) / dot(old.xyz, ray(p)), job.near, job.far));
+  planes[at] = plane;
+  costs[at] = compare(p, plane);
+}
+
+const AROUND = array<vec2i, 8>(vec2i(1, 0), vec2i(-1, 0), vec2i(0, 1), vec2i(0, -1), vec2i(5, 0), vec2i(-5, 0), vec2i(0, 5), vec2i(0, -5));
+
+/** Una vuelta para la mitad de los píxeles, como las casillas de un color en un tablero: prueba lo de sus vecinos y cambios al azar. */
+@compute @workgroup_size(8, 8)
+fn improve(@builtin(global_invocation_id) id: vec3u) {
+  let p = vec2i(i32(id.x) * 2 + ((i32(id.y) + i32(job.color)) & 1), i32(id.y));
+  if (any(p >= job.size)) { return; }
+  let at = p.y * job.size.x + p.x;
+  state = u32(at) * 1973u + job.seed * 9277u + 7u;
+  prepare(p);
+  let r = ray(p);
+  var plane = planes[at];
+  var cost = costs[at];
+  for (var i = 0; i < 8; i++) {
+    let q = p + AROUND[i];
+    if (any(q < vec2i(0)) || any(q >= job.size)) { continue; }
+    let other = planes[q.y * job.size.x + q.x];
+    let z = other.w * dot(other.xyz, ray(q)) / dot(other.xyz, r);
+    let test = vec4f(other.xyz, z);
+    let e = compare(p, test);
+    if (e < cost) { cost = e; plane = test; }
+  }
+  for (var i = 0; i < 4; i++) {
+    var test = plane;
+    let reach = 0.03 * pow(0.3, f32(i));
+    if (i != 2) { test.w = plane.w * (1.0 + (random() - 0.5) * reach); }
+    if (i != 1) { test = vec4f(facing(plane.xyz + (vec3f(random(), random(), random()) - 0.5) * reach * 20.0, r), test.w); }
+    let e = compare(p, test);
+    if (e < cost) { cost = e; plane = test; }
+  }
+  let fresh = anyPlane(p);
+  let e = compare(p, fresh);
+  if (e < cost) { cost = e; plane = fresh; }
+  planes[at] = plane;
+  costs[at] = cost;
+}
+`;
+
+/** Guarda la distancia de cada píxel en 16 bits (más finos de cerca que de lejos); 0 si no se sabe. */
+const PACK = COMMON + /* wgsl */ `
+@group(0) @binding(3) var<storage, read> planes: array<vec4f>;
+@group(0) @binding(4) var<storage, read> costs: array<f32>;
+@group(0) @binding(5) var<storage, read_write> out: array<u32>;
+
+fn one(p: vec2i) -> u32 {
+  if (p.x >= job.size.x) { return 0u; }
+  let at = p.y * job.size.x + p.x;
+  let plane = planes[at];
+  if (costs[at] > 0.75 || plane.w <= job.lo || plane.w >= job.hi) { return 0u; }
+  return 1u + u32((1.0 / plane.w - 1.0 / job.hi) / (1.0 / job.lo - 1.0 / job.hi) * 65533.0 + 0.5);
+}
+
+@compute @workgroup_size(8, 8)
+fn pack(@builtin(global_invocation_id) id: vec3u) {
+  let p = vec2i(i32(id.x) * 2, i32(id.y));
+  if (p.x >= job.stride || p.y >= job.size.y) { return; }
+  out[(p.y * job.stride + p.x) / 2] = one(p) | (one(p + vec2i(1, 0)) << 16u);
+}
+`;
+
+/**
+ * Deja solo lo que otras fotos confirman: el mismo punto, visto desde ellas, está donde ellas dicen. A las hojas, que se mueven y
+ * tapan unas a otras, se les pide menos exactitud; si no, los árboles quedarían llenos de huecos y darían menos sombra.
+ */
+const CHECK = COMMON + /* wgsl */ `
+@group(0) @binding(1) var depths: texture_2d_array<u32>;
+@group(0) @binding(5) var<storage, read_write> out: array<u32>;
+
+fn depth(q: vec2i, layer: i32) -> f32 {
+  let v = textureLoad(depths, q, layer, 0).r;
+  if (v == 0u) { return 0.0; }
+  return 1.0 / (f32(v - 1u) / 65533.0 * (1.0 / job.lo - 1.0 / job.hi) + 1.0 / job.hi);
+}
+
+fn one(p: vec2i) -> u32 {
+  if (p.x >= job.size.x) { return 0u; }
+  let z = depth(p, 0);
+  if (z == 0.0) { return 0u; }
+  let half = 0.5 * vec2f(job.size);
+  let X = ray(p) * z;
+  var votes = 1.0;
+  var sum = 1.0 / z;
+  var loose = 1.0;
+  var rough = 1.0 / z;
+  for (var k = 0u; k < job.count; k++) {
+    let v = job.views[k];
+    let Y = vec3f(dot(v.a.xyz, X) + v.a.w, dot(v.b.xyz, X) + v.b.w, dot(v.c.xyz, X) + v.c.w);
+    if (Y.z <= 0.0) { continue; }
+    let c = vec2i(floor(Y.xy / Y.z * job.focal + half));
+    if (any(c < vec2i(0)) || any(c >= job.size)) { continue; }
+    let d = depth(c, i32(k) + 1);
+    if (d == 0.0 || abs(d - Y.z) > 0.03 * Y.z) { continue; }
+    // El punto que vio la otra foto, de vuelta en esta.
+    let Z = ray(c) * d - vec3f(v.a.w, v.b.w, v.c.w);
+    let back = vec3f(dot(vec3f(v.a.x, v.b.x, v.c.x), Z), dot(vec3f(v.a.y, v.b.y, v.c.y), Z), dot(vec3f(v.a.z, v.b.z, v.c.z), Z));
+    let off = back.xy / back.z * job.focal + half - vec2f(p) - 0.5;
+    if (dot(off, off) > 25.0) { continue; }
+    loose += 1.0;
+    rough += 1.0 / back.z;
+    if (dot(off, off) > 2.25 || abs(d - Y.z) > 0.01 * Y.z) { continue; }
+    votes += 1.0;
+    sum += 1.0 / back.z;
+  }
+  if (votes < 3.0) {
+    if (loose < 4.0) { return 0u; }
+    votes = loose;
+    sum = rough;
+  }
+  return 1u + u32(clamp((sum / votes - 1.0 / job.hi) / (1.0 / job.lo - 1.0 / job.hi), 0.0, 1.0) * 65533.0 + 0.5);
+}
+
+@compute @workgroup_size(8, 8)
+fn check(@builtin(global_invocation_id) id: vec3u) {
+  let p = vec2i(i32(id.x) * 2, i32(id.y));
+  if (p.x >= job.stride || p.y >= job.size.y) { return; }
+  out[(p.y * job.stride + p.x) / 2] = one(p) | (one(p + vec2i(1, 0)) << 16u);
+}
+`;
+
+/** Lado de un bloque del volumen, en celdas. */
+export const BRICK = 64;
+/** Bloques que se llenan a la vez: 128 MB, lo que cualquier tarjeta acepta en un solo arreglo. */
+const BATCH = 128;
+
+/** Suma lo que dice una foto a los bloques que ve: a qué distancia de la superficie está cada celda (positivo, aire). */
+const FUSE = /* wgsl */ `
+struct Fuse { size: vec2i, focal: f32, trunc: f32, lo: f32, hi: f32, voxel: f32, pad: f32, a: vec4f, b: vec4f, c: vec4f }
+@group(0) @binding(0) var<uniform> job: Fuse;
+@group(0) @binding(1) var depths: texture_2d<u32>;
+@group(0) @binding(2) var<storage, read> bricks: array<vec4f>;
+@group(0) @binding(3) var<storage, read> list: array<u32>;
+@group(0) @binding(4) var<storage, read_write> cells: array<u32>;
+
+fn depth(p: vec2i) -> f32 {
+  let v = textureLoad(depths, clamp(p, vec2i(0), job.size - 1), 0).r;
+  if (v == 0u) { return 0.0; }
+  return 1.0 / (f32(v - 1u) / 65533.0 * (1.0 / job.lo - 1.0 / job.hi) + 1.0 / job.hi);
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn fuse(@builtin(global_invocation_id) id: vec3u) {
+  let brick = list[id.z / ${BRICK}u];
+  let q = vec3u(id.xy, id.z % ${BRICK}u);
+  let X = bricks[brick].xyz + vec3f(q) * job.voxel;
+  let z = dot(job.c.xyz, X) + job.c.w;
+  if (z < 0.3) { return; }
+  let p = vec2i(floor(vec2f(dot(job.a.xyz, X) + job.a.w, dot(job.b.xyz, X) + job.b.w) / z * job.focal + 0.5 * vec2f(job.size)));
+  if (any(p < vec2i(0)) || any(p >= job.size)) { return; }
+  let far = depth(p);
+  let d = far - z;
+  if (far == 0.0 || d < -job.trunc) { return; }
+  if (d > job.trunc) {
+    // Al lado de una orilla no se sabe bien de quién es el píxel: que un rayo que pasa rozando no se coma el borde del techo.
+    for (var i = 0; i < 4; i++) {
+      let side = depth(p + array<vec2i, 4>(vec2i(2, 0), vec2i(-2, 0), vec2i(0, 2), vec2i(0, -2))[i]);
+      if (side > 0.0 && side - z < job.trunc) { return; }
+    }
+  }
+  let at = brick * ${BRICK ** 3}u + q.x + ${BRICK}u * (q.y + ${BRICK}u * q.z);
+  let old = unpack2x16float(cells[at]);
+  // Lo visto de cerca es más fino.
+  let w = min(16.0, 100.0 / (z * z));
+  cells[at] = pack2x16float(vec2f((old.x * old.y + clamp(d / job.trunc, -1.0, 1.0) * w) / (old.y + w), min(old.y + w, 60000.0)));
+}
+`;
+
+/** Pasa el volumen a un byte por celda: -127 a 127, y -128 donde ninguna foto llegó. */
+const SQUEEZE = /* wgsl */ `
+@group(0) @binding(0) var<storage, read> cells: array<u32>;
+@group(0) @binding(1) var<storage, read_write> out: array<u32>;
+@group(0) @binding(2) var<uniform> least: vec4f;
+
+@compute @workgroup_size(4, 4, 4)
+fn squeeze(@builtin(global_invocation_id) id: vec3u) {
+  let at = id.x + ${BRICK / 4}u * (id.y + ${BRICK}u * id.z);
+  var word = 0u;
+  for (var i = 0u; i < 4u; i++) {
+    let c = unpack2x16float(cells[at * 4u + i]);
+    let v = select(-128, i32(round(clamp(c.x, -1.0, 1.0) * 127.0)), c.y > least.x);
+    word |= (u32(v) & 255u) << (8u * i);
+  }
+  out[at] = word;
+}
+`;
+
+/** Endereza la foto (le quita la curva del lente) y la reduce, y hace las copias más chicas. */
+const FLATTEN = /* wgsl */ `
+struct Lens { size: vec2f, focal: f32, k1: f32, f: f32, cx: f32, cy: f32, k2: f32, p1: f32, p2: f32, w: f32, h: f32 }
+@group(0) @binding(0) var<uniform> lens: Lens;
+@group(0) @binding(1) var photo: texture_2d<f32>;
+@group(0) @binding(2) var smooth_: sampler;
+
+@vertex fn whole(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1), 0.0, 1.0);
+}
+
+fn tone(p: vec2f) -> f32 {
+  let q = (p - 0.5 * lens.size) / lens.focal;
+  let r = dot(q, q);
+  let d = 1.0 + r * (lens.k1 + r * lens.k2);
+  let x = q.x * d + 2.0 * lens.p1 * q.x * q.y + lens.p2 * (r + 2.0 * q.x * q.x);
+  let y = q.y * d + lens.p1 * (r + 2.0 * q.y * q.y) + 2.0 * lens.p2 * q.x * q.y;
+  let at = vec2f((x * lens.f + lens.cx) / lens.w, (y * lens.f + lens.cy) / lens.h);
+  return dot(textureSampleLevel(photo, smooth_, at, 0.0).rgb, vec3f(0.299, 0.587, 0.114));
+}
+
+@fragment fn flatten(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  var sum = 0.0;
+  for (var i = 0; i < 9; i++) { sum += tone(p.xy + (vec2f(f32(i % 3), f32(i / 3)) - 1.0) / 3.0); }
+  return vec4f(sum / 9.0);
+}
+
+@fragment fn halve(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  return vec4f(textureSampleLevel(photo, smooth_, p.xy * 2.0 / vec2f(textureDimensions(photo)), 0.0).r);
+}
+`;
+
+/** Cómo ve la foto B lo que ve la A: X_b = R X_a + t. */
+export function between(A, B) {
+  const out = new Float32Array(12);
+  const d = [A.C[0] - B.C[0], A.C[1] - B.C[1], A.C[2] - B.C[2]];
+  for (let i = 0; i < 3; i += 1) {
+    for (let j = 0; j < 3; j += 1) out[i * 4 + j] = B.R[i * 3] * A.R[j * 3] + B.R[i * 3 + 1] * A.R[j * 3 + 1] + B.R[i * 3 + 2] * A.R[j * 3 + 2];
+    out[i * 4 + 3] = B.R[i * 3] * d[0] + B.R[i * 3 + 1] * d[1] + B.R[i * 3 + 2] * d[2];
+  }
+  return out;
+}
+
+/**
+ * `width`, `height`, `focal`: el tamaño y el foco de las fotos ya derechas; `lo`, `hi`: las distancias que se pueden guardar (m).
+ */
+export async function createStereo({ device }, { width, height, focal, lo, hi }) {
+  const T = GPUTextureUsage;
+  const B = GPUBufferUsage;
+  /** Las filas de una textura se copian de a 256 bytes. */
+  const stride = Math.ceil(width / 128) * 128;
+  const smooth = device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "nearest", addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge" });
+  const compute = (code) => {
+    const module = device.createShaderModule({ code });
+    return (entryPoint) => device.createComputePipelineAsync({ layout: "auto", compute: { module, entryPoint } });
+  };
+  const [stereo, packing, checking] = [compute(STEREO), compute(PACK), compute(CHECK)];
+  const flattening = device.createShaderModule({ code: FLATTEN });
+  const draw = (entryPoint) => device.createRenderPipelineAsync({ layout: "auto", vertex: { module: flattening, entryPoint: "whole" }, fragment: { module: flattening, entryPoint, targets: [{ format: "r8unorm" }] }, primitive: { topology: "triangle-list" } });
+  const [start, enlarge, improve, pack, check, fusing, squeezing, flatten, halve] = await Promise.all([stereo("start"), stereo("enlarge"), stereo("improve"), packing("pack"), checking("check"), compute(FUSE)("fuse"), compute(SQUEEZE)("squeeze"), draw("flatten"), draw("halve")]);
+
+  const stack = device.createTexture({ size: [width, height, VIEWS + 1], mipLevelCount: LEVELS, format: "r8unorm", usage: T.TEXTURE_BINDING | T.COPY_DST });
+  const deep = device.createTexture({ size: [width, height, VIEWS + 1], format: "r16uint", usage: T.TEXTURE_BINDING | T.COPY_DST });
+  const planes = [0, 1].map(() => device.createBuffer({ size: width * height * 16, usage: B.STORAGE | B.COPY_SRC }));
+  const costs = device.createBuffer({ size: width * height * 4, usage: B.STORAGE | B.COPY_SRC });
+  const packed = device.createBuffer({ size: stride * height * 2, usage: B.STORAGE | B.COPY_SRC });
+  const photos = new Map();
+  const depths = new Map();
+  const checked = new Map();
+  const spare = [];
+
+  function setPhoto(id, bitmap, lens, [w, h]) {
+    const full = device.createTexture({ size: [bitmap.width, bitmap.height], format: "rgba8unorm", usage: T.TEXTURE_BINDING | T.COPY_DST | T.RENDER_ATTACHMENT });
+    device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: full }, [bitmap.width, bitmap.height]);
+    const uniform = device.createBuffer({ size: 48, usage: B.UNIFORM | B.COPY_DST });
+    device.queue.writeBuffer(uniform, 0, new Float32Array([width, height, focal, lens[3], lens[0], lens[1], lens[2], lens[4], lens[5], lens[6], w, h]));
+    const texture = device.createTexture({ size: [width, height], mipLevelCount: LEVELS, format: "r8unorm", usage: T.TEXTURE_BINDING | T.RENDER_ATTACHMENT | T.COPY_SRC });
+    const encoder = device.createCommandEncoder();
+    for (let level = 0; level < LEVELS; level += 1) {
+      const pipeline = level ? halve : flatten;
+      const entries = [{ binding: 1, resource: level ? texture.createView({ baseMipLevel: level - 1, mipLevelCount: 1 }) : full.createView() }, { binding: 2, resource: smooth }];
+      if (!level) entries.push({ binding: 0, resource: { buffer: uniform } });
+      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: texture.createView({ baseMipLevel: level, mipLevelCount: 1 }), loadOp: "clear", storeOp: "store" }] });
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries }));
+      pass.draw(3);
+      pass.end();
+    }
+    device.queue.submit([encoder.finish()]);
+    full.destroy();
+    uniform.destroy();
+    photos.set(id, texture);
+  }
+
+  /** Los datos de una vuelta. `poses`: la foto y sus vecinas. */
+  function jobBuffer({ poses, level = 0, near = lo, far = hi, seed = 0, color = 0 }) {
+    const raw = new ArrayBuffer(48 + VIEWS * 48);
+    const [i, u, f] = [new Int32Array(raw), new Uint32Array(raw), new Float32Array(raw)];
+    i.set([width >> level, height >> level, stride]);
+    f.set([level, focal / 2 ** level, near, far], 3);
+    u.set([seed, poses.length - 1, color], 7);
+    f.set([lo, hi], 10);
+    poses.slice(1).forEach((pose, k) => f.set(between(poses[0], pose), 12 + k * 12));
+    const buffer = device.createBuffer({ size: raw.byteLength, usage: B.UNIFORM | B.COPY_DST });
+    device.queue.writeBuffer(buffer, 0, raw);
+    spare.push(buffer);
+    return buffer;
+  }
+
+  function run(encoder, pipeline, entries, w, h) {
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: entries.map(([binding, resource]) => ({ binding, resource })) }));
+    pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
+    pass.end();
+  }
+
+  const keep = (encoder, into, id) => {
+    const texture = device.createTexture({ size: [width, height], format: "r16uint", usage: T.TEXTURE_BINDING | T.COPY_DST | T.COPY_SRC });
+    encoder.copyBufferToTexture({ buffer: packed, bytesPerRow: stride * 2 }, { texture }, [width, height]);
+    into.get(id)?.destroy();
+    into.set(id, texture);
+  };
+  const clean = () => {
+    for (const buffer of spare.splice(0)) buffer.destroy();
+  };
+
+  /** Mide la foto `ids[0]` contra las demás, con lo que hay entre `near` y `far` metros. `poses`, en el mismo orden. */
+  async function measure(ids, poses, near, far, turns = [8, 4, 3, 2]) {
+    let encoder = device.createCommandEncoder();
+    ids.forEach((id, layer) => {
+      for (let level = 0; level < LEVELS; level += 1) encoder.copyTextureToTexture({ texture: photos.get(id), mipLevel: level }, { texture: stack, mipLevel: level, origin: [0, 0, layer] }, [width >> level, height >> level]);
+    });
+    device.queue.submit([encoder.finish()]);
+    let now = 0;
+    let seed = 1;
+    const view = stack.createView({ dimension: "2d-array" });
+    for (let level = LEVELS - 1; level >= 0; level -= 1) {
+      const [w, h] = [width >> level, height >> level];
+      const common = (extra) => [[0, { buffer: jobBuffer({ poses, level, near, far, seed: seed++, ...extra }) }], [1, view], [2, smooth], [3, { buffer: planes[now] }], [4, { buffer: costs }]];
+      encoder = device.createCommandEncoder();
+      if (level === LEVELS - 1) run(encoder, start, common(), w, h);
+      else {
+        now = 1 - now;
+        run(encoder, enlarge, [...common(), [5, { buffer: planes[1 - now] }]], w, h);
+      }
+      device.queue.submit([encoder.finish()]);
+      for (let turn = 0; turn < turns[LEVELS - 1 - level]; turn += 1) {
+        for (const color of [0, 1]) {
+          encoder = device.createCommandEncoder();
+          run(encoder, improve, common({ color }), w / 2, h);
+          device.queue.submit([encoder.finish()]);
+        }
+      }
+    }
+    encoder = device.createCommandEncoder();
+    run(encoder, pack, [[0, { buffer: jobBuffer({ poses }) }], [3, { buffer: planes[now] }], [4, { buffer: costs }], [5, { buffer: packed }]], stride / 2, height);
+    keep(encoder, depths, ids[0]);
+    device.queue.submit([encoder.finish()]);
+    await device.queue.onSubmittedWorkDone();
+    clean();
+  }
+
+  /** Quita de la foto `ids[0]` lo que las demás no confirman. */
+  async function confirm(ids, poses) {
+    const encoder = device.createCommandEncoder();
+    ids.forEach((id, layer) => encoder.copyTextureToTexture({ texture: depths.get(id) }, { texture: deep, origin: [0, 0, layer] }, [width, height]));
+    run(encoder, check, [[0, { buffer: jobBuffer({ poses }) }], [1, deep.createView({ dimension: "2d-array" })], [5, { buffer: packed }]], stride / 2, height);
+    keep(encoder, checked, ids[0]);
+    device.queue.submit([encoder.finish()]);
+    await device.queue.onSubmittedWorkDone();
+    clean();
+  }
+
+  /** Las distancias de una foto en metros (0 donde no se sabe). */
+  async function read(id, from = checked) {
+    const back = device.createBuffer({ size: stride * 2 * height, usage: B.MAP_READ | B.COPY_DST });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture: from.get(id) }, { buffer: back, bytesPerRow: stride * 2 }, [width, height]);
+    device.queue.submit([encoder.finish()]);
+    await back.mapAsync(GPUMapMode.READ);
+    const raw = new Uint16Array(back.getMappedRange());
+    const out = new Float32Array(width * height);
+    for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 1) if (raw[y * stride + x]) out[y * width + x] = 1 / (((raw[y * stride + x] - 1) / 65533) * (1 / lo - 1 / hi) + 1 / hi);
+    back.destroy();
+    return out;
+  }
+
+  /** Los puntos medidos de una foto, uno de cada `step` píxeles, en metros: [x, y, z, x, y, z…]. */
+  async function points(id, { R, C }, step) {
+    const d = await read(id);
+    const out = [];
+    for (let y = step >> 1; y < height; y += step) {
+      for (let x = step >> 1; x < width; x += step) {
+        const z = d[y * width + x];
+        if (!z) continue;
+        const [a, b] = [((x + 0.5 - width / 2) / focal) * z, ((y + 0.5 - height / 2) / focal) * z];
+        for (let c = 0; c < 3; c += 1) out.push(R[c] * a + R[3 + c] * b + R[6 + c] * z + C[c]);
+      }
+    }
+    return Float32Array.from(out);
+  }
+
+  /** Suelta las texturas de una de las listas. */
+  function forget(list) {
+    for (const texture of list.values()) texture.destroy();
+    list.clear();
+  }
+
+  function destroy() {
+    for (const list of [photos, depths, checked]) forget(list);
+    for (const b of [stack, deep, ...planes, costs, packed]) b.destroy();
+  }
+
+  /**
+   * Une las distancias de todas las fotos en los bloques `bricks` ([x, y, z] de su primera celda, en metros). `views`:
+   * [{id, pose}]. Llama a `done(i, Int8Array)` con cada bloque ya lleno.
+   */
+  async function fuse(bricks, views, voxel, trunc, least, done, stop = () => false) {
+    const cells = device.createBuffer({ size: BATCH * BRICK ** 3 * 4, usage: B.STORAGE | B.COPY_DST });
+    const small = device.createBuffer({ size: BATCH * BRICK ** 3, usage: B.STORAGE | B.COPY_SRC });
+    const back = device.createBuffer({ size: BATCH * BRICK ** 3, usage: B.MAP_READ | B.COPY_DST });
+    const where = device.createBuffer({ size: BATCH * 16, usage: B.STORAGE | B.COPY_DST });
+    const limit = device.createBuffer({ size: 16, usage: B.UNIFORM | B.COPY_DST });
+    device.queue.writeBuffer(limit, 0, new Float32Array([least, 0, 0, 0]));
+    const half = (BRICK * voxel) / 2;
+    const radius = half * Math.sqrt(3);
+    const slope = Math.hypot(1, width / 2 / focal);
+    const rise = Math.hypot(1, height / 2 / focal);
+    try {
+      for (let first = 0; first < bricks.length && !stop(); first += BATCH) {
+        const mine = bricks.slice(first, first + BATCH);
+        device.queue.writeBuffer(where, 0, new Float32Array(mine.flatMap(([x, y, z]) => [x, y, z, 0])));
+        let encoder = device.createCommandEncoder();
+        encoder.clearBuffer(cells);
+        for (const { id, pose: { R, C } } of views) {
+          const seen = [];
+          mine.forEach(([x, y, z], i) => {
+            const d = [x + half - C[0], y + half - C[1], z + half - C[2]];
+            const [u, v, w] = [0, 3, 6].map((r) => R[r] * d[0] + R[r + 1] * d[1] + R[r + 2] * d[2]);
+            if (w > -radius && Math.abs(u) < (w * width) / 2 / focal + radius * slope && Math.abs(v) < (w * height) / 2 / focal + radius * rise) seen.push(i);
+          });
+          if (!seen.length) continue;
+          const raw = new ArrayBuffer(80);
+          new Int32Array(raw).set([width, height]);
+          new Float32Array(raw).set([focal, trunc, lo, hi, voxel, 0], 2);
+          for (let r = 0; r < 3; r += 1) new Float32Array(raw).set([R[r * 3], R[r * 3 + 1], R[r * 3 + 2], -(R[r * 3] * C[0] + R[r * 3 + 1] * C[1] + R[r * 3 + 2] * C[2])], 8 + r * 4);
+          const uniform = device.createBuffer({ size: 80, usage: B.UNIFORM | B.COPY_DST });
+          const list = device.createBuffer({ size: seen.length * 4, usage: B.STORAGE | B.COPY_DST });
+          device.queue.writeBuffer(uniform, 0, raw);
+          device.queue.writeBuffer(list, 0, new Uint32Array(seen));
+          spare.push(uniform, list);
+          const pass = encoder.beginComputePass();
+          pass.setPipeline(fusing);
+          pass.setBindGroup(0, device.createBindGroup({ layout: fusing.getBindGroupLayout(0), entries: [{ buffer: uniform }, checked.get(id).createView(), { buffer: where }, { buffer: list }, { buffer: cells }].map((resource, binding) => ({ binding, resource })) }));
+          pass.dispatchWorkgroups(BRICK / 4, BRICK / 4, (BRICK / 4) * seen.length);
+          pass.end();
+          device.queue.submit([encoder.finish()]);
+          encoder = device.createCommandEncoder();
+        }
+        const pass = encoder.beginComputePass();
+        pass.setPipeline(squeezing);
+        pass.setBindGroup(0, device.createBindGroup({ layout: squeezing.getBindGroupLayout(0), entries: [{ buffer: cells }, { buffer: small }, { buffer: limit }].map((resource, binding) => ({ binding, resource })) }));
+        pass.dispatchWorkgroups(BRICK / 16, BRICK / 4, (BRICK / 4) * mine.length);
+        pass.end();
+        encoder.copyBufferToBuffer(small, 0, back, 0, mine.length * BRICK ** 3);
+        device.queue.submit([encoder.finish()]);
+        await back.mapAsync(GPUMapMode.READ, 0, mine.length * BRICK ** 3);
+        const all = new Int8Array(back.getMappedRange(0, mine.length * BRICK ** 3));
+        mine.forEach((_, i) => done(first + i, all.slice(i * BRICK ** 3, (i + 1) * BRICK ** 3)));
+        back.unmap();
+        clean();
+      }
+    } finally {
+      for (const b of [cells, small, back, where, limit]) b.destroy();
+    }
+  }
+
+  return { setPhoto, measure, confirm, read, points, forget, destroy, fuse, photos, depths, checked, stride };
+}

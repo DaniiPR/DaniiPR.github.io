@@ -1,10 +1,10 @@
 // El trabajo pesado de la página «Sombra del techo», en otro hilo para que no se trabe: abrir el GLB, encontrar techos y objetos,
 // seguir el sol con la tarjeta gráfica (o el procesador) y escribir el GLB por objetos.
-import { dilate } from "./grid.js?v=20261225a";
+import { dilate } from "./grid.js?v=20261226c";
 import { imageBlob, readModel, splitByPart, writeGlb } from "./glb.js?v=20261225a";
 import { buildBvh, traceCpu } from "./bvh.js?v=20261225a";
 import { openGpu, traceGpu } from "./bvh-gpu.js?v=20261225a";
-import { buildingOf, colorMap, describe, findObjects, findRoofs, heightMap, labelTriangles, LEAST, perimeter, reachOf, roofPoints, summarize, sunPath } from "./shade.js?v=20261225a";
+import { buildingOf, colorMap, describe, findObjects, findRoofs, heightMap, labelTriangles, LEAST, perimeter, reachOf, roofPoints, summarize, sunPath } from "./shade.js?v=20261226c";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
 
 let model = null;

@@ -1,0 +1,23 @@
+// Un hilo que saca la superficie de un bloque del volumen y la aligera (lo usa dense-worker.js).
+import { surfaceOf } from "./dense-mesh.js?v=20261226c";
+import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
+
+const work = new Int32Array(66 ** 3);
+
+self.addEventListener("message", async ({ data: { b, pad, place, size, voxel, error } }) => {
+  await MeshoptSimplifier.ready;
+  const { position, key, index } = surfaceOf(pad, place, size, work);
+  if (!index.length) return self.postMessage({ b, index });
+  // Desde la esquina del bloque, para no perder decimales. La orilla no se mueve: la comparten dos bloques.
+  const local = Float32Array.from(position, (v, i) => (v - place[i % 3] * 64) * voxel);
+  const less = MeshoptSimplifier.simplify(index, local, 3, Math.floor(index.length / 24) * 3, error, ["LockBorder", "ErrorAbsolute"])[0];
+  const from = new Int32Array(key.length).fill(-1);
+  const kept = [];
+  const out = Uint32Array.from(less, (v) => {
+    if (from[v] < 0) from[v] = kept.push(v) - 1;
+    return from[v];
+  });
+  const at = Float32Array.from({ length: kept.length * 3 }, (_, i) => position[kept[Math.floor(i / 3)] * 3 + (i % 3)] * voxel);
+  const keys = Float64Array.from(kept, (v) => key[v]);
+  self.postMessage({ b, position: at, key: keys, index: out }, [at.buffer, keys.buffer, out.buffer]);
+});

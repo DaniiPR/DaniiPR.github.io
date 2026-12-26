@@ -670,10 +670,13 @@ export function firstLens({ width, height, focal, model = "" }) {
   return { lens: Float64Array.of(f * width, width / 2 + cx * width, height / 2 + cy * width, k1, k2, 0, 0), known: true };
 }
 
-/** Cuánto se puede mover el lente. Sin fotos inclinadas, el foco y las distorsiones se quedan donde se sabe que están. */
+/**
+ * Cuánto se puede mover el lente. Sin fotos inclinadas, el foco se queda donde se sabe que está; la curva sí se deja acomodar un
+ * poco (0.003): si se clava, el terreno entero sale abombado, unos centímetros en 15 metros.
+ */
 function lensRoom(lens0, known, tilted) {
   const f = lens0[0];
-  if (known && !tilted) return [f * 1e-6, f * 0.01, f * 0.01, 1e-7, 1e-7, 0.01, 0.01];
+  if (known && !tilted) return [f * 1e-6, f * 0.01, f * 0.01, 0.003, 1e-7, 0.01, 0.01];
   return known ? [f * 0.02, f * 0.01, f * 0.01, 0.05, 0.05, 0.01, 0.01] : [f * 0.03, f * 0.02, f * 0.02, 0.1, 0.1, 0.01, 0.01];
 }
 
