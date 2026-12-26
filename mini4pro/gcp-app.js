@@ -28,10 +28,11 @@ import {
   toOdmList,
   toReadingsCsv,
   withoutCopies,
-} from "./gcp-photos.js?v=20261226a";
+} from "./gcp-photos.js?v=20261226b";
 import { CoordinateFile } from "./coordinate-file.js?v=20261226a";
-import { setupPrint } from "./gcp-print.js?v=20261226a";
-import { createViewer } from "./gcp-viewer.js?v=20261226a";
+import { setupPrint } from "./gcp-print.js?v=20261226b";
+import { createViewer } from "./gcp-viewer.js?v=20261226b";
+import { alignable, alignPhotos, isHidden, lookFor, missingTargets, placeTargets, whereIn } from "./gcp-align.js?v=20261226b";
 
 const LOCALE = "es-PR";
 const $ = (id) => document.getElementById(id);
@@ -62,6 +63,10 @@ const state = {
   inverted: false,
   clockwise: false,
   search: null,
+  /** Mientras se alinean las fotos: {stop()}. */
+  aligning: null,
+  /** Las fotos alineadas: lo de alignPhotos, más `asked`, los sitios donde se buscó un blanco y no se ve claro. */
+  aligned: null,
   reviewShown: REVIEW_PAGE,
   /** Hay cambios a mano sin descargar. */
   unsaved: false,
@@ -174,7 +179,7 @@ addEventListener("drop", async (event) => {
 /** Añade las fotos de `items` ([{file, folder}]) que no estén ya. */
 async function addPhotos(items) {
   if (!items.length) return;
-  if (state.search) {
+  if (state.search || state.aligning) {
     toast("Espera a que termine la búsqueda para añadir fotos.", { error: true });
     return;
   }
@@ -197,6 +202,7 @@ async function addPhotos(items) {
     state.photos.push(...batch);
   }
   setPicking(false);
+  state.aligned = null;
   update();
 }
 
@@ -256,7 +262,7 @@ $("cancel-button").addEventListener("click", () => {
 });
 
 function startSearch(photos) {
-  if (state.search || !photos.length) return;
+  if (state.search || state.aligning || !photos.length) return;
   const ids = new Set(photos.map((p) => p.id));
   // Al buscar otra vez se cambia lo que leyó la página, no lo que se corrigió a mano.
   state.readings.filter((r) => ids.has(r.photoId) && r.auto && !r.confirmed).forEach(dropCrop);
@@ -275,7 +281,7 @@ function startSearch(photos) {
 }
 
 function startWorker(search) {
-  const worker = new Worker(new URL("./cct-worker.js?v=20261226a", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./cct-worker.js?v=20261226b", import.meta.url), { type: "module" });
   let photo = null;
   const finish = (result) => {
     if (state.search !== search) return;
@@ -351,7 +357,7 @@ function updateSearch() {
   $("search-bar").hidden = !search;
   $("cancel-button").hidden = !search;
   $("search-button").hidden = Boolean(search);
-  $("search-button").disabled = !state.photos.length;
+  $("search-button").disabled = !state.photos.length || Boolean(state.aligning);
   $("search-button").textContent = left || !state.photos.length ? "Buscar los blancos" : "Buscar otra vez";
   if (search) {
     $("search-bar").firstElementChild.style.width = `${(100 * search.worked) / search.work}%`;
@@ -704,6 +710,7 @@ function judge() {
   const points = placedPoints();
   const numbers = usedNumbers();
   const checked = judgeWork({ points, readings: state.readings, cameras, twins, numbers, searching: Boolean(state.search) });
+  checked.placed = placeAligned(checked);
   return { ...checked, points, here: points.filter((_, i) => !checked.away.has(i)), twins, cameras, numbers };
 }
 
@@ -720,6 +727,7 @@ function update() {
   updatePointsStep(checked);
   updateSearch();
   updateNumbers(checked);
+  updateAlign(checked);
   updateWarnings(checked);
   updateReview(checked);
   updateTargets(checked);
@@ -778,7 +786,7 @@ function siteName(site) {
 
 /** Quita las fotos de los demás sitios, con sus lecturas. Las que no traen posición se quedan. */
 function keepSite(site) {
-  if (state.search) {
+  if (state.search || state.aligning) {
     toast("Espera a que termine la búsqueda para quitar fotos.", { error: true });
     return;
   }
@@ -862,6 +870,130 @@ function setTargets({ points, links }) {
   });
 }
 
+// ---------- Alinear las fotos ----------
+
+/** Lo que puede separarse una lectura del sitio donde la ponen las demás (en radios de su círculo). */
+const OUT_OF_PLACE = 1.5;
+/** La evidencia de un blanco que se encontró justo donde lo ponen las fotos alineadas, y del tamaño que toca. */
+const ALIGNED = 8;
+
+/**
+ * Con las fotos alineadas, el sitio de cada blanco según las lecturas buenas. Una que sale lejos de él pasa a «lejos», aunque
+ * por el GPS del dron pareciera estar bien: aquí se sabe a un par de píxeles.
+ */
+function placeAligned({ problems, confidence }) {
+  if (!state.aligned) return new Map();
+  const good = state.readings.filter((r) => !DROPPED.has(problems.get(r.id)) && !TO_REVIEW.has(problems.get(r.id)));
+  const placed = placeTargets(state.aligned, good);
+  for (const r of good) {
+    const spot = placed.get(r.target);
+    const photo = photoById(r.photoId);
+    if (!spot || spot.agree.has(r.id) || r.confirmed || spot.agree.size < 3 || !photo) continue;
+    const at = whereIn(state.aligned, photo, spot);
+    if (at && Math.hypot(at.x - r.x, at.y - r.y) < OUT_OF_PLACE * at.radius) continue;
+    if (!state.aligned.photos.has(r.photoId)) continue;
+    problems.set(r.id, "alineadas");
+    confidence.set(r.id, 0);
+  }
+  return placed;
+}
+
+/** Las fotos donde ya está cada blanco, aunque falte revisarlo. */
+const takenSites = (problems) => new Set(state.readings.filter((r) => !DROPPED.has(problems.get(r.id)) && problems.get(r.id) !== "alineadas").map((r) => `${r.photoId} ${r.target}`));
+
+function updateAlign({ placed, problems }) {
+  const usable = alignable(state.photos);
+  const busy = Boolean(state.aligning);
+  const read = new Set(state.readings.map((r) => r.photoId)).size;
+  $("align-button").hidden = busy;
+  $("align-button").disabled = usable.length < 5 || !read || Boolean(state.search);
+  $("align-button").textContent = state.aligned ? "Alinear otra vez" : "Alinear las fotos";
+  $("align-cancel").hidden = !busy;
+  $("cloud-button").hidden = busy || !state.aligned;
+  if (busy) return;
+  $("align-bar").hidden = true;
+  if (!state.aligned) {
+    setStep("step-align", "Opcional. Alinea las fotos entre sí, como Metashape, y busca cada blanco en las fotos donde no se leyó.");
+    return;
+  }
+  const { photos, error, added } = state.aligned;
+  const taken = takenSites(problems);
+  const asked = state.aligned.asked.filter((m) => !taken.has(`${m.photo.id} ${m.target}`));
+  const left = usable.length - photos.size;
+  const parts = [`${plural(photos.size, "foto alineada", "fotos alineadas")}${left > 0 ? ` y ${number(left)} sin alinear` : ""}: coinciden a ${number(error, 1)} píxeles`];
+  parts.push(added ? `Se ${added === 1 ? "añadió" : "añadieron"} ${plural(added, "lectura", "lecturas")}` : placed.size ? "No se añadió ninguna lectura" : "Hace falta leer cada blanco en dos fotos para saber dónde está");
+  if (asked.length) parts.push(`En ${plural(asked.length, "sitio más debería haber un blanco y no se ve claro", "sitios más debería haber un blanco y no se ve claro")}`);
+  setStep("step-align", `${parts.join(". ")}.`, "done");
+}
+
+$("align-button").addEventListener("click", async () => {
+  if (state.aligning || state.search) return;
+  const photos = alignable(state.photos);
+  const bar = $("align-bar");
+  const show = (text, part) => {
+    bar.hidden = false;
+    bar.firstElementChild.style.width = `${Math.round(100 * part)}%`;
+    setStep("step-align", `${text}…`);
+  };
+  try {
+    show("Buscando detalles en las fotos", 0);
+    state.aligning = alignPhotos(photos, { onProgress: show });
+    update();
+    const aligned = await state.aligning.promise;
+    if (!aligned) return;
+    state.aligned = { ...aligned, asked: [], added: 0 };
+    const { problems, placed } = judge();
+    // Donde ya hay una lectura de ese número, aunque esté por revisar, no se busca otra.
+    const taken = takenSites(problems);
+    const missing = missingTargets(aligned, photos, placed, (id, target) => taken.has(`${id} ${target}`));
+    show("Buscando los blancos que faltan", 0);
+    state.aligning = lookFor(missing, { inverted: state.inverted, clockwise: state.clockwise, onProgress: (part) => show("Buscando los blancos que faltan", part) });
+    const looked = await state.aligning.promise;
+    if (!looked) return;
+    for (const m of looked.filter((q) => q.found)) {
+      const { x, y, center, ring, axes } = m.found;
+      state.readings.push({ target: m.target, x, y, center, ring, axes, evidence: ALIGNED, reason: null, crop: withUrl(m.crop), id: nextId++, photoId: m.photo.id, photo: m.photo.name, confirmed: false, auto: true, aligned: true });
+      state.aligned.added += 1;
+    }
+    state.aligned.asked = looked.filter((q) => !q.found && !isHidden(aligned, q, placed));
+    toast(state.aligned.added ? `Listo: ${plural(state.aligned.added, "lectura nueva", "lecturas nuevas")}.` : "Listo: las fotos están alineadas.");
+  } catch (error) {
+    console.error(error);
+    toast(error.message, { error: true });
+  } finally {
+    state.aligning = null;
+    update();
+  }
+});
+$("align-cancel").addEventListener("click", () => {
+  state.aligning?.stop();
+  state.aligning = null;
+  toast("Alineación cancelada.");
+  update();
+});
+
+let cloudView = null;
+$("cloud-button").addEventListener("click", async () => {
+  const { cloud, photos } = state.aligned;
+  $("cloud-dialog").showModal();
+  try {
+    const { createCloudView } = await import("./align-view.js?v=20261226b");
+    cloudView ??= createCloudView($("cloud-box"), $("cloud-labels"));
+    const marks = [...judge().placed].map(([target, { place }]) => ({ name: `${target}`, at: place }));
+    cloudView.show({ cloud, drones: [...photos.values()].map(({ pose }) => [...pose.C]), marks });
+    $("cloud-note").textContent = `${plural(cloud.points.length / 3, "punto", "puntos")}. En azul, el dron en cada foto${marks.length ? "; en amarillo, los blancos" : ""}.`;
+  } catch (error) {
+    console.error(error);
+    $("cloud-note").textContent = "Este navegador no pudo dibujar la nube en 3D.";
+  }
+});
+$("cloud-top").addEventListener("click", () => cloudView?.fromAbove());
+$("cloud-side").addEventListener("click", () => cloudView?.fromSide());
+$("cloud-save").addEventListener("click", async () => {
+  const { toPly } = await import("./align-view.js?v=20261226b");
+  download(toPly(state.aligned.cloud), "nube_ligera.ply", "application/octet-stream");
+});
+
 /** El recorte con su marca: una cruz en el centro y el borde del círculo. */
 function cropHtml(r) {
   const { url, x0, y0, side } = r.crop;
@@ -888,6 +1020,7 @@ function drawingHtml(target, r) {
 }
 
 const REASONS = {
+  alineadas: (t) => `En las demás fotos el ${t} está en otro sitio.`,
   repetido: (t) => `El ${t} sale más de una vez en esta foto, y solo hay uno. Quita el que no es.`,
   dibujo: () => "Su anillo no mide como el de los demás blancos.",
   lejos: (t) => `Por la posición del dron, el ${t} no debería estar ahí.`,
@@ -984,6 +1117,7 @@ function setCards(box, cards) {
 
 function updateTargets({ here, problems, confidence, items }) {
   const names = pointsByTarget(here);
+  const taken = takenSites(problems);
   const byTarget = new Map();
   for (const r of state.readings) {
     if (TO_REVIEW.has(problems.get(r.id)) || DROPPED.has(problems.get(r.id))) continue;
@@ -1018,6 +1152,7 @@ function updateTargets({ here, problems, confidence, items }) {
               </figure>`,
             )
             .join("")}</div>
+          ${unclearHtml(t, taken)}
         </article>`,
       };
     }),
@@ -1046,7 +1181,21 @@ $("target-list").addEventListener("click", (event) => {
   const row = event.target.closest("[data-target]");
   if (row) document.getElementById(`blanco-${row.dataset.target}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
 });
+/** Las fotos donde el blanco debería salir y no se ve claro: se abren justo en ese sitio para marcarlo a mano. */
+function unclearHtml(target, taken) {
+  const list = (state.aligned?.asked ?? []).map((m, i) => ({ ...m, i })).filter((m) => m.target === target && !taken.has(`${m.photo.id} ${target}`));
+  if (!list.length) return "";
+  return `<details class="gcp-unclear"><summary>Debería salir también en ${plural(list.length, "foto", "fotos")}, pero no se ve claro</summary><div>${list
+    .map((m) => `<button class="button outline small" type="button" data-asked="${m.i}" title="${escape(m.photo.name)}">${escape(shortName(m.photo.name))}</button>`)
+    .join("")}</div></details>`;
+}
 $("target-cards").addEventListener("click", (event) => {
+  const asked = event.target.closest("[data-asked]");
+  if (asked) {
+    const { photo, target, x, y, radius } = state.aligned.asked[Number(asked.dataset.asked)];
+    viewer.open(photo, { id: null, target, x, y, center: { a: radius, b: radius, angle: 0 }, ring: null, axes: null });
+    return;
+  }
   const figure = event.target.closest("figure");
   if (!figure) return;
   const id = Number(figure.dataset.id);
@@ -1160,7 +1309,7 @@ $("download-checks").addEventListener("click", () => save("checks"));
 $("download-csv").addEventListener("click", () => save("csv"));
 
 addEventListener("beforeunload", (event) => {
-  if (state.unsaved || state.search) event.preventDefault();
+  if (state.unsaved || state.search || state.aligning) event.preventDefault();
 });
 
 // ---------- Comienzo ----------

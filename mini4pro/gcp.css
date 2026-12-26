@@ -849,3 +849,83 @@
     break-after: auto;
   }
 }
+
+/* Los sitios donde debería salir un blanco, y la nube ligera de las fotos alineadas. */
+.gcp-unclear {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.gcp-unclear summary {
+  cursor: pointer;
+}
+
+.gcp-unclear div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.gcp-cloud {
+  width: min(1100px, 94vw);
+  max-width: none;
+  height: min(780px, 90vh);
+  max-height: none;
+}
+
+.gcp-cloud[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.gcp-cloud-box {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #0b0e11;
+}
+
+.gcp-cloud-box canvas {
+  display: block;
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+
+.gcp-cloud-labels {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.gcp-cloud-labels span {
+  position: absolute;
+  left: 0;
+  top: 0;
+  padding: 2px 7px;
+  border-radius: 7px;
+  background: rgba(12, 16, 20, 0.86);
+  color: #ffd60a;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.gcp-cloud-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+}
+
+.gcp-cloud-bar p {
+  flex: 1 1 220px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-2);
+}

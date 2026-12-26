@@ -49,7 +49,15 @@ los demás y el sitio. Con 90 % o más se usa, con menos de 15 % se descarta y l
 usan los escribe la persona en la página; sin escribirlos valen los 161. Cada sitio se juzga por su
 cuenta (`judgeWork`): si las coordenadas o parte de las fotos son de otro trabajo, se avisa una vez y no se mezclan.
 El sitio pesa poco: con el GPS y la brújula del dron, sin alinear las fotos, se equivoca por cientos de píxeles. Por eso no
-aprueba ni descarta solo, y la página no dice dónde «debería» verse un blanco que no encontró.
+aprueba ni descarta solo, y sin alinear las fotos la página no dice dónde «debería» verse un blanco que no encontró.
+
+Para eso está el paso «Blancos que faltan», que alinea las fotos en el navegador, con todos los núcleos del procesador
+(`gcp-align.js` reparte el trabajo entre hilos). Busca los detalles de cada foto (`align-features.js`), mide a qué altura está lo
+que se ve, compara cada foto con sus vecinas y ajusta todas a la vez (`align.js`). Las inclinadas se comparan como si miraran
+hacia abajo. Con eso sabe a un par de píxeles dónde cae cada blanco: lo busca en las fotos donde no se leyó, pasa a revisión
+las lecturas que quedan en otro sitio y dice dónde hay uno que no se ve claro. El lente del Mini 4 Pro ya está medido
+(`LENSES`), porque en un vuelo que solo mira hacia abajo el foco no se puede medir. La nube ligera de puntos se ve en 3D y se
+descarga en PLY.
 
 `mini4pro/hyperlapse.html` arma un video acelerado con las fotos de una órbita o de unos waypoints de hyperlapse: las
 ordena, quita el temblor y los saltos de luz, y da un MP4 en 1080p o 4K. El video lo hace el propio navegador
