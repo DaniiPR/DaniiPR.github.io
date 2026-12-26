@@ -94,5 +94,13 @@ Con «Solo la casa, con más detalle» se tocan las esquinas del terreno en el m
 300,000 triángulos; si para llegar ahí hubiera que mover algo más de 6 cm, se queda con unos pocos más. La escala es la del GPS del dron: en tres trabajos falló entre 0.1 y 0.8 % (en área, el doble). Para medir más
 fino hacen falta blancos. Pide WebGPU: Chrome o Edge en una computadora.
 
+`mini4pro/splat.html` muestra la propiedad como un splat: millones de gotas de color en vez de una malla. Los carros, los cables, las
+matas y los postes se ven casi como en las fotos, pero la superficie no sirve para medir: para techos y sombra está el modelo. Se hace
+con las mismas fotos y capturas, que alinea `photos-model.js`, o llega ya alineado desde el modelo con «Verlo en splat».
+`splat-worker.js` endereza las fotos en la tarjeta gráfica, entrena las gotas y las dibuja mientras aprenden; `splat-job.js` decide a
+qué tamaño entra cada foto y de qué color empieza cada punto. También abre un `.ply` hecho en otro programa (`splat-ply.js`) y guarda el
+suyo en ese formato, que abre cualquier visor. El entrenador es Splat.js (`mini4pro/vendor/splatjs/`, licencia MIT). Con fotos que solo
+miran hacia abajo las paredes salen borrosas: hace falta la vuelta en video.
+
 Pruebas: `node --test mini4pro/test/planner.test.mjs mini4pro/test/sync.test.mjs mini4pro/test/ppk.test.mjs`
 (o `node --test mini4pro/test/*.mjs` para todas; con `BLANCOS_TODO=1` prueba los 161 blancos en los 12 giros, unos dos minutos)

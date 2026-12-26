@@ -22,7 +22,7 @@
     <link rel="stylesheet" href="styles.css?v=20261226a" />
     <link rel="stylesheet" href="ppk.css?v=20261226a" />
     <link rel="stylesheet" href="gcp.css?v=20261226d" />
-    <link rel="stylesheet" href="modelo.css?v=20261226f" />
+    <link rel="stylesheet" href="modelo.css?v=20261226g" />
   </head>
   <body class="ppk-page gcp-page modelo-page">
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -47,7 +47,8 @@
         <div class="params">
           <p class="summary">
             Sigue el sol de todo el año sobre un modelo 3D y dice qué árboles, casas o postes le dan sombra al techo. Todo pasa
-            en este navegador: ni las fotos ni el modelo se suben a ningún sitio.
+            en este navegador: ni las fotos ni el modelo se suben a ningún sitio. Si solo quieres ver o enseñar la propiedad casi como
+            en las fotos, hazla en <a href="splat.html">splat</a>.
           </p>
 
           <div class="ppk-step" id="step-model">
@@ -77,6 +78,7 @@
                   <div class="gcp-step-buttons">
                     <button id="keep-model" class="button outline small" type="button">Bajar</button>
                     <button id="lot-button" class="button outline small" type="button">Solo la casa, con más detalle</button>
+                    <button id="splat-button" class="button outline small" type="button">Verlo en splat</button>
                     <button id="whole-button" class="button outline small" type="button" hidden>Volver al modelo entero</button>
                   </div>
                 </div>
@@ -171,6 +173,6 @@
     <div id="toast" class="toast gcp-toast" role="status" hidden><span id="toast-text"></span></div>
     <div id="drop-veil" class="gcp-veil" hidden>Suelta el modelo o las fotos</div>
 
-    <script type="module" src="modelo-app.js?v=20261226f"></script>
+    <script type="module" src="modelo-app.js?v=20261226g"></script>
   </body>
 </html>

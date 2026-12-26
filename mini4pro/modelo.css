@@ -196,3 +196,12 @@
     bottom: 14px;
   }
 }
+
+.splat-page .modelo-stage canvas {
+  width: 100%;
+  height: 100%;
+}
+
+.modelo-page .summary a {
+  color: var(--accent-text);
+}
