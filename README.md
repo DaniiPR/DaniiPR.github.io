@@ -59,6 +59,12 @@ las lecturas que quedan en otro sitio y dice dónde hay uno que no se ve claro. 
 (`LENSES`), porque en un vuelo que solo mira hacia abajo el foco no se puede medir. La nube ligera de puntos se ve en 3D y se
 descarga en PLY.
 
+También ubica las que no traen GPS, como los cuadros PNG sacados de un video en órbita (`align-locate.js`). Cada una se endereza como
+si mirara hacia abajo, se compara con los puntos de las fotos ya alineadas y de ahí sale de dónde se tomó; después se ajustan todas
+juntas, cada clase de cámara con su propio lente. Si dañan lo que ya estaba bien, se dejan fuera. En la vista 3D cada cámara es una
+pirámide que se abre hacia donde miraba, y «Cámaras» baja la lista en un CSV: posición, altura sobre el despegue y los tres
+ángulos (pitch -90 es hacia abajo). Hacen falta por lo menos cinco fotos con GPS del mismo sitio.
+
 `mini4pro/hyperlapse.html` arma un video acelerado con las fotos de una órbita o de unos waypoints de hyperlapse: las
 ordena, quita el temblor y los saltos de luz, y da un MP4 en 1080p o 4K. El video lo hace el propio navegador
 (WebCodecs) y lo escribe mp4-muxer (`mini4pro/vendor/`, licencia MIT). Las fotos no salen del navegador.

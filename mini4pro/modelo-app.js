@@ -126,7 +126,7 @@ const handlers = {
 
 async function make3d(photos) {
   if (busy) return;
-  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261226c");
+  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261226d");
   if (photos.length < LEAST_PHOTOS) return toast("Escoge todas las fotos del vuelo: con menos de " + LEAST_PHOTOS + " no sale un modelo.");
   photos.sort((a, b) => a.name.localeCompare(b.name, "en"));
   const before = $("model-status").textContent;

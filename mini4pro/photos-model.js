@@ -2,7 +2,7 @@
 // malla con textura (dense-worker.js).
 import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261226a";
 import { HEAD_BYTES, jpegInfo, photoCamera } from "./gcp-photos.js?v=20261226b";
-import { alignable, alignPhotos } from "./gcp-align.js?v=20261226c";
+import { alignable, alignPhotos } from "./gcp-align.js?v=20261226d";
 
 /** Con menos no sale un modelo que sirva. */
 export const LEAST_PHOTOS = 5;

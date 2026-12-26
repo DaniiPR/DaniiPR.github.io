@@ -32,7 +32,7 @@ import {
 import { CoordinateFile } from "./coordinate-file.js?v=20261226a";
 import { setupPrint } from "./gcp-print.js?v=20261226b";
 import { createViewer } from "./gcp-viewer.js?v=20261226b";
-import { alignable, alignPhotos, isHidden, lookFor, missingTargets, placeTargets, whereIn } from "./gcp-align.js?v=20261226c";
+import { alignable, alignPhotos, camerasOf, isHidden, lookFor, missingTargets, placeTargets, toCamerasCsv, unplaced, whereIn } from "./gcp-align.js?v=20261226d";
 
 const LOCALE = "es-PR";
 const $ = (id) => document.getElementById(id);
@@ -904,9 +904,8 @@ const takenSites = (problems) => new Set(state.readings.filter((r) => !DROPPED.h
 function updateAlign({ placed, problems }) {
   const usable = alignable(state.photos);
   const busy = Boolean(state.aligning);
-  const read = new Set(state.readings.map((r) => r.photoId)).size;
   $("align-button").hidden = busy;
-  $("align-button").disabled = usable.length < 5 || !read || Boolean(state.search);
+  $("align-button").disabled = usable.length < 5 || Boolean(state.search);
   $("align-button").textContent = state.aligned ? "Alinear otra vez" : "Alinear las fotos";
   $("align-cancel").hidden = !busy;
   $("cloud-button").hidden = busy || !state.aligned;
@@ -919,8 +918,11 @@ function updateAlign({ placed, problems }) {
   const { photos, error, added } = state.aligned;
   const taken = takenSites(problems);
   const asked = state.aligned.asked.filter((m) => !taken.has(`${m.photo.id} ${m.target}`));
-  const left = usable.length - photos.size;
-  const parts = [`${plural(photos.size, "foto alineada", "fotos alineadas")}${left > 0 ? ` y ${number(left)} sin alinear` : ""}: coinciden a ${number(error, 1)} píxeles`];
+  const loose = [...photos.values()].filter((p) => p.loose).length;
+  const left = usable.length - (photos.size - loose);
+  const parts = [`${plural(photos.size - loose, "foto alineada", "fotos alineadas")}${left > 0 ? ` y ${number(left)} sin alinear` : ""}: coinciden a ${number(error, 1)} píxeles`];
+  const all = unplaced(state.photos).length;
+  if (all) parts.push(loose ? `De las ${number(all)} sin GPS, como las capturas de video, ya se sabe dónde estaba el dron y hacia dónde miraba en ${number(loose)}` : `No se pudo saber dónde se tomó ninguna de las ${number(all)} sin GPS`);
   parts.push(added ? `Se ${added === 1 ? "añadió" : "añadieron"} ${plural(added, "lectura", "lecturas")}` : placed.size ? "No se añadió ninguna lectura" : "Hace falta leer cada blanco en dos fotos para saber dónde está");
   if (asked.length) parts.push(`En ${plural(asked.length, "sitio más debería haber un blanco y no se ve claro", "sitios más debería haber un blanco y no se ve claro")}`);
   setStep("step-align", `${parts.join(". ")}.`, "done");
@@ -928,7 +930,8 @@ function updateAlign({ placed, problems }) {
 
 $("align-button").addEventListener("click", async () => {
   if (state.aligning || state.search) return;
-  const photos = alignable(state.photos);
+  const [usable, loose] = [alignable(state.photos), unplaced(state.photos)];
+  const photos = [...usable, ...loose];
   const bar = $("align-bar");
   const show = (text, part) => {
     bar.hidden = false;
@@ -937,7 +940,7 @@ $("align-button").addEventListener("click", async () => {
   };
   try {
     show("Buscando detalles en las fotos", 0);
-    state.aligning = alignPhotos(photos, { onProgress: show });
+    state.aligning = alignPhotos(usable, { loose, onProgress: show });
     update();
     const aligned = await state.aligning.promise;
     if (!aligned) return;
@@ -977,11 +980,15 @@ $("cloud-button").addEventListener("click", async () => {
   const { cloud, photos } = state.aligned;
   $("cloud-dialog").showModal();
   try {
-    const { createCloudView } = await import("./align-view.js?v=20261226b");
+    const { createCloudView } = await import("./align-view.js?v=20261226d");
     cloudView ??= createCloudView($("cloud-box"), $("cloud-labels"));
     const marks = [...judge().placed].map(([target, { place }]) => ({ name: `${target}`, at: place }));
-    cloudView.show({ cloud, drones: [...photos.values()].map(({ pose }) => [...pose.C]), marks });
-    $("cloud-note").textContent = `${plural(cloud.points.length / 3, "punto", "puntos")}. En azul, el dron en cada foto${marks.length ? "; en amarillo, los blancos" : ""}.`;
+    const cameras = [...photos.values()];
+    cloudView.show({ cloud, cameras, marks });
+    const notes = ["en azul, dónde estaba el dron en cada foto y hacia dónde miraba"];
+    if (cameras.some((c) => c.loose)) notes.push("en rosado, las que no traían GPS");
+    if (marks.length) notes.push("en amarillo, los blancos");
+    $("cloud-note").textContent = `${plural(cloud.points.length / 3, "punto", "puntos")}: ${notes.join("; ")}.`;
   } catch (error) {
     console.error(error);
     $("cloud-note").textContent = "Este navegador no pudo dibujar la nube en 3D.";
@@ -990,9 +997,10 @@ $("cloud-button").addEventListener("click", async () => {
 $("cloud-top").addEventListener("click", () => cloudView?.fromAbove());
 $("cloud-side").addEventListener("click", () => cloudView?.fromSide());
 $("cloud-save").addEventListener("click", async () => {
-  const { toPly } = await import("./align-view.js?v=20261226b");
+  const { toPly } = await import("./align-view.js?v=20261226d");
   download(toPly(state.aligned.cloud), "nube_ligera.ply", "application/octet-stream");
 });
+$("cameras-save").addEventListener("click", () => download(toCamerasCsv(camerasOf(state.aligned, state.photos)), "camaras.csv", "text/csv"));
 
 /** El recorte con su marca: una cruz en el centro y el borde del círculo. */
 function cropHtml(r) {
