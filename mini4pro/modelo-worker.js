@@ -5,6 +5,7 @@ import { imageBlob, readModel, splitByPart, writeGlb } from "./glb.js?v=20261225
 import { buildBvh, traceCpu } from "./bvh.js?v=20261225a";
 import { openGpu, traceGpu } from "./bvh-gpu.js?v=20261225a";
 import { buildingOf, colorMap, describe, findObjects, findRoofs, heightMap, labelTriangles, LEAST, perimeter, reachOf, roofPoints, summarize, sunPath } from "./shade.js?v=20261226c";
+import { heightGrid, outlinesDxf, roofOutlines } from "./roof-outline.js?v=20261226h";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
 
 let model = null;
@@ -105,6 +106,37 @@ async function calculate({ chosen, latitude }) {
   });
 }
 
+/** Los contornos de los techos escogidos, con un mapa de alturas mucho más fino que el de la sombra. */
+async function outline({ chosen }) {
+  const { w, h, cell, x0, y0 } = grid;
+  const ids = new Set(chosen);
+  const box = [Infinity, Infinity, -Infinity, -Infinity];
+  roofs.label.forEach((id, i) => {
+    if (!ids.has(id)) return;
+    const [x, y] = [x0 + (i % w) * cell, y0 + Math.floor(i / w) * cell];
+    box[0] = Math.min(box[0], x - 5);
+    box[1] = Math.min(box[1], y - 5);
+    box[2] = Math.max(box[2], x + 5);
+    box[3] = Math.max(box[3], y + 5);
+  });
+  const [wide, deep] = [box[2] - box[0], box[3] - box[1]];
+  const options = {
+    ours: (x, y) => {
+      const id = roofs.label[Math.floor((y - y0) / cell) * w + Math.floor((x - x0) / cell)];
+      return id && x >= x0 && x < x0 + w * cell ? (ids.has(id) ? 1 : -1) : 0;
+    },
+  };
+  const fine = { cell: Math.max(0.02, Math.sqrt((wide * deep) / 5e6)), box };
+  say("Sacando los contornos", 0.2);
+  const first = roofOutlines(heightGrid(model, fine), options);
+  say("Sacando los contornos", 0.6);
+  // Otra vez, ya sin las copas que tapan la orilla.
+  const found = first.areas.length ? roofOutlines(heightGrid(model, { ...fine, under: first.under }), options) : first;
+  if (!found.buildings.length) throw new Error("No encontré una superficie plana en los techos marcados.");
+  const { areas, buildings } = found;
+  self.postMessage({ type: "outlined", areas, buildings, dxf: outlinesDxf(found) });
+}
+
 /** Cuántos triángulos merece cada objeto; lo que sobra es para el edificio. */
 const BUDGET = { "Árbol": (m2) => Math.min(40000, 900 * m2), "Casa vecina": (m2) => 3000 + 130 * m2, "Poste": () => 4000, "Objeto": () => 3000 };
 
@@ -196,7 +228,7 @@ async function lighten({ limit }) {
   self.postMessage({ type: "saved", blob: writeGlb(model, [whole]), triangles: size(whole), before: model.triangles, whole: true });
 }
 
-const jobs = { open: ({ file }) => open(file), calculate, save, lighten };
+const jobs = { open: ({ file }) => open(file), calculate, outline, save, lighten };
 let queue = Promise.resolve();
 
 self.addEventListener("message", ({ data }) => {

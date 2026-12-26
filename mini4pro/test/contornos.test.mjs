@@ -1,0 +1,127 @@
+// Los contornos del techo: una casa inventada con pretil, dos niveles, un tanque y una palma encima de la orilla.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { areaOf, heightGrid, outlinesDxf, rings, roofOutlines, straighten } from "../roof-outline.js";
+
+const TURN = 0.06;
+const turned = ([x, y]) => [x * Math.cos(TURN) - y * Math.sin(TURN), x * Math.sin(TURN) + y * Math.cos(TURN)];
+
+/** Una malla de cajas giradas 3.4 grados. Cada caja: [x0, y0, x1, y1, arriba], con las paredes hasta el suelo. */
+function model(boxes) {
+  const position = [];
+  const index = [];
+  const quad = (...p) => {
+    const at = position.length / 3;
+    for (const [x, y, z] of p) position.push(...turned([x, y]), z);
+    index.push(at, at + 1, at + 2, at, at + 2, at + 3);
+  };
+  for (const [x0, y0, x1, y1, z, low = 0] of boxes) {
+    quad([x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]);
+    for (const [a, b] of [[[x0, y0], [x1, y0]], [[x1, y0], [x1, y1]], [[x1, y1], [x0, y1]], [[x0, y1], [x0, y0]]]) quad([...a, low], [...b, low], [...b, z], [...a, z]);
+  }
+  return { position: Float32Array.from(position), index: Uint32Array.from(index) };
+}
+
+/** El pretil de un cuarto: cuatro cajas por dentro de la orilla. */
+const parapet = (x0, y0, x1, y1, z, t) => [[x0, y0, x1, y0 + t, z], [x0, y1 - t, x1, y1, z], [x0, y0, x0 + t, y1, z], [x1 - t, y0, x1, y1, z]];
+
+const GROUND = [-16, -14, 16, 14, 0, -1];
+// 12 × 8 m a 3 m de alto, con pretil de 20 cm de ancho y 30 de alto; al lado, 5 × 8 m a 3.6 m, con el suyo.
+const HOUSE = [[-8, -4, 4, 4, 3], ...parapet(-8, -4, 4, 4, 3.3, 0.2), [4, -4, 9, 4, 3.6], ...parapet(4, -4, 9, 4, 3.9, 0.2)];
+const TANK = [-5, 0, -3.5, 1.5, 4.4];
+const BOX = [-15, -13, 13, 13];
+const run = (boxes, options) => {
+  const m = model(boxes);
+  const first = roofOutlines(heightGrid(m, { cell: 0.035, box: BOX }), options);
+  return roofOutlines(heightGrid(m, { cell: 0.035, box: BOX, under: first.under }), options);
+};
+const near = (a, b, most, what) => assert.ok(Math.abs(a - b) <= most, what + ": " + a.toFixed(3) + " y debía ser " + b);
+const lengths = (o) => o.map(([x, y], i) => Math.hypot(o[(i + 1) % o.length][0] - x, o[(i + 1) % o.length][1] - y));
+
+test("borde exterior, pie del pretil por dentro, dos niveles y el tanque", () => {
+  const { areas, buildings } = run([GROUND, ...HOUSE, TANK]);
+  assert.equal(buildings.length, 1);
+  const [house] = buildings;
+  assert.equal(house.outline.length, 4);
+  near(house.size, 17 * 8, 0.6, "exterior");
+  lengths(house.outline).sort((a, b) => a - b).forEach((v, i) => near(v, [8, 8, 17, 17][i], 0.03, "lado"));
+  assert.equal(areas.length, 2);
+  const [low, high] = areas.sort((a, b) => a.height - b.height);
+  near(low.size, 11.6 * 7.6, 0.5, "nivel bajo");
+  near(high.size, 4.6 * 7.6, 0.3, "nivel alto");
+  near(low.height, 3, 0.005, "altura");
+  near(high.height, 3.6, 0.005, "altura");
+  near(high.lip, 0.3, 0.02, "pretil");
+  assert.equal(low.outline.length, 4);
+  assert.ok(low.slope < 0.2);
+  assert.equal(low.holes.length, 1);
+  near(low.holes[0].size, 2.25, 0.12, "tanque");
+  assert.deepEqual(house.areas.slice().sort(), areas.map((a) => a.id).sort());
+});
+
+test("una copa que tapa la orilla no cambia el contorno", () => {
+  // Hojas sueltas, de 5.2 a 6.2 m de alto.
+  const crown = Array.from({ length: 180 }, (_, i) => [-9 + (i % 18) * 0.1, -1.5 + Math.floor(i / 18) * 0.2, -8.9 + (i % 18) * 0.1, -1.3 + Math.floor(i / 18) * 0.2, 5.2 + ((i * 7919) % 97) / 97, 5]);
+  const { buildings } = run([GROUND, ...HOUSE, ...crown]);
+  assert.equal(buildings[0].outline.length, 4);
+  near(buildings[0].size, 17 * 8, 0.6, "exterior");
+});
+
+test("algo recostado del pretil no le hace una muesca al área plana", () => {
+  const { areas } = run([GROUND, ...HOUSE, [-1, -3.8, -0.5, -3.4, 4.1], [-2, 1, -1.4, 1.4, 3.7]]);
+  const low = areas.sort((a, b) => a.height - b.height)[0];
+  assert.equal(low.outline.length, 4);
+  near(low.size, 11.6 * 7.6, 0.5, "nivel bajo");
+  // La consola del medio sí sale como equipo.
+  assert.equal(low.holes.length, 1);
+  near(low.holes[0].size, 0.24, 0.05, "consola");
+});
+
+test("un marco separado del techo por una ranura es del edificio, y un arbusto a su altura no", () => {
+  const frame = [-7, -4.6, 2, -4.4, 3.1];
+  const { buildings } = run([GROUND, ...HOUSE, frame]);
+  near(buildings[0].size, 17 * 8 + 9 * 0.6, 0.8, "con el marco");
+  const bush = Array.from({ length: 120 }, (_, i) => [-6 + (i % 20) * 0.1, 4.2 + Math.floor(i / 20) * 0.1, -5.9 + (i % 20) * 0.1, 4.3 + Math.floor(i / 20) * 0.1, 2.75 + ((i * 7919) % 97) / 97]);
+  const other = run([GROUND, ...HOUSE, ...bush]);
+  near(other.buildings[0].size, 17 * 8, 0.9, "con el arbusto");
+});
+
+test("solo lo escogido: el techo pegado de otro dueño no entra", () => {
+  const next = [[9, -4, 12, 4, 3.6]];
+  const back = (x, y) => [x * Math.cos(TURN) + y * Math.sin(TURN), -x * Math.sin(TURN) + y * Math.cos(TURN)];
+  const ours = (x, y) => {
+    const [u, v] = back(x, y);
+    return Math.abs(v) > 4 || u < -8 || u > 12 ? 0 : u > 9 ? -1 : 1;
+  };
+  const { areas, buildings } = run([GROUND, ...HOUSE, ...next], { ours });
+  assert.equal(buildings.length, 1);
+  assert.equal(areas.length, 2);
+  near(buildings[0].size, 17 * 8, 0.6, "exterior");
+  assert.equal(run([GROUND, ...HOUSE], { ours: () => 0 }).buildings.length, 0);
+});
+
+test("las vueltas de una mancha con hueco, y los lados rectos de un borde con ruido", () => {
+  const inside = new Uint8Array(100);
+  for (let y = 2; y < 8; y += 1) for (let x = 1; x < 9; x += 1) if (!(x === 4 && y === 4)) inside[y * 10 + x] = 1;
+  assert.deepEqual(rings(inside, 10, 10).map(areaOf).sort((a, b) => a - b), [-1, 48]);
+  let seed = 7;
+  const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 0.05;
+  const corners = [[0, 0], [10, 0], [10, 4], [6, 4], [6, 7], [0, 7]].map(turned);
+  const ring = corners.flatMap(([x, y], i) => {
+    const [u, v] = corners[(i + 1) % corners.length];
+    const n = Math.round(Math.hypot(u - x, v - y) / 0.02);
+    return Array.from({ length: n }, (_, k) => [x + ((u - x) * k) / n + noise(), y + ((v - y) * k) / n + noise()]);
+  });
+  const sides = straighten(ring);
+  assert.equal(sides.length, 6);
+  for (const c of corners) assert.ok(Math.min(...sides.map((s) => Math.hypot(s.a[0] - c[0], s.a[1] - c[1]))) < 0.02);
+});
+
+test("el DXF trae cada contorno en su capa y las medidas de los lados", () => {
+  const dxf = outlinesDxf(run([GROUND, ...HOUSE, TANK]));
+  assert.ok(dxf.startsWith("0\r\nSECTION") && dxf.endsWith("EOF\r\n"));
+  assert.equal(dxf.split("POLYLINE\r\n8\r\nBORDE_EXTERIOR").length - 1, 1);
+  assert.equal(dxf.split("POLYLINE\r\n8\r\nAREA_PLANA").length - 1, 2);
+  assert.equal(dxf.split("POLYLINE\r\n8\r\nEQUIPOS").length - 1, 1);
+  assert.match(dxf, /MEDIDAS_EXTERIOR(\r\n[^\r]*)*?\r\n1\r\n(17\.0|16\.9)\d/);
+});
