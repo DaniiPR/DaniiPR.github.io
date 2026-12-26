@@ -222,7 +222,13 @@ export function createModelView(box, { onPick, onMove }) {
       return near.length ? near[near.length >> 1] : 0;
     });
     const line3 = path.map(([x, y], i) => [x, y, around(middle, i, 4).reduce((s, v) => s + v, 0) / 9 + 0.15]);
-    const list = line3.flatMap((q, i) => [...q, ...line3[(i + 1) % line3.length]]);
+    loop(line3, color, width);
+  }
+
+  /** Una línea cerrada que pasa por estos puntos, [x, y, z] en metros, o solo los lados que diga `only(i)`. */
+  function loop(points, color, width, only = () => true) {
+    const list = points.flatMap((q, i) => (only(i) ? [...q, ...points[(i + 1) % points.length]] : []));
+    if (!list.length) return;
     const geometry = new LineSegmentsGeometry();
     geometry.setPositions(list);
     const material = new LineMaterial({ color, linewidth: width, depthTest: false, transparent: true });
@@ -265,5 +271,5 @@ export function createModelView(box, { onPick, onMove }) {
     return copy;
   }
 
-  return { show, paint, tint, drape, ring, clearLines: () => (lines.clear(), draw()), fromAbove, fromSide, project, heightAt, snapshot, resize };
+  return { show, paint, tint, drape, ring, loop, clearLines: () => (lines.clear(), draw()), fromAbove, fromSide, project, heightAt, snapshot, resize };
 }

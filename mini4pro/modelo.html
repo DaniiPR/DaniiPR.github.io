@@ -22,7 +22,7 @@
     <link rel="stylesheet" href="styles.css?v=20261226a" />
     <link rel="stylesheet" href="ppk.css?v=20261226a" />
     <link rel="stylesheet" href="gcp.css?v=20261226d" />
-    <link rel="stylesheet" href="modelo.css?v=20261226f" />
+    <link rel="stylesheet" href="modelo.css?v=20261226i" />
   </head>
   <body class="ppk-page gcp-page modelo-page">
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -100,6 +100,11 @@
             <div class="ppk-step-body">
               <div class="ppk-step-title">Techos de la propiedad</div>
               <p class="ppk-step-status" id="roof-status">Se marcan solos. Toca un techo en el modelo para ponerlo o quitarlo.</p>
+              <div class="gcp-step-buttons">
+                <button id="outline-button" class="button outline small" type="button" disabled>Sacar los contornos</button>
+                <button id="outline-save" class="button outline small" type="button" hidden>Bajar DXF</button>
+              </div>
+              <div id="outlines" class="modelo-objects" hidden></div>
             </div>
           </div>
 
@@ -171,6 +176,6 @@
     <div id="toast" class="toast gcp-toast" role="status" hidden><span id="toast-text"></span></div>
     <div id="drop-veil" class="gcp-veil" hidden>Suelta el modelo o las fotos</div>
 
-    <script type="module" src="modelo-app.js?v=20261226f"></script>
+    <script type="module" src="modelo-app.js?v=20261226i"></script>
   </body>
 </html>

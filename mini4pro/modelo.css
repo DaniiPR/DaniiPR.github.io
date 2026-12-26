@@ -156,6 +156,11 @@
   background: var(--field);
 }
 
+.modelo-object span {
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .modelo-object b {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
