@@ -79,7 +79,7 @@ no sale del navegador: la cuenta (`shade.js`, `bvh.js`) corre en la tarjeta grá
 el procesador con menos puntos. Los triángulos los reduce meshoptimizer (`mini4pro/vendor/`, licencia MIT). Solo cuenta lo que
 sale en el modelo: las nubes, los cables y lo que quede fuera no están.
 
-Con «Sacar los contornos» mide los techos marcados (`roof-outline.js`, sin DOM): el borde exterior, cada área plana hasta el pie del
+Con «Sacar los contornos» mide los techos marcados (`roof-outline.js` y `roof-lines.js`, sin DOM): el borde exterior, cada área plana hasta el pie del
 pretil por dentro, con su pendiente y su altura, y lo que ocupan los tanques y las consolas. Mira el modelo desde arriba en celdas de
 2 cm, pega a cada superficie lo que sigue su plano, y pone los lados rectos y a escuadra solo donde lo medido lo permite. Lo que tapa
 una mata lo mira por debajo y, si no se ve, lo dice. Da un DXF en metros con las medidas de cada lado.

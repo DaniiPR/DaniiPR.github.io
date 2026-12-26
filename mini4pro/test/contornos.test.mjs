@@ -100,6 +100,41 @@ test("solo lo escogido: el techo pegado de otro dueño no entra", () => {
   assert.equal(run([GROUND, ...HOUSE], { ours: () => 0 }).buildings.length, 0);
 });
 
+/** Hojas: cubitos con alturas revueltas entre dos medidas. */
+const leaves = (x0, y0, x1, y1, low, high) => {
+  const out = [];
+  for (let x = x0, k = 1; x < x1; x += 0.1) for (let y = y0; y < y1; y += 0.1, k += 1) out.push([x, y, x + 0.1, y + 0.1, low + ((high - low) * ((k * 7919) % 97)) / 97, low - 0.2]);
+  return out;
+};
+
+test("un edificio ancho sale en una sola pieza aunque en el medio no se vea suelo cerca", () => {
+  const { buildings } = run([GROUND, [-14, -12, 12, 12, 6]]);
+  assert.equal(buildings.length, 1);
+  assert.equal(buildings[0].outline.length, 4);
+  near(buildings[0].size, 26 * 24, 0.8, "exterior");
+});
+
+test("una esquina debajo de una mata sale del cruce de los dos lados que se ven", () => {
+  for (const [low, high] of [[2.6, 3.9], [3.4, 5.2]]) {
+    const { buildings } = run([GROUND, ...HOUSE, ...leaves(-9.2, 2.6, -6.4, 5.2, low, high)]);
+    assert.equal(buildings[0].outline.length, 4, "lados");
+    lengths(buildings[0].outline).sort((a, b) => a - b).forEach((v, i) => near(v, [8, 8, 17, 17][i], 0.05, "lado"));
+  }
+});
+
+test("un cable a la altura del techo, un carro y una persona en la orilla no le sacan picos al borde", () => {
+  const { buildings } = run([GROUND, ...HOUSE, [-2, 4.3, -1.7, 6, 3.2, 3.1], [1, 4.4, 5, 6.2, 1.5], [6, 3.7, 6.4, 4.3, 5.3, 3.6]]);
+  assert.equal(buildings[0].outline.length, 4);
+  near(buildings[0].size, 17 * 8, 0.6, "exterior");
+});
+
+test("una losa pegada casi a la misma altura es del edificio; un patio más abajo, no", () => {
+  const back = (x, y) => [x * Math.cos(TURN) + y * Math.sin(TURN), -x * Math.sin(TURN) + y * Math.cos(TURN)];
+  const ours = (x, y) => (Math.abs(back(x, y)[1]) < 4 && back(x, y)[0] > -8 && back(x, y)[0] < 9 ? 1 : 0);
+  near(run([GROUND, ...HOUSE, [9, -4, 12, 0, 3.4]], { ours }).buildings[0].size, 17 * 8 + 12, 0.7, "con la losa");
+  near(run([GROUND, ...HOUSE, [9, -4, 12, 0, 2]], { ours }).buildings[0].size, 17 * 8, 0.6, "sin el patio");
+});
+
 test("las vueltas de una mancha con hueco, y los lados rectos de un borde con ruido", () => {
   const inside = new Uint8Array(100);
   for (let y = 2; y < 8; y += 1) for (let x = 1; x < 9; x += 1) if (!(x === 4 && y === 4)) inside[y * 10 + x] = 1;

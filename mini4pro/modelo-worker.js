@@ -5,7 +5,7 @@ import { imageBlob, readModel, splitByPart, writeGlb } from "./glb.js?v=20261225
 import { buildBvh, traceCpu } from "./bvh.js?v=20261225a";
 import { openGpu, traceGpu } from "./bvh-gpu.js?v=20261225a";
 import { buildingOf, colorMap, describe, findObjects, findRoofs, heightMap, labelTriangles, LEAST, perimeter, reachOf, roofPoints, summarize, sunPath } from "./shade.js?v=20261226c";
-import { heightGrid, outlinesDxf, roofOutlines } from "./roof-outline.js?v=20261226h";
+import { heightGrid, outlinesDxf, roofOutlines } from "./roof-outline.js?v=20261226i";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
 
 let model = null;

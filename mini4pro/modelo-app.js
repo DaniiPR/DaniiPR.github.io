@@ -1,6 +1,6 @@
 // La página de la sombra del techo: abre un GLB o lo hace con las fotos (photos-model.js), entero o solo la casa; deja escoger los techos, calcula qué les da sombra en el año y da el modelo
 // partido en objetos. El trabajo pesado está en modelo-worker.js y el dibujo en modelo-view.js.
-import { createModelView } from "./modelo-view.js?v=20261226h";
+import { createModelView } from "./modelo-view.js?v=20261226i";
 import { droppedFiles } from "./dropped.js?v=20261226f";
 import { MONTHS } from "./shade.js?v=20261226c";
 
@@ -77,7 +77,7 @@ function refresh() {
 }
 
 function start() {
-  worker = new Worker("modelo-worker.js?v=20261226h", { type: "module" });
+  worker = new Worker("modelo-worker.js?v=20261226i", { type: "module" });
   worker.addEventListener("message", ({ data }) => handlers[data.type](data));
   worker.addEventListener("error", (e) => handlers.error({ during: busy, message: e.message || "La página no pudo cargar su cálculo. Recárgala." }));
 }
