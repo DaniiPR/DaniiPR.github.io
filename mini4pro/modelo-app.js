@@ -1,7 +1,8 @@
 // La página de la sombra del techo: abre un GLB o lo hace con las fotos (photos-model.js), entero o solo la casa; deja escoger los techos, calcula qué les da sombra en el año y da el modelo
 // partido en objetos. El trabajo pesado está en modelo-worker.js y el dibujo en modelo-view.js.
 import { createModelView } from "./modelo-view.js?v=20261226c";
-import { droppedFiles } from "./dropped.js?v=20261226f";
+import { droppedFiles } from "./dropped.js?v=20261226j";
+import { folderOf, foldersOf, inOrder } from "./photo-folders.js?v=20261226j";
 import { MONTHS } from "./shade.js?v=20261226c";
 
 const $ = (id) => document.getElementById(id);
@@ -22,6 +23,9 @@ let busy = null;
 let toastTimer = 0;
 /** El modelo que se está haciendo con las fotos: {promise, stop}. */
 let making = null;
+/** Las fotos escogidas para el próximo modelo, [{file, folder}], y lo que decía la página antes de escogerlas. */
+let basket = [];
+let saidBefore = "";
 /** Las esquinas que se han tocado de la parte que se quiere hacer aparte, [[x, y], ...], o null si no se está marcando. */
 let lot = null;
 /** Triángulos de la casa sola: los que deja Metashape en alta. */
@@ -45,7 +49,14 @@ function setBusy(kind, text = "", part = 0) {
 
 function refresh() {
   $("model-button").disabled = $("photos-button").disabled = $("folder-button").disabled = Boolean(busy);
-  $("model-button").hidden = $("photos-button").hidden = Boolean(making);
+  $("make-button").disabled = $("basket-clear").disabled = Boolean(busy);
+  $("photos-button").hidden = Boolean(making);
+  $("model-button").hidden = Boolean(making) || basket.length > 0;
+  $("basket").hidden = $("make-button").hidden = $("basket-clear").hidden = Boolean(making) || !basket.length;
+  $("folder-button").textContent = basket.length ? "Añadir carpeta" : opened ? "Otra carpeta" : "Escoger carpeta";
+  $("photos-button").textContent = basket.length ? "Añadir fotos" : opened ? "Otras fotos" : "Escoger fotos";
+  $("folder-button").classList.toggle("primary", !basket.length);
+  $("folder-button").classList.toggle("outline", basket.length > 0);
   $("folder-button").hidden = Boolean(making) || !("webkitdirectory" in $("folder-file"));
   $("make-cancel").hidden = $("make-bar").hidden = !making;
   $("made").hidden = !file?.made || !opened || Boolean(making);
@@ -95,8 +106,6 @@ const handlers = {
     $("drop").hidden = true;
     $("stage").hidden = false;
     $("model-button").textContent = "Otro GLB";
-    $("photos-button").textContent = "Otras fotos";
-    $("folder-button").textContent = "Otra carpeta";
     $("tint-box").hidden = true;
     try {
       view ??= createModelView($("stage"), { onPick: pick, onMove: placeLabels });
@@ -142,12 +151,41 @@ const handlers = {
 
 // ---------- El modelo desde las fotos ----------
 
+/** Cambia las fotos escogidas y lo que se ve de ellas. */
+function setBasket(items) {
+  if (items.length && !basket.length) saidBefore = $("model-status").textContent;
+  if (!items.length && basket.length) $("model-status").textContent = saidBefore;
+  basket = items;
+  const folders = foldersOf(basket);
+  $("basket").replaceChildren(...folders.map(({ folder, name, count }) => {
+    const row = document.createElement("li");
+    const title = document.createElement("span");
+    title.textContent = name;
+    title.title = folder;
+    const many = document.createElement("small");
+    many.textContent = count === 1 ? "1 foto" : number(count, 0) + " fotos";
+    const out = document.createElement("button");
+    out.type = "button";
+    out.className = "modelo-remove";
+    out.textContent = "×";
+    out.setAttribute("aria-label", "Quitar " + name);
+    out.addEventListener("click", () => setBasket(basket.filter((p) => p.folder !== folder)));
+    row.append(title, many, out);
+    return row;
+  }));
+  if (basket.length) {
+    const inside = folders.filter((f) => f.folder).length;
+    $("step-model").classList.remove("error");
+    $("model-status").textContent = (basket.length === 1 ? "Una foto" : number(basket.length, 0) + " fotos") + (inside > 1 ? " de " + inside + " carpetas" : "") + ". Añade las que falten, quita lo que no sea de esta casa y crea el modelo.";
+  }
+  refresh();
+}
+
 /** Hace el modelo con `photos`, o con `part` ({again, area}) solo una parte del que ya se hizo. */
 async function make3d(photos, part = null) {
   if (busy) return;
   const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261226f");
   if (!part && photos.length < LEAST_PHOTOS) return toast("Escoge todas las fotos del vuelo: con menos de " + LEAST_PHOTOS + " no sale un modelo.");
-  photos?.sort((a, b) => a.name.localeCompare(b.name, "en"));
   const name = part ? baseName().replace(/-casa$/, "") + "-casa" : "modelo-" + photos[0].name.replace(/\.[^.]*$/, "");
   const before = $("model-status").textContent;
   const show = (text, part) => {
@@ -174,6 +212,7 @@ async function make3d(photos, part = null) {
     next.again = out.again;
     next.whole = part && (file.whole ?? file);
     $("latitude").value = out.latitude.toFixed(1);
+    if (!part) setBasket([]);
     open(next);
   } catch (error) {
     console.error(error);
@@ -182,15 +221,21 @@ async function make3d(photos, part = null) {
   }
 }
 
-/** Lo que se soltó o se escogió: un modelo, o fotos para hacerlo. */
-async function take(files) {
+/** Lo que se soltó o se escogió, [{file, folder}]: un modelo, o fotos que se suman a las que ya estaban. */
+async function take(items) {
+  if (busy) return;
   const { isPhoto, withoutCopies } = await import("./gcp-photos.js?v=20261226b");
-  const photos = files.filter((f) => isPhoto(f.name)).map((f) => ({ file: f }));
+  const photos = inOrder(items.filter(({ file: f }) => isPhoto(f.name)));
   // En la carpeta de un vuelo puede haber también un modelo viejo.
-  const model = files.find((f) => /\.glb$/i.test(f.name));
-  if (model && photos.length < 3) return open(model);
-  if (photos.length) return make3d((await withoutCopies(photos)).map(({ file: f }) => f));
-  toast("Hace falta un archivo .glb o las fotos .jpg del vuelo.");
+  const model = items.find(({ file: f }) => /\.glb$/i.test(f.name))?.file;
+  if (model && photos.length < 3) {
+    setBasket([]);
+    return open(model);
+  }
+  if (!photos.length) return toast("Hace falta un archivo .glb o las fotos .jpg del vuelo.");
+  const fresh = await withoutCopies(photos, basket);
+  if (!fresh.length) return toast("Esas fotos ya estaban.");
+  setBasket(inOrder([...basket, ...fresh]));
 }
 
 // ---------- Solo la casa ----------
@@ -418,7 +463,7 @@ function setView(kind) {
 }
 
 $("model-button").addEventListener("click", () => $("model-file").click());
-$("drop").addEventListener("click", () => $("model-file").click());
+$("drop").addEventListener("click", () => $($("folder-button").hidden ? "photos-file" : "folder-file").click());
 $("model-file").addEventListener("change", (e) => {
   if (e.target.files[0]) open(e.target.files[0]);
   e.target.value = "";
@@ -427,11 +472,13 @@ $("photos-button").addEventListener("click", () => $("photos-file").click());
 $("folder-button").addEventListener("click", () => $("folder-file").click());
 for (const id of ["photos-file", "folder-file"]) {
   $(id).addEventListener("change", (e) => {
-    const picked = [...e.target.files];
+    const picked = [...e.target.files].map((f) => ({ file: f, folder: folderOf(f) }));
     e.target.value = "";
     if (picked.length) take(picked);
   });
 }
+$("make-button").addEventListener("click", () => make3d(basket.map((p) => p.file)));
+$("basket-clear").addEventListener("click", () => setBasket([]));
 $("make-cancel").addEventListener("click", () => {
   making?.stop();
   toast("Modelo cancelado.");

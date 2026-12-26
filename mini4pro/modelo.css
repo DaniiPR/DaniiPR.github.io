@@ -104,6 +104,61 @@
   margin-top: 12px;
 }
 
+.modelo-basket {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 224px;
+  margin: 10px 0 2px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.modelo-basket li {
+  display: grid;
+  grid-template-columns: 1fr auto 32px;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 10px;
+  border-radius: 10px;
+  background: var(--card);
+  font-size: 13px;
+}
+
+.modelo-basket span {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modelo-basket small {
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.modelo-remove {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.modelo-remove:hover,
+.modelo-remove:focus-visible {
+  background: var(--card-hover);
+  color: var(--text);
+}
+
 .modelo-stage.marking canvas {
   cursor: crosshair;
 }
