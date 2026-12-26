@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0b0e11" />
+    <script>
+      // El mismo tema que el planificador: Sistema (por defecto), Claro u Oscuro.
+      try {
+        const theme = localStorage.getItem("mini4pro.theme");
+        const dark = theme === "dark" || (theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        document.querySelector('meta[name="theme-color"]').content = dark ? "#0b0e11" : "#eef1f5";
+      } catch {}
+    </script>
+    <meta name="robots" content="noindex" />
+    <title>Mini 4 Pro · Splat</title>
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="styles.css?v=20261226a" />
+    <link rel="stylesheet" href="ppk.css?v=20261226a" />
+    <link rel="stylesheet" href="gcp.css?v=20261226d" />
+    <link rel="stylesheet" href="modelo.css?v=20261226g" />
+  </head>
+  <body class="ppk-page gcp-page modelo-page splat-page">
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12,2l9,5v10l-9,5 -9,-5V7zM12,4.3L6.1,7.6 12,10.9l5.9,-3.3zM5,9.3v6.5l6,3.3v-6.5zM19,9.3l-6,3.3v6.5l6,-3.3z" /></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z" /></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M19,9h-4V3H9v6H5l7,7 7,-7zM5,18v2h14v-2H5z" /></symbol>
+    </svg>
+
+    <aside id="panel" class="panel">
+      <section class="view">
+        <header class="panel-header">
+          <div class="brand">
+            <div class="brand-mark"><svg><use href="#i-cube" /></svg></div>
+            <div>
+              <h1>Splat</h1>
+              <p>La propiedad como en las fotos</p>
+            </div>
+          </div>
+          <a class="button text small" href="modelo.html"><svg><use href="#i-back" /></svg>Sombra</a>
+        </header>
+
+        <div class="params">
+          <p class="summary">
+            Muestra la propiedad en 3D con millones de gotas de color en vez de una malla: los carros, los cables, las matas y los
+            postes se ven casi como en las fotos. Es para ver y enseñar. Para medir techos y calcular sombra, usa el modelo de la otra
+            página. Todo pasa en este navegador: las fotos no se suben a ningún sitio.
+          </p>
+
+          <div class="ppk-step" id="step-photos">
+            <span class="ppk-n">1</span>
+            <div class="ppk-step-body">
+              <div class="ppk-step-title">Fotos</div>
+              <p class="ppk-step-status" id="status">Las fotos del vuelo y, si grabaste un video dándole la vuelta a la casa, sus capturas. También abre un splat ya hecho (.ply).</p>
+              <div id="make-bar" class="gcp-bar" hidden><span></span></div>
+              <label class="field">
+                <span>Calidad</span>
+                <div class="select-box gcp-select">
+                  <select id="quality">
+                    <option value="quick">Rápida, más o menos un minuto</option>
+                    <option value="fine">Detallada, varios minutos</option>
+                  </select>
+                </div>
+              </label>
+              <div class="gcp-step-buttons">
+                <button id="photos-button" class="button primary small" type="button">Crear con fotos</button>
+                <button id="folder-button" class="button outline small" type="button">Crear con una carpeta</button>
+                <button id="open-button" class="button outline small" type="button">Abrir .ply</button>
+                <button id="again-button" class="button outline small" type="button" hidden>Hacerlo otra vez con esta calidad</button>
+                <button id="stop-button" class="button outline small" type="button" hidden>Detener</button>
+              </div>
+            </div>
+            <input id="photos-file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" multiple hidden />
+            <input id="folder-file" type="file" webkitdirectory multiple hidden />
+            <input id="ply-file" type="file" accept=".ply" hidden />
+          </div>
+
+          <div class="ppk-step waiting" id="step-look">
+            <span class="ppk-n">2</span>
+            <div class="ppk-step-body">
+              <div class="ppk-step-title">Míralo por todos lados</div>
+              <p class="ppk-step-status">Se ve mientras aprende. Un dedo o el botón izquierdo lo gira; dos dedos o el derecho lo mueven; la rueda o el pellizco lo acercan.</p>
+            </div>
+          </div>
+        </div>
+
+        <footer class="ppk-footer gcp-footer">
+          <button id="save" class="button primary" type="button" disabled><svg><use href="#i-download" /></svg>Bajar .ply</button>
+        </footer>
+      </section>
+    </aside>
+
+    <main id="work" class="modelo-work">
+      <button id="drop" class="gcp-drop modelo-drop" type="button">
+        <svg><use href="#i-cube" /></svg>
+        <b>Arrastra aquí las fotos del vuelo o un splat (.ply)</b>
+        <span>Sirven las fotos (.jpg) y las capturas de un video (.jpg o .png), o la carpeta donde están.</span>
+      </button>
+      <div id="stage" class="modelo-stage" hidden>
+        <canvas id="canvas"></canvas>
+        <div class="modelo-tools segmented">
+          <button id="view-top" type="button">Desde arriba</button>
+          <button id="view-side" type="button" class="selected">En 3D</button>
+        </div>
+      </div>
+      <div id="busy" class="modelo-busy" role="status" hidden></div>
+    </main>
+
+    <div id="toast" class="toast gcp-toast" role="status" hidden><span id="toast-text"></span></div>
+    <div id="drop-veil" class="gcp-veil" hidden>Suelta las fotos o el splat</div>
+
+    <script type="module" src="splat-app.js?v=20261226g"></script>
+  </body>
+</html>

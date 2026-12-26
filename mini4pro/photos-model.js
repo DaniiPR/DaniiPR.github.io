@@ -7,7 +7,7 @@ import { alignable, alignPhotos, unplaced } from "./gcp-align.js?v=20261226d";
 /** Con menos no sale un modelo que sirva. */
 export const LEAST_PHOTOS = 5;
 /** La parte de la barra que se lleva la alineación. */
-const ALIGNING = 0.55;
+export const ALIGNING = 0.55;
 
 async function readPhoto(file, id) {
   try {
@@ -59,6 +59,20 @@ async function align(files, { onProgress, halted, started, stopped }) {
   if (!aligned || stopped()) return null;
   if (aligned.photos.size < 3) throw new Error("Las fotos casi no se repiten entre sí: hace falta que una cubra buena parte de la otra.");
   return { job: denseJob([...usable, ...loose], aligned), latitude: usable[0].camera.position[0], used: aligned.photos.size, total: files.length };
+}
+
+/** Solo la alineación, para quien hace otra cosa con las fotos (el splat): {promise, stop()}. La promesa da {job, ...}, o null si se detuvo. */
+export function placePhotos(files, { onProgress = () => {} } = {}) {
+  let stopped = false;
+  let aligning = null;
+  let quit;
+  const halted = new Promise((ok) => (quit = () => ok(null)));
+  const stop = () => {
+    stopped = true;
+    aligning?.stop();
+    quit();
+  };
+  return { promise: align(files, { onProgress, halted, started: (a) => (aligning = a), stopped: () => stopped }), stop };
 }
 
 /**
