@@ -368,9 +368,10 @@ export function straighten(ring, { weight = null, spacing = 0.05, noise = 0.02, 
  *
  * `ours(x, y)` (opcional) dice de quién es cada punto: 1 = un techo escogido, -1 = un techo de otro, 0 = no se sabe. Salen solo los
  * edificios que tienen algo escogido, sin pasarse a los techos de otros.
- * `under` es la altura hasta la que hay que mirar para no ver las copas: con ella se hace otro mapa (heightGrid) y se repite.
+ * Primero con `draft`, que solo da `under`: la altura hasta la que hay que mirar para no ver las copas, o null si no hay techo. Con ella
+ * se hace otro mapa (heightGrid) y se sacan los contornos.
  */
-export function roofOutlines(grid, { steep = 12, least = 2.5, over = 1.8, lip = 0.03, parapet = 1.3, fall = 0.45, ours = null } = {}) {
+export function roofOutlines(grid, { steep = 12, least = 2.5, over = 1.8, lip = 0.03, parapet = 1.3, fall = 0.45, ours = null, draft = false } = {}) {
   const { w, h, cell, x0, y0, z } = grid;
   const P = localPlanes(grid, 0.08);
   const slope = Math.tan((steep * Math.PI) / 180) * cell;
@@ -425,7 +426,7 @@ export function roofOutlines(grid, { steep = 12, least = 2.5, over = 1.8, lip = 
     withoutLeaning(mask, box, plane, grid);
     const loops = rings(mask, box.w, box.h).map((r) => ({ r: r.map(([x, y]) => [x + box.x, y + box.y]), size: areaOf(r) * cell * cell }));
     const outer = loops.reduce((a, b) => (b.size > a.size ? b : a));
-    return { ...area, plane, cells, outer: outer.r, inner: loops.filter((l) => l !== outer && -l.size > 0.04) };
+    return { ...area, plane, cells, mask, box, outer: outer.r, inner: loops.filter((l) => l !== outer && -l.size > 0.04) };
   }).filter(Boolean);
   // Pesan poco los puntos del borde que quedan debajo de una copa o donde no hay modelo.
   const near = around(0.1 / cell);
@@ -438,10 +439,16 @@ export function roofOutlines(grid, { steep = 12, least = 2.5, over = 1.8, lip = 
     }
     return 1;
   });
+  if (draft) return { under: areas.length ? below(grid, areas, outerMask(grid, areas, { parapet, fall, owner }).solid, parapet) : null };
+  const own = new Int32Array(w * h);
+  for (const a of areas) for (const i of a.cells) own[i] = a.id;
   for (const area of areas) {
     const { lip: up, clear: beside } = rises(area, grid);
     area.lip = up;
-    area.sides = straighten(world(area.outer), { weight: weigh(area.outer, area.height).map((v, i) => (beside[i] ? v : HIDDEN)) });
+    const weight = weigh(area.outer, area.height).map((v, i) => (beside[i] ? v : HIDDEN));
+    area.sides = innerEdge(area, grid, { weight, world, hidden, own }) ?? straighten(world(area.outer), { weight });
+    delete area.mask;
+    delete area.box;
     area.outline = area.sides.map((s) => s.a);
     area.size = Math.abs(areaOf(area.outline));
     area.slope = (Math.atan(Math.hypot(area.plane.a, area.plane.b)) * 180) / Math.PI;
@@ -453,12 +460,11 @@ export function roofOutlines(grid, { steep = 12, least = 2.5, over = 1.8, lip = 
   }
   areas = areas.filter((a) => a.outline.length > 2);
   const outer = outerEdges(grid, areas, { parapet, fall, world, weigh, owner, smooth: flat });
-  const under = below(grid, areas, outer.solid, parapet);
   const buildings = outer.buildings.filter((b) => areas.some((a) => a.chosen && b.areas.includes(a.id)));
   const kept = new Set(buildings.flatMap((b) => b.areas));
   // El mapa de trabajo no sale: solo las medidas.
   areas = areas.filter((a) => kept.has(a.id)).map(({ cells, outer, chosen, ...a }) => a);
-  return { areas, buildings, under };
+  return { areas, buildings };
 }
 
 /** Hasta qué altura mirar cerca de los techos para no ver las copas que los tapan. Lo que está rodeado de techo (un tanque) se queda. */
@@ -625,9 +631,77 @@ function ownAreas(areas, { w, h, cell, z }) {
   return areas.filter((a) => taken.has(a.id));
 }
 
-/** El borde exterior: las áreas planas, sus pretiles y lo que tienen encima, hasta donde la altura cae. */
-function outerEdges(grid, every, { parapet, fall, world, weigh, owner, smooth }) {
-  const { w, h, cell, x0, y0, z, shaded } = grid;
+/**
+ * Los lados de una mancha hechos con las rectas que se ven (roof-lines.js). `want`: cuánto quiere cada celda de `box` quedar adentro;
+ * `drawn`: los lados de donde salen las rectas; `reach`: hasta dónde se corre un lado para llegar a la orilla que se ve, en metros.
+ */
+function trace(want, box, { cell, x0, y0 }, drawn, { reach = 0.3, ...options } = {}) {
+  // Donde se ve la orilla: el borde pasa por ahí sin costo.
+  const out = spreadFrom(Uint8Array.from(want, (v) => (v < -0.2 ? 1 : 0)), box.w, box.h, 3).far;
+  const edge = spreadFrom(Uint8Array.from(want, (v, i) => (v > 0.3 && out[i] !== 65535 ? 1 : 0)), box.w, box.h, 2).far.map((v) => (v !== 65535 ? 1 : 0));
+  const field = { w: box.w, h: box.h, cell, x0: x0 + box.x * cell, y0: y0 + box.y * cell, want, edge };
+  const found = polygonsByLines(field, commonLines(drawn.filter((s) => s.seen > 0.5)).lines, options);
+  if (!found.inside) return null;
+  const loop = rings(found.inside, box.w, box.h).reduce((a, b) => (areaOf(b) > areaOf(a) ? b : a), []);
+  if (!loop.length) return null;
+  // Dónde está la orilla frente a un punto del borde: el paso de adentro a afuera más cercano.
+  const state = ([x, y]) => {
+    const [u, v] = [Math.floor((x - field.x0) / cell), Math.floor((y - field.y0) / cell)];
+    return u < 0 || v < 0 || u >= box.w || v >= box.h ? 0 : want[v * box.w + u];
+  };
+  const drop = ([x, y], [nx, ny]) => {
+    let best = null;
+    for (let d = -reach; d <= reach; d += cell / 2) {
+      if (best !== null && Math.abs(d) >= Math.abs(best)) continue;
+      if (state([x + nx * (d - cell), y + ny * (d - cell)]) > 0.3 && state([x + nx * (d + cell), y + ny * (d + cell)]) < -0.2) best = d;
+    }
+    return best;
+  };
+  const sides = settle(sidesOf(loop, field, found.use), drop);
+  return sides.length > 2 ? sides : null;
+}
+
+/** El borde interior de un área: el pie del pretil o la orilla. Lo recostado y las hojas no dicen dónde está: ahí sigue la recta. */
+function innerEdge(area, grid, { weight, world, hidden, own }) {
+  const { w, h, cell, x0, y0, z } = grid;
+  const { box, mask, plane, outer } = area;
+  // Cada celda de afuera se fía del punto del borde que tiene más cerca.
+  const trust = new Int8Array(box.w * box.h).fill(-1);
+  outer.forEach(([x, y], i) => {
+    for (const [dx, dy] of [[0, 0], [-1, 0], [0, -1], [-1, -1]]) {
+      const [u, v] = [x + dx - box.x, y + dy - box.y];
+      if (u >= 0 && v >= 0 && u < box.w && v < box.h) trust[v * box.w + u] = Math.max(trust[v * box.w + u], weight[i] === 1 ? 1 : 0);
+    }
+  });
+  const { from } = spreadFrom(trust.map((v) => (v >= 0 ? 1 : 0)), box.w, box.h, around(1.1 / cell));
+  // Los huecos rodeados de área son equipos: quedan adentro.
+  const holes = new Uint8Array(mask.length);
+  blobs(Uint8Array.from(mask, (v) => 1 - v), box.w, box.h).cells.forEach((mine) => {
+    if (!mine.some((i) => i % box.w === 0 || i % box.w === box.w - 1 || i < box.w || i >= box.w * (box.h - 1))) for (const i of mine) holes[i] = 1;
+  });
+  const want = Float32Array.from(mask, (v, i) => {
+    const [x, y] = [(i % box.w) + box.x, Math.floor(i / box.w) + box.y];
+    const j = y * w + x;
+    const inside = x >= 0 && y >= 0 && x < w && y < h;
+    if (v) return inside && hidden[j] ? 0.3 : 1;
+    if (holes[i]) return 0.5;
+    if (!inside || hidden[j]) return 0;
+    if (own[j] && own[j] !== area.id) return -1;
+    const rise = z[j] - heightOn(plane, x0 + (x + 0.5) * cell, y0 + (y + 0.5) * cell);
+    if (rise < -0.1) return -1;
+    return from[i] >= 0 && trust[from[i]] === 1 ? -1 : 0;
+  });
+  const drawn = straighten(world(outer), { weight, price: 10 });
+  const sides = trace(want, box, grid, drawn, { reach: 0.2, price: 0.06, skew: 0.2 });
+  if (!sides) return null;
+  // Si cambia mucho el área, las rectas que se ven no alcanzan para cerrarla.
+  const size = areaOf(outer) * cell * cell;
+  return Math.abs(areaOf(sides.map((s) => s.a)) - size) < 0.25 * size + 0.5 ? sides : null;
+}
+
+/** La mancha del edificio: las áreas planas, sus pretiles y lo que tienen encima, hasta donde la altura cae. */
+function outerMask(grid, every, { parapet, fall, owner }) {
+  const { w, h, cell, z } = grid;
   const areas = ownAreas(every, grid);
   const on = new Uint8Array(w * h);
   const level = new Float32Array(w * h).fill(NaN);
@@ -646,7 +720,13 @@ function outerEdges(grid, every, { parapet, fall, world, weigh, owner, smooth })
     for (const i of mine) for (const j of [i - 1, i + 1, i - w, i + w]) if (all[j]) (edge += z[j]), (n += 1);
     if (!(inside < edge / n - 0.6)) for (const i of mine) (all[i] = 1), (gaps[i] = 1);
   });
-  const solid = tidy(all, w, h, around(0.04 / cell));
+  return { areas, on, level, spread, gaps, solid: tidy(all, w, h, around(0.04 / cell)) };
+}
+
+/** El borde exterior de cada edificio. */
+function outerEdges(grid, every, { parapet, fall, world, weigh, owner, smooth }) {
+  const { w, h, cell, z, shaded } = grid;
+  const { areas, on, level, spread, gaps, solid } = outerMask(grid, every, { parapet, fall, owner });
   const { label, cells } = blobs(solid, w, h);
   // A qué altura está el techo más cercano, para saber qué queda por debajo.
   const beside = spreadFrom(on, w, h, around(1.8 / cell)).from;
@@ -678,10 +758,6 @@ function outerEdges(grid, every, { parapet, fall, world, weigh, owner, smooth })
       const [x, y] = [(i % box.w) + box.x, Math.floor(i / box.w) + box.y];
       if (x >= 0 && y >= 0 && x < w && y < h) want[i] = wish(y * w + x, k + 1);
     }
-    // Donde se ve la caída: el borde pasa por ahí sin costo.
-    const out = spreadFrom(Uint8Array.from(want, (v) => (v < -0.2 ? 1 : 0)), box.w, box.h, 3).far;
-    const edge = spreadFrom(Uint8Array.from(want, (v, i) => (v > 0.3 && out[i] !== 65535 ? 1 : 0)), box.w, box.h, 2).far.map((v) => (v !== 65535 ? 1 : 0));
-    const field = { w: box.w, h: box.h, cell, x0: x0 + box.x * cell, y0: y0 + box.y * cell, want, edge };
     // Las rectas salen de los lados que se ven: de todo lo que está a la altura del techo y de lo que seguro es techo o pretil.
     const height = Math.max(...own.map((a) => a.height));
     const drawn = [box.mask, Uint8Array.from(want, (v) => (v > 0.5 ? 1 : 0))].flatMap((mask) => rings(tidy(mask, box.w, box.h, around(0.04 / cell)), box.w, box.h)
@@ -690,25 +766,8 @@ function outerEdges(grid, every, { parapet, fall, world, weigh, owner, smooth })
         const ring = r.map(([x, y]) => [x + box.x, y + box.y]);
         return straighten(world(ring), { weight: weigh(ring, height), price: 10 });
       }));
-    const { lines } = commonLines(drawn.filter((s) => s.seen > 0.5));
-    const found = polygonsByLines(field, lines);
-    if (!found.inside) return null;
-    const loop = rings(found.inside, box.w, box.h).reduce((a, b) => (areaOf(b) > areaOf(a) ? b : a), []);
-    if (!loop.length) return null;
-    // Dónde cae la altura frente a un punto del borde: el paso de techo a afuera más cercano, hasta 30 cm.
-    const state = ([x, y]) => {
-      const [u, v] = [Math.floor((x - field.x0) / cell), Math.floor((y - field.y0) / cell)];
-      return u < 0 || v < 0 || u >= box.w || v >= box.h ? 0 : want[v * box.w + u];
-    };
-    const drop = ([x, y], [nx, ny]) => {
-      let best = null;
-      for (let d = -0.3; d <= 0.3; d += cell / 2) {
-        if (best !== null && Math.abs(d) >= Math.abs(best)) continue;
-        if (state([x + nx * (d - cell), y + ny * (d - cell)]) > 0.3 && state([x + nx * (d + cell), y + ny * (d + cell)]) < -0.2) best = d;
-      }
-      return best;
-    };
-    const sides = settle(sidesOf(loop, field, found.use), drop);
+    const sides = trace(want, box, grid, drawn);
+    if (!sides) return null;
     const outline = sides.map((s) => s.a);
     // A qué altura va cada esquina: la del área que le queda más cerca.
     const up = outline.map(([x, y]) => {
@@ -720,7 +779,7 @@ function outerEdges(grid, every, { parapet, fall, world, weigh, owner, smooth })
     });
     return { sides, outline, up, size: Math.abs(areaOf(outline)), areas: own.map((a) => a.id) };
   }).filter(Boolean);
-  return { buildings, solid };
+  return { buildings };
 }
 
 /**

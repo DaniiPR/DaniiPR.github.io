@@ -32,8 +32,8 @@ const TANK = [-5, 0, -3.5, 1.5, 4.4];
 const BOX = [-15, -13, 13, 13];
 const run = (boxes, options) => {
   const m = model(boxes);
-  const first = roofOutlines(heightGrid(m, { cell: 0.035, box: BOX }), options);
-  return roofOutlines(heightGrid(m, { cell: 0.035, box: BOX, under: first.under }), options);
+  const { under } = roofOutlines(heightGrid(m, { cell: 0.035, box: BOX }), { ...options, draft: true });
+  return under ? roofOutlines(heightGrid(m, { cell: 0.035, box: BOX, under }), options) : { areas: [], buildings: [] };
 };
 const near = (a, b, most, what) => assert.ok(Math.abs(a - b) <= most, what + ": " + a.toFixed(3) + " y debía ser " + b);
 const lengths = (o) => o.map(([x, y], i) => Math.hypot(o[(i + 1) % o.length][0] - x, o[(i + 1) % o.length][1] - y));
@@ -116,7 +116,10 @@ test("un edificio ancho sale en una sola pieza aunque en el medio no se vea suel
 
 test("una esquina debajo de una mata sale del cruce de los dos lados que se ven", () => {
   for (const [low, high] of [[2.6, 3.9], [3.4, 5.2]]) {
-    const { buildings } = run([GROUND, ...HOUSE, ...leaves(-9.2, 2.6, -6.4, 5.2, low, high)]);
+    const { areas, buildings } = run([GROUND, ...HOUSE, ...leaves(-9.2, 2.6, -6.4, 5.2, low, high)]);
+    const inner = areas.sort((a, b) => a.height - b.height)[0];
+    assert.equal(inner.outline.length, 4, "lados por dentro");
+    near(inner.size, 11.6 * 7.6, 0.6, "por dentro");
     assert.equal(buildings[0].outline.length, 4, "lados");
     lengths(buildings[0].outline).sort((a, b) => a - b).forEach((v, i) => near(v, [8, 8, 17, 17][i], 0.05, "lado"));
   }

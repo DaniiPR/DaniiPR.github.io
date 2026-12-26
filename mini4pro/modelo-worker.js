@@ -128,10 +128,10 @@ async function outline({ chosen }) {
   };
   const fine = { cell: Math.max(0.02, Math.sqrt((wide * deep) / 5e6)), box };
   say("Sacando los contornos", 0.2);
-  const first = roofOutlines(heightGrid(model, fine), options);
+  const first = roofOutlines(heightGrid(model, fine), { ...options, draft: true });
   say("Sacando los contornos", 0.6);
   // Otra vez, ya sin las copas que tapan la orilla.
-  const found = first.areas.length ? roofOutlines(heightGrid(model, { ...fine, under: first.under }), options) : first;
+  const found = first.under ? roofOutlines(heightGrid(model, { ...fine, under: first.under }), options) : { areas: [], buildings: [] };
   if (!found.buildings.length) throw new Error("No encontré una superficie plana en los techos marcados.");
   const { areas, buildings } = found;
   self.postMessage({ type: "outlined", areas, buildings, dxf: outlinesDxf(found) });
