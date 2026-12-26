@@ -1,7 +1,7 @@
-// La página de la sombra del techo: abre un GLB, deja escoger los techos, calcula qué les da sombra en el año y da el modelo
+// La página de la sombra del techo: abre un GLB o lo hace con las fotos (photos-model.js), deja escoger los techos, calcula qué les da sombra en el año y da el modelo
 // partido en objetos. El trabajo pesado está en modelo-worker.js y el dibujo en modelo-view.js.
-import { createModelView } from "./modelo-view.js?v=20261225a";
-import { MONTHS } from "./shade.js?v=20261225a";
+import { createModelView } from "./modelo-view.js?v=20261226c";
+import { MONTHS } from "./shade.js?v=20261226c";
 
 const $ = (id) => document.getElementById(id);
 const COLORS = ["#ff7a3c", "#35c46a", "#a06bff", "#e552e5", "#27c9c9", "#ff5a6e", "#b98a3a", "#8fbf3f"];
@@ -19,6 +19,8 @@ let result = null;
 let file = null;
 let busy = null;
 let toastTimer = 0;
+/** El modelo que se está haciendo con las fotos: {promise, stop}. */
+let making = null;
 
 function toast(text) {
   $("toast-text").textContent = text;
@@ -37,7 +39,10 @@ function setBusy(kind, text = "", part = 0) {
 }
 
 function refresh() {
-  $("model-button").disabled = Boolean(busy);
+  $("model-button").disabled = $("photos-button").disabled = Boolean(busy);
+  $("model-button").hidden = $("photos-button").hidden = Boolean(making);
+  $("make-cancel").hidden = $("make-bar").hidden = !making;
+  $("keep-model").hidden = !file?.made || !opened || Boolean(making);
   $("calculate").disabled = Boolean(busy) || !chosen.size;
   $("save-model").disabled = Boolean(busy) || !result;
   $("save-plan").disabled = Boolean(busy) || !result;
@@ -49,15 +54,15 @@ function refresh() {
 }
 
 function start() {
-  worker = new Worker("modelo-worker.js?v=20261225a", { type: "module" });
+  worker = new Worker("modelo-worker.js?v=20261226c", { type: "module" });
   worker.addEventListener("message", ({ data }) => handlers[data.type](data));
   worker.addEventListener("error", (e) => handlers.error({ during: busy, message: e.message || "La página no pudo cargar su cálculo. Recárgala." }));
 }
 
 function open(next) {
   if (busy) return;
-  if (!/\.glb$/i.test(next.name)) return toast("Hace falta un archivo .glb. En Metashape: Exportar modelo > Binary glTF.");
   file = next;
+  $("model-button").textContent = "Escoger GLB";
   opened = result = null;
   chosen = new Set();
   $("results").hidden = true;
@@ -73,10 +78,11 @@ const handlers = {
   async opened(data) {
     opened = data;
     const [w, h] = data.size;
-    $("model-status").textContent = file.name + ": " + data.triangles.toLocaleString("en-US") + " triángulos, " + number(w, 0) + " × " + number(h, 0) + " m." + (data.textured ? "" : " Sin textura: los árboles se reconocen peor.");
+    $("model-status").textContent = file.name + ": " + data.triangles.toLocaleString("en-US") + " triángulos, " + number(w, 0) + " × " + number(h, 0) + " m." + (file.made ? " " + file.made : "") + (data.textured ? "" : " Sin textura: los árboles se reconocen peor.");
     $("drop").hidden = true;
     $("stage").hidden = false;
-    $("model-button").textContent = "Cambiar";
+    $("model-button").textContent = "Otro GLB";
+    $("photos-button").textContent = "Otras fotos";
     $("tint-box").hidden = true;
     try {
       view ??= createModelView($("stage"), { onPick: pick, onMove: placeLabels });
@@ -115,6 +121,53 @@ const handlers = {
     toast(message);
   },
 };
+
+// ---------- El modelo desde las fotos ----------
+
+async function make3d(photos) {
+  if (busy) return;
+  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261226c");
+  if (photos.length < LEAST_PHOTOS) return toast("Escoge todas las fotos del vuelo: con menos de " + LEAST_PHOTOS + " no sale un modelo.");
+  photos.sort((a, b) => a.name.localeCompare(b.name, "en"));
+  const before = $("model-status").textContent;
+  const show = (text, part) => {
+    if (!making) return;
+    $("model-status").textContent = text + "…";
+    $("make-bar").firstElementChild.style.width = Math.round(100 * part) + "%";
+  };
+  const started = performance.now();
+  $("step-model").classList.remove("error");
+  making = modelFromPhotos(photos, { onProgress: show });
+  busy = "make";
+  refresh();
+  try {
+    const out = await making.promise;
+    making = null;
+    busy = null;
+    if (!out) {
+      $("model-status").textContent = before;
+      return refresh();
+    }
+    const time = (performance.now() - started) / 1000;
+    const next = new File([out.blob], "modelo-" + photos[0].name.replace(/\.[^.]*$/, "") + ".glb", { type: "model/gltf-binary" });
+    next.made = "Hecho con " + out.used + " de " + out.total + " fotos en " + (time < 90 ? number(time, 0) + " s." : number(time / 60) + " min.") + " La escala es la del GPS del dron.";
+    $("latitude").value = out.latitude.toFixed(1);
+    open(next);
+  } catch (error) {
+    console.error(error);
+    making = null;
+    handlers.error({ during: "open", message: error.message || "No se pudo hacer el modelo." });
+  }
+}
+
+/** Lo que se soltó o se escogió: un modelo, o fotos para hacerlo. */
+function take(files) {
+  const model = files.find((f) => /\.glb$/i.test(f.name));
+  if (model) return open(model);
+  const photos = files.filter((f) => /\.jpe?g$/i.test(f.name));
+  if (photos.length) return make3d(photos);
+  toast("Hace falta un archivo .glb o las fotos .jpg del vuelo.");
+}
 
 // ---------- Los techos ----------
 
@@ -330,6 +383,17 @@ $("model-file").addEventListener("change", (e) => {
   if (e.target.files[0]) open(e.target.files[0]);
   e.target.value = "";
 });
+$("photos-button").addEventListener("click", () => $("photos-file").click());
+$("photos-file").addEventListener("change", (e) => {
+  const picked = [...e.target.files];
+  e.target.value = "";
+  if (picked.length) take(picked);
+});
+$("make-cancel").addEventListener("click", () => {
+  making?.stop();
+  toast("Modelo cancelado.");
+});
+$("keep-model").addEventListener("click", () => download(file, file.name));
 $("view-top").addEventListener("click", () => setView("top"));
 $("view-side").addEventListener("click", () => setView("side"));
 $("tint").addEventListener("change", (e) => view.tint(e.target.checked));
@@ -361,7 +425,7 @@ addEventListener("drop", (e) => {
   veil = 0;
   $("drop-veil").hidden = true;
   const dropped = [...(e.dataTransfer?.files ?? [])];
-  if (dropped.length) open(dropped.find((f) => /\.glb$/i.test(f.name)) ?? dropped[0]);
+  if (dropped.length) take(dropped);
 });
 
 start();

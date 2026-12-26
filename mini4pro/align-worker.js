@@ -1,7 +1,7 @@
 // Las partes pesadas de alinear las fotos, en otros hilos: leer los puntos de cada foto, comparar dos fotos, ajustar todas y
 // buscar un blanco donde debería estar. El orden lo lleva gcp-align.js.
 import { findFeatures } from "./align-features.js?v=20261226b";
-import { arrange, comparePhotos, heightsOf, readFeatures, trusted } from "./align.js?v=20261226b";
+import { arrange, comparePhotos, heightsOf, readFeatures, trusted } from "./align.js?v=20261226c";
 import { centerNear, detectTargets } from "./cct.js?v=20261226a";
 import { cropAround, openPhoto } from "./photo-pixels.js?v=20261226b";
 

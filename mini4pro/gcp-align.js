@@ -1,6 +1,6 @@
 // Alinear las fotos del trabajo para saber dónde debería salir cada blanco en todas, como hace Metashape. Aquí se reparte el
 // trabajo entre los hilos (align-worker.js) y se saca el sitio de cada blanco. Las cuentas están en align.js.
-import { alike, firstLens, intersect, pairsOf, poseOf, probesOf, project, reachOf, trusted } from "./align.js?v=20261226b";
+import { alike, firstLens, intersect, pairsOf, poseOf, probesOf, project, reachOf, trusted } from "./align.js?v=20261226c";
 
 /** Las fotos se alinean a este ancho o un poco más: con más píxeles se tarda mucho más y se gana poco. */
 const WORK_WIDTH = 1700;
@@ -12,7 +12,7 @@ function createCrew(size) {
   const workers = [];
   let stopped = false;
   const start = () => {
-    const worker = new Worker(new URL("./align-worker.js?v=20261226b", import.meta.url), { type: "module" });
+    const worker = new Worker(new URL("./align-worker.js?v=20261226c", import.meta.url), { type: "module" });
     workers.push(worker);
     return worker;
   };

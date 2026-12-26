@@ -49,6 +49,7 @@ function extreme(a, w, h, rows, sign) {
 export const maximum = (a, w, h, r) => extreme(a, w, h, square(r), 1);
 export const minimum = (a, w, h, r) => extreme(a, w, h, square(r), -1);
 export const minimumDisk = (a, w, h, r) => extreme(a, w, h, disk(r), -1);
+export const maximumDisk = (a, w, h, r) => extreme(a, w, h, disk(r), 1);
 
 /** Agranda una mancha con un disco (o un cuadrado). */
 export function dilate(mask, w, h, r, box = false) {
@@ -172,8 +173,11 @@ export function fillHoles(mask, w, h) {
   return out;
 }
 
-/** Para cada celda, cuál es la celda con dato que le queda más cerca (en pasos de una casilla). */
-export function nearest(mask, w, h) {
+/**
+ * Para cada celda, cuál de las marcadas le queda más cerca (casi siempre exacto; sobra para rellenar huecos). Con `inside` solo
+ * se llega a esas celdas; las demás quedan en -1.
+ */
+export function nearest(mask, w, h, inside = null) {
   const from = new Int32Array(w * h).fill(-1);
   let edge = [];
   for (let i = 0; i < mask.length; i += 1) {
@@ -193,6 +197,7 @@ export function nearest(mask, w, h) {
           const [u, v] = [x + dx, y + dy];
           if (u < 0 || v < 0 || u >= w || v >= h) continue;
           const n = v * w + u;
+          if (inside && !inside[n]) continue;
           if (from[n] < 0) next.push(n);
           if (from[n] < 0 || away(n, from[c]) < away(n, from[n])) from[n] = from[c];
         }

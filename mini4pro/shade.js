@@ -1,6 +1,6 @@
 // Qué le da sombra a un techo durante el año. Del modelo 3D sale un mapa de alturas visto desde arriba; con él se
 // encuentran los techos, lo que se atraviesa entre el techo y el sol, y el perímetro que hay que conservar.
-import { close, components, dilate, erode, fillHoles, maximum, mean, median, minimum, minimumDisk, nearest, open, outlines, quantile, rectangle, ringArea } from "./grid.js?v=20261225a";
+import { close, components, dilate, erode, fillHoles, maximum, mean, median, minimum, minimumDisk, nearest, open, outlines, quantile, rectangle, ringArea } from "./grid.js?v=20261226c";
 
 const RAD = Math.PI / 180;
 /** Lo que se deja fuera por quitar menos sol que esto, en % del año. */
