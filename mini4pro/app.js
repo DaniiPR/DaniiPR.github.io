@@ -6019,6 +6019,7 @@ function searchActions() {
   add("gps", "PPK: posición corregida de las fotos", "ppk rinex emlid", () => (location.href = "ppk.html"));
   add("video", "Armar hyperlapse con las fotos", "timelapse video acelerado mp4", () => (location.href = "hyperlapse.html"));
   add("cct", "Blancos: leerlos o imprimirlos", "gcp puntos de control marcadores metashape webodm 12 bits", () => (location.href = "gcp.html"));
+  add("cube", "Sombra del techo con el modelo 3D", "glb metashape solar designer paneles arbol perimetro sol año", () => (location.href = "modelo.html"));
   return actions;
 }
 

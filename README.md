@@ -54,5 +54,12 @@ aprueba ni descarta solo, y la página no dice dónde «debería» verse un blan
 ordena, quita el temblor y los saltos de luz, y da un MP4 en 1080p o 4K. El video lo hace el propio navegador
 (WebCodecs) y lo escribe mp4-muxer (`mini4pro/vendor/`, licencia MIT). Las fotos no salen del navegador.
 
+`mini4pro/modelo.html` abre un modelo 3D del vuelo (el GLB con textura que exporta Metashape), marca los techos de la
+propiedad y sigue el sol de todo el año: dice cuánto sol directo pierde el techo, qué árbol, casa o poste se lo quita y hasta
+dónde debe llegar el modelo. Da un GLB con cada objeto en su propia malla, para Solar Designer, y un plano en PNG. El modelo
+no sale del navegador: la cuenta (`shade.js`, `bvh.js`) corre en la tarjeta gráfica con WebGPU (`bvh-gpu.js`) y, si no hay, en
+el procesador con menos puntos. Los triángulos los reduce meshoptimizer (`mini4pro/vendor/`, licencia MIT). Solo cuenta lo que
+sale en el modelo: las nubes, los cables y lo que quede fuera no están.
+
 Pruebas: `node --test mini4pro/test/planner.test.mjs mini4pro/test/sync.test.mjs mini4pro/test/ppk.test.mjs`
 (o `node --test mini4pro/test/*.mjs` para todas; con `BLANCOS_TODO=1` prueba los 161 blancos en los 12 giros, unos dos minutos)

@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0b0e11" />
+    <script>
+      // El mismo tema que el planificador: Sistema (por defecto), Claro u Oscuro.
+      try {
+        const theme = localStorage.getItem("mini4pro.theme");
+        const dark = theme === "dark" || (theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        document.querySelector('meta[name="theme-color"]').content = dark ? "#0b0e11" : "#eef1f5";
+      } catch {}
+    </script>
+    <meta name="robots" content="noindex" />
+    <title>Mini 4 Pro · Sombra del techo</title>
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="styles.css?v=20261225z" />
+    <link rel="stylesheet" href="ppk.css?v=20261225z" />
+    <link rel="stylesheet" href="gcp.css?v=20261225z" />
+    <link rel="stylesheet" href="modelo.css?v=20261225a" />
+  </head>
+  <body class="ppk-page gcp-page modelo-page">
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12,2l9,5v10l-9,5 -9,-5V7zM12,4.3L6.1,7.6 12,10.9l5.9,-3.3zM5,9.3v6.5l6,3.3v-6.5zM19,9.3l-6,3.3v6.5l6,-3.3z" /></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z" /></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M19,9h-4V3H9v6H5l7,7 7,-7zM5,18v2h14v-2H5z" /></symbol>
+    </svg>
+
+    <aside id="panel" class="panel">
+      <section class="view">
+        <header class="panel-header">
+          <div class="brand">
+            <div class="brand-mark"><svg><use href="#i-cube" /></svg></div>
+            <div>
+              <h1>Sombra</h1>
+              <p>Del techo, con el modelo 3D</p>
+            </div>
+          </div>
+          <a class="button text small" href="index.html"><svg><use href="#i-back" /></svg>Misiones</a>
+        </header>
+
+        <div class="params">
+          <p class="summary">
+            Sigue el sol de todo el año sobre un modelo 3D y dice qué árboles, casas o postes le dan sombra al techo. Todo pasa
+            en este navegador: el modelo no se sube a ningún sitio.
+          </p>
+
+          <div class="ppk-step" id="step-model">
+            <span class="ppk-n">1</span>
+            <div class="ppk-step-body">
+              <div class="ppk-step-title">Modelo 3D</div>
+              <p class="ppk-step-status" id="model-status">El GLB de Metashape, con textura. También puedes arrastrarlo aquí.</p>
+              <div class="gcp-step-buttons">
+                <button id="model-button" class="button outline small" type="button">Escoger GLB</button>
+              </div>
+            </div>
+            <input id="model-file" type="file" accept=".glb,model/gltf-binary" hidden />
+          </div>
+
+          <div class="ppk-step" id="step-roof">
+            <span class="ppk-n">2</span>
+            <div class="ppk-step-body">
+              <div class="ppk-step-title">Techos de la propiedad</div>
+              <p class="ppk-step-status" id="roof-status">Se marcan solos. Toca un techo en el modelo para ponerlo o quitarlo.</p>
+            </div>
+          </div>
+
+          <div class="ppk-step" id="step-sun">
+            <span class="ppk-n">3</span>
+            <div class="ppk-step-body">
+              <div class="ppk-step-title">Sombra del año</div>
+              <p class="ppk-step-status" id="sun-status">El norte sale del modelo, como lo exporta Metashape.</p>
+              <div id="bar" class="gcp-bar" hidden><span></span></div>
+              <label class="field modelo-latitude">
+                <span>Latitud (Puerto Rico: 18.2)</span>
+                <input id="latitude" type="number" min="-60" max="60" step="0.1" value="18.2" inputmode="decimal" />
+              </label>
+              <div class="gcp-step-buttons">
+                <button id="calculate" class="button primary small" type="button" disabled>Calcular la sombra</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="results" hidden>
+            <div class="section-title">SOL DIRECTO QUE PIERDE EL TECHO</div>
+            <div id="stats" class="stats ppk-stats"></div>
+            <p id="own-note" class="section-note"></p>
+            <div id="warnings"></div>
+            <div class="section-title">LO QUE LE DA SOMBRA</div>
+            <p id="none-note" class="section-note" hidden>Nada de lo que hay alrededor le quita sol apreciable a este techo.</p>
+            <div id="objects" class="modelo-objects"></div>
+
+            <div class="section-title">PARA SOLAR DESIGNER</div>
+            <p class="section-note">Cada árbol, casa o poste sale como una malla aparte. Si un árbol ensucia el contorno del techo, escóndelo antes de detectarlo.</p>
+            <label class="field">
+              <span>Triángulos</span>
+              <div class="select-box gcp-select">
+                <select id="limit">
+                  <option value="300000">Unos 300,000 (recomendado)</option>
+                  <option value="600000">Unos 600,000</option>
+                  <option value="0">Todos, sin reducir</option>
+                </select>
+              </div>
+            </label>
+            <label class="ppk-check"><input id="crop" type="checkbox" checked /><span>Quitar lo que queda fuera del perímetro</span></label>
+          </div>
+        </div>
+
+        <footer class="ppk-footer gcp-footer">
+          <button id="save-model" class="button primary" type="button" disabled><svg><use href="#i-download" /></svg>GLB por objetos</button>
+          <button id="save-plan" class="button outline" type="button" disabled>Plano</button>
+        </footer>
+      </section>
+    </aside>
+
+    <main id="work" class="modelo-work">
+      <button id="drop" class="gcp-drop modelo-drop" type="button">
+        <svg><use href="#i-cube" /></svg>
+        <b>Arrastra aquí el modelo (.glb)</b>
+        <span>En Metashape: Archivo > Exportar > Exportar modelo > Binary glTF (*.glb), con la textura.</span>
+      </button>
+      <div id="stage" class="modelo-stage" hidden>
+        <div id="labels" class="modelo-labels"></div>
+        <div class="modelo-tools segmented">
+          <button id="view-top" type="button" class="selected">Desde arriba</button>
+          <button id="view-side" type="button">En 3D</button>
+        </div>
+        <label class="modelo-tint ppk-check" id="tint-box" hidden><input id="tint" type="checkbox" checked /><span>Colores</span></label>
+      </div>
+      <div id="busy" class="modelo-busy" role="status" hidden></div>
+    </main>
+
+    <div id="toast" class="toast gcp-toast" role="status" hidden><span id="toast-text"></span></div>
+    <div id="drop-veil" class="gcp-veil" hidden>Suelta el modelo</div>
+
+    <script type="module" src="modelo-app.js?v=20261225a"></script>
+  </body>
+</html>
