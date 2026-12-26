@@ -79,12 +79,19 @@ no sale del navegador: la cuenta (`shade.js`, `bvh.js`) corre en la tarjeta grá
 el procesador con menos puntos. Los triángulos los reduce meshoptimizer (`mini4pro/vendor/`, licencia MIT). Solo cuenta lo que
 sale en el modelo: las nubes, los cables y lo que quede fuera no están.
 
-Si no hay modelo, la página lo hace con las fotos del vuelo (`photos-model.js`), sin subirlas: las alinea como en «Blancos» y sigue
-en otro hilo (`dense-worker.js`) con la tarjeta gráfica. Compara cada foto con ocho vecinas (`dense.js`) y busca a qué distancia
-está cada píxel; se queda con lo que confirman varias fotos y lo junta en celdas de 2 a 8 cm (`dense-gpu.js`). De ahí saca la malla
-(`dense-mesh.js`, `dense-surface.js`): lo que ninguna foto vio, como las paredes en un vuelo que solo mira hacia abajo, lo cierra
-con lo que tiene al lado. Al final escoge la mejor foto para cada parte (`paint-gpu.js`, `dense-paint.js`) y escribe un GLB de unos
-600,000 triángulos. La escala es la del GPS del dron: en tres trabajos falló entre 0.1 y 0.8 % (en área, el doble). Para medir más
+Si no hay modelo, la página lo hace con las fotos del vuelo (`photos-model.js`), sin subirlas: se escogen las fotos o la carpeta
+entera. Si en ella hay capturas de un video dándole la vuelta a la casa, en JPG o PNG, también las usa: no traen GPS, pero son las
+que ven las paredes y los árboles de lado. Las alinea como en «Blancos» y sigue en otro hilo (`dense-worker.js`) con la tarjeta
+gráfica. Compara cada foto con ocho vecinas (`dense.js`) y busca a qué distancia está cada píxel; se queda con lo que confirman
+varias fotos y lo junta en celdas de 2 a 8 cm (`dense-gpu.js`). De ahí saca la malla (`dense-mesh.js`, `dense-surface.js`): lo que
+ninguna foto vio, como las paredes en un vuelo que solo mira hacia abajo, lo cierra con lo que tiene al lado, menos debajo de las
+copas de los árboles y de las marquesinas, donde alguna foto vio que hay aire. Después le quita los pedacitos sueltos y la aspereza
+sin redondear las orillas (`dense-smooth.js`). Al final escoge la mejor foto para cada parte, descarta la que ahí ve otra cosa que
+las demás, empareja los tonos entre una foto y otra (`paint-gpu.js`, `dense-paint.js`) y escribe un GLB de unos 600,000 triángulos.
+
+Con «Solo la casa, con más detalle» se tocan las esquinas del terreno en el modelo ya hecho y sale otra vez solo esa parte, hasta con
+1,500,000 triángulos y las fotos a todo su detalle, sin alinearlas de nuevo. El modelo se baja completo o aligerado a unos 600,000 o
+300,000 triángulos; si para llegar ahí hubiera que mover algo más de 6 cm, se queda con unos pocos más. La escala es la del GPS del dron: en tres trabajos falló entre 0.1 y 0.8 % (en área, el doble). Para medir más
 fino hacen falta blancos. Pide WebGPU: Chrome o Edge en una computadora.
 
 Pruebas: `node --test mini4pro/test/planner.test.mjs mini4pro/test/sync.test.mjs mini4pro/test/ppk.test.mjs`

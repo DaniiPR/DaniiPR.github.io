@@ -46,23 +46,61 @@ export function smoothNormals(position, index, near, rounds = 3) {
   return now;
 }
 
+/** La dirección de cada vértice, de las de sus triángulos. xyz_, de a 4. */
+export function vertexNormals(normal, index, count) {
+  const out = new Float32Array(count * 4);
+  for (let e = 0; e < index.length; e += 1) for (let k = 0, t = Math.floor(e / 3) * 4; k < 3; k += 1) out[index[e] * 4 + k] += normal[t + k];
+  for (let v = 0; v < count; v += 1) {
+    const long = Math.hypot(out[v * 4], out[v * 4 + 1], out[v * 4 + 2]) || 1;
+    for (let k = 0; k < 3; k += 1) out[v * 4 + k] /= long;
+  }
+  return out;
+}
+
+/**
+ * Le baja la nota a la foto que ve otra cosa que las demás: una hoja que el modelo no tiene, alguien que pasó. Se comparan los
+ * tonos, ya parejos (`gains`), con el de en medio.
+ */
+export function withoutGhosts(rated, best, gains) {
+  const out = Uint32Array.from(rated);
+  const tones = [];
+  for (let t = 0; t < rated.length; t += best * 2) {
+    tones.length = 0;
+    for (let k = 0; k < best && rated[t + k * 2]; k += 1) tones.push(Math.log((rated[t + k * 2 + 1] / 65535) * gains[(rated[t + k * 2] & 65535) - 1] + 0.05));
+    if (tones.length < 3) continue;
+    const middle = Float64Array.from(tones).sort()[tones.length >> 1];
+    for (let k = 0; k < tones.length; k += 1) {
+      const word = rated[t + k * 2];
+      const trust = Math.max(0.1, Math.exp(-(((tones[k] - middle) / 0.3) ** 2)));
+      out[t + k * 2] = ((Math.max(1, Math.round((word >>> 16) * trust)) << 16) | (word & 65535)) >>> 0;
+    }
+  }
+  return out;
+}
+
 /** La foto de cada triángulo (-1 si ninguna lo ve): casi la mejor, pero la misma que sus vecinos para que haya pocas costuras. */
 export function choose(rated, near, best, rounds = 12, love = 0.3) {
   const n = near.length / 3;
   const label = new Int32Array(n);
-  for (let t = 0; t < n; t += 1) label[t] = (rated[t * best * 2] & 65535) - 1;
+  const top = new Uint16Array(n);
+  for (let t = 0; t < n; t += 1) {
+    for (let k = 0; k < best && rated[(t * best + k) * 2]; k += 1) {
+      const word = rated[(t * best + k) * 2];
+      if (word >>> 16 > top[t]) [top[t], label[t]] = [word >>> 16, word & 65535];
+    }
+    label[t] -= 1;
+  }
   for (let r = 0; r < rounds; r += 1) {
     let moved = 0;
     for (let t = 0; t < n; t += 1) {
-      const top = rated[t * best * 2] >>> 16;
-      if (!top) continue;
+      if (!top[t]) continue;
       let pick = label[t];
       let most = -Infinity;
       for (let k = 0; k < best; k += 1) {
         const word = rated[(t * best + k) * 2];
         if (!word) break;
         const photo = (word & 65535) - 1;
-        let value = (word >>> 16) / top;
+        let value = (word >>> 16) / top[t];
         for (let e = t * 3; e < t * 3 + 3; e += 1) if (near[e] >= 0 && label[near[e]] === photo) value += love;
         if (value > most) {
           most = value;
@@ -77,6 +115,63 @@ export function choose(rated, near, best, rounds = 12, love = 0.3) {
     if (moved < n * 0.001) break;
   }
   return label;
+}
+
+/**
+ * Junta los parches chicos (menos de `least` triángulos seguidos con la misma foto) con el de al lado, si su foto también los ve
+ * bien. Un vecino a la vez no se ponen de acuerdo: quedan miles de parches de dos o tres triángulos, con una costura cada uno, y esas
+ * costuras no dejan aligerar la malla.
+ */
+export function joined(label, rated, near, best, least = 80, rounds = 6) {
+  const out = Int32Array.from(label);
+  const score = (t, photo) => {
+    for (let k = t * best * 2; k < (t + 1) * best * 2 && rated[k]; k += 2) if ((rated[k] & 65535) - 1 === photo) return rated[k] >>> 16;
+    return 0;
+  };
+  for (let r = 0; r < rounds; r += 1) {
+    const done = new Uint8Array(out.length);
+    let moved = 0;
+    for (let s = 0; s < out.length; s += 1) {
+      const mine = out[s];
+      if (done[s] || mine < 0) continue;
+      const list = [s];
+      const beside = new Map();
+      done[s] = 1;
+      for (let i = 0; i < list.length; i += 1) {
+        for (let e = list[i] * 3; e < list[i] * 3 + 3; e += 1) {
+          const o = near[e];
+          if (o < 0 || out[o] < 0) continue;
+          if (out[o] !== mine) {
+            if (list.length < least) beside.set(out[o], (beside.get(out[o]) || 0) + 1);
+          } else if (!done[o]) {
+            done[o] = 1;
+            list.push(o);
+          }
+        }
+      }
+      if (list.length >= least || !beside.size) continue;
+      const now = list.reduce((sum, t) => sum + score(t, mine), 0);
+      const sides = [...beside.values()].reduce((a, b) => a + b, 0);
+      let [pick, most] = [mine, 0];
+      for (const [photo, touch] of beside) {
+        let sum = 0;
+        for (const t of list) {
+          const one = score(t, photo);
+          if (!one) {
+            sum = 0;
+            break;
+          }
+          sum += one;
+        }
+        if (sum > 0.45 * now && sum / now + touch / sides > most) [pick, most] = [photo, sum / now + touch / sides];
+      }
+      if (pick === mine) continue;
+      for (const t of list) out[t] = pick;
+      moved += 1;
+    }
+    if (!moved) break;
+  }
+  return out;
 }
 
 /** Cuánto aclarar u oscurecer cada foto para que lo que ven dos a la vez salga igual. */
@@ -119,6 +214,57 @@ export function gainsOf(rated, best, photos) {
   return Float32Array.from(g, (v) => Math.exp(Math.max(-0.4, Math.min(0.4, v))));
 }
 
+/**
+ * El color parejo de los triángulos que ninguna foto vio (`label` -1): sigue suave desde lo que tienen al lado. `colors`: [r, g, b,
+ * peso] por vértice, sumados. Da por triángulo 0xRRGGBB, en pasos de 4 para que muchos compartan el mismo.
+ */
+export function hiddenColors(colors, index, label, rounds = 80) {
+  const hidden = [];
+  for (let t = 0; t < label.length; t += 1) if (label[t] < 0) hidden.push(t * 3);
+  const out = new Uint32Array(label.length);
+  if (!hidden.length) return out;
+  const used = new Map();
+  const corner = Uint32Array.from({ length: hidden.length * 3 }, (_, i) => {
+    const v = index[hidden[Math.floor(i / 3)] + (i % 3)];
+    if (!used.has(v)) used.set(v, used.size);
+    return used.get(v);
+  });
+  const n = used.size;
+  let now = new Float32Array(n * 4);
+  const fixed = new Uint8Array(n);
+  for (const [v, i] of used) if (colors[v * 4 + 3] > 1e-9) {
+    for (let k = 0; k < 3; k += 1) now[i * 4 + k] = colors[v * 4 + k] / colors[v * 4 + 3];
+    now[i * 4 + 3] = fixed[i] = 1;
+  }
+  for (let r = 0; r < rounds; r += 1) {
+    const next = new Float32Array(n * 4);
+    for (let c = 0; c < corner.length; c += 3) {
+      const [a, b, d] = [corner[c] * 4, corner[c + 1] * 4, corner[c + 2] * 4];
+      for (let k = 0; k < 4; k += 1) {
+        next[a + k] += now[b + k] + now[d + k];
+        next[b + k] += now[a + k] + now[d + k];
+        next[d + k] += now[a + k] + now[b + k];
+      }
+    }
+    for (let i = 0; i < n; i += 1) {
+      const w = next[i * 4 + 3];
+      if (fixed[i]) next.set(now.subarray(i * 4, i * 4 + 4), i * 4);
+      else if (w > 0) for (let k = 0; k < 4; k += 1) next[i * 4 + k] /= w;
+    }
+    now = next;
+  }
+  hidden.forEach((t, i) => {
+    let word = 0;
+    for (let k = 0; k < 3; k += 1) {
+      const [a, b, d] = [corner[i * 3] * 4, corner[i * 3 + 1] * 4, corner[i * 3 + 2] * 4];
+      const w = now[a + 3] + now[b + 3] + now[d + 3];
+      word = word * 256 + (w ? Math.min(252, Math.round((((now[a + k] * now[a + 3] + now[b + k] * now[b + 3] + now[d + k] * now[d + 3]) / w) * 255) / 4) * 4) : 128);
+    }
+    out[t / 3] = word;
+  });
+  return out;
+}
+
 /** Pone rectángulos [ancho, alto] en filas dentro de un cuadrado. Da las esquinas, o null si no caben. */
 export function shelves(sizes, side) {
   const order = sizes.map((_, i) => i).sort((a, b) => sizes[b][1] - sizes[a][1]);
@@ -137,9 +283,11 @@ export function shelves(sizes, side) {
 
 /**
  * Reparte la malla en pedazos de una sola foto y los acomoda en el atlas. `project(foto, vértice)` da [u, v] en la foto derecha.
- * Devuelve la malla con sus coordenadas de textura {vertex: vértice original, uv, index} y qué copiar de cada foto.
+ * Devuelve la malla con sus coordenadas de textura {vertex: vértice original, uv, index}, y para pegar las fotos: `photo` (la de cada
+ * vértice, más uno), `spots` (dónde va en el atlas y dónde está en la foto) y `lists` (foto → sus triángulos). Lo que ninguna foto vio
+ * lleva su color de `colors` (el de `hiddenColors`), de una paleta que va en una esquina: `palette`, para `atlas.dab`.
  */
-export function layout({ index, near, label, project }, side, most = 2) {
+export function layout({ index, near, label, project, colors = null }, side, most = 2) {
   const n = label.length;
   const chart = new Int32Array(n).fill(-1);
   const boxes = [];
@@ -170,30 +318,39 @@ export function layout({ index, near, label, project }, side, most = 2) {
     boxes.push(box);
   }
   const PAD = 2;
+  // La paleta: un cuadrito de 4 × 4 por color.
+  const DAB = 4;
+  const shades = new Map();
+  for (let t = 0; t < n; t += 1) if (label[t] < 0) {
+    const color = colors ? colors[t] : 0x808080;
+    if (!shades.has(color)) shades.set(color, shades.size);
+  }
+  const across = Math.ceil(Math.sqrt(shades.size));
   let scale = most;
   let spots = null;
   let sizes = null;
   while (!spots) {
     sizes = boxes.map((b) => [Math.ceil((b.x1 - b.x0) * scale) + 2 * PAD, Math.ceil((b.y1 - b.y0) * scale) + 2 * PAD]);
+    if (across) sizes.push([across * DAB, across * DAB]);
     spots = shelves(sizes, side);
     if (!spots) scale *= 0.95;
     if (scale < 0.02) throw new Error("La textura no cabe.");
   }
-  const rects = new Map();
-  boxes.forEach((b, i) => {
-    if (!rects.has(b.photo)) rects.set(b.photo, []);
-    rects.get(b.photo).push(spots[i][0], spots[i][1], ...sizes[i], b.x0 - PAD / scale, b.y0 - PAD / scale, sizes[i][0] / scale, sizes[i][1] / scale);
-  });
   const uv = [];
   const vertex = [];
+  const photo = [];
+  const spot = [];
+  const lists = new Map();
   const out = new Uint32Array(index.length);
   let made = new Map();
-  const put = (v, a, b, key) => {
+  const put = (v, a, b, key, from = 0, x = 0, y = 0) => {
     let i = made.get(key);
     if (i === undefined) {
       i = vertex.length;
       vertex.push(v);
       uv.push(a, b);
+      photo.push(from);
+      spot.push(a * side, b * side, x, y);
       made.set(key, i);
     }
     return i;
@@ -203,29 +360,25 @@ export function layout({ index, near, label, project }, side, most = 2) {
     const c = chart[Math.floor(e / 3)];
     if (c < 0) continue;
     const b = boxes[c];
-    out[e] = put(index[e], (spots[c][0] + PAD + (at[e * 2] - b.x0) * scale) / side, (spots[c][1] + PAD + (at[e * 2 + 1] - b.y0) * scale) / side, index[e] * total + c);
+    out[e] = put(index[e], (spots[c][0] + PAD + (at[e * 2] - b.x0) * scale) / side, (spots[c][1] + PAD + (at[e * 2 + 1] - b.y0) * scale) / side, index[e] * total + c, b.photo + 1, at[e * 2], at[e * 2 + 1]);
+    if (!lists.has(b.photo)) lists.set(b.photo, []);
+    lists.get(b.photo).push(out[e]);
   }
-  // Lo que ninguna foto vio lleva el color de lo que tiene pegado.
-  made = new Map();
-  let edge = [];
-  const from = new Int32Array(n).fill(-1);
-  for (let t = 0; t < n; t += 1) if (chart[t] >= 0) edge.push(t);
-  while (edge.length) {
-    const next = [];
-    for (const t of edge) {
-      for (let e = t * 3; e < t * 3 + 3; e += 1) {
-        const o = near[e];
-        if (o < 0 || chart[o] >= 0 || from[o] >= 0) continue;
-        from[o] = chart[t] >= 0 ? out[e] : from[t];
-        next.push(o);
-      }
+  // Lo que ninguna foto vio: las tres esquinas en el centro del cuadrito de su color.
+  const [px, py] = across ? spots[boxes.length] : [0, 0];
+  const palette = { x: px, y: py, side: across * DAB, data: new Uint8Array((across * DAB) ** 2 * 4).fill(255) };
+  for (const [color, i] of shades) {
+    for (let k = 0; k < DAB * DAB; k += 1) {
+      const at = (((Math.floor(i / across) * DAB + (k >> 2)) * across * DAB) + (i % across) * DAB + (k & 3)) * 4;
+      palette.data.set([(color >> 16) & 255, (color >> 8) & 255, color & 255], at);
     }
-    edge = next;
   }
+  made = new Map();
   for (let t = 0; t < n; t += 1) {
     if (chart[t] >= 0) continue;
-    const s = Math.max(0, from[t]);
-    for (let e = t * 3; e < t * 3 + 3; e += 1) out[e] = put(index[e], uv[s * 2] || 0, uv[s * 2 + 1] || 0, index[e] * 4194304 + s);
+    const i = shades.get(colors ? colors[t] : 0x808080);
+    const [a, b] = [(px + ((i % across) + 0.5) * DAB) / side, (py + (Math.floor(i / across) + 0.5) * DAB) / side];
+    for (let e = t * 3; e < t * 3 + 3; e += 1) out[e] = put(index[e], a, b, index[e] * shades.size + i);
   }
-  return { vertex: Uint32Array.from(vertex), uv: Float32Array.from(uv), index: out, rects, scale, charts: boxes.length };
+  return { vertex: Uint32Array.from(vertex), uv: Float32Array.from(uv), index: out, photo: Uint32Array.from(photo), spots: Float32Array.from(spot), lists, palette, scale, charts: boxes.length };
 }

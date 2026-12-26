@@ -45,12 +45,12 @@ async function open(file) {
   rgb = colorMap(grid, model, images);
   say("Buscando los techos", 0.7);
   roofs = findRoofs(grid, rgb);
-  const { position, uv, index, parts, size, triangles } = model;
+  const { position, uv, index, parts, size, triangles, origin } = model;
   const { w, h, cell, x0, y0, z } = grid;
   const copy = { position: position.slice(), uv: uv.slice(), index: index.slice(), z: z.slice(), roofLabel: roofs.label.slice() };
   self.postMessage(
     {
-      type: "opened", ...copy, parts, size, triangles, blobs, textured: used.size > 0,
+      type: "opened", ...copy, parts, size, triangles, origin, blobs, textured: used.size > 0,
       grid: { w, h, cell, x0, y0 }, roofs: roofs.roofs, suggested: roofs.suggested, gpu: (await gpu)?.name ?? null,
     },
     Object.values(copy).map((a) => a.buffer),
@@ -179,7 +179,24 @@ async function save({ names, crop, limit }) {
   self.postMessage({ type: "saved", blob, triangles: after, before });
 }
 
-const jobs = { open: ({ file }) => open(file), calculate, save };
+/**
+ * El modelo entero en una sola malla, con unos `limit` triángulos: lo parejo se queda con pocos y las orillas con casi todos. Nada se
+ * mueve más de 3 cm; si así quedan muchos de más, 6 cm, y ahí para: con más se daña el contorno del techo.
+ */
+async function lighten({ limit }) {
+  say("Aligerando el modelo", 0.2);
+  await MeshoptSimplifier.ready;
+  const corners = splitByPart(model.parts, model.index, Uint32Array.from({ length: model.triangles }, (_, t) => t));
+  let whole = null;
+  for (const most of [0.03, 0.06]) {
+    whole = { name: "Modelo", corners };
+    reduce(whole, limit, most);
+    if (size(whole) <= limit * 1.05) break;
+  }
+  self.postMessage({ type: "saved", blob: writeGlb(model, [whole]), triangles: size(whole), before: model.triangles, whole: true });
+}
+
+const jobs = { open: ({ file }) => open(file), calculate, save, lighten };
 let queue = Promise.resolve();
 
 self.addEventListener("message", ({ data }) => {

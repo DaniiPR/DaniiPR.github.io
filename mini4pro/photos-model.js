@@ -1,8 +1,8 @@
 // De las fotos del vuelo al modelo 3D, todo en este navegador: lee dónde se tomó cada una, las alinea (gcp-align.js) y hace la
-// malla con textura (dense-worker.js).
+// malla con textura (dense-worker.js). También usa las capturas de un video, aunque no traigan posición: son las que ven las paredes.
 import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261226a";
-import { HEAD_BYTES, jpegInfo, photoCamera } from "./gcp-photos.js?v=20261226b";
-import { alignable, alignPhotos } from "./gcp-align.js?v=20261226d";
+import { HEAD_BYTES, jpegInfo, photoCamera, pngInfo } from "./gcp-photos.js?v=20261226b";
+import { alignable, alignPhotos, unplaced } from "./gcp-align.js?v=20261226d";
 
 /** Con menos no sale un modelo que sirva. */
 export const LEAST_PHOTOS = 5;
@@ -11,7 +11,8 @@ const ALIGNING = 0.55;
 
 async function readPhoto(file, id) {
   try {
-    const info = jpegInfo(await file.slice(0, HEAD_BYTES).arrayBuffer());
+    const head = await file.slice(0, HEAD_BYTES).arrayBuffer();
+    const info = jpegInfo(head) ?? pngInfo(head);
     const camera = photoCamera(info, info && PhotoCoverage.fromXmp(info.xmp), MINI_4_PRO.focalLengthMm / MINI_4_PRO.sensorWidthMm);
     return { id, name: file.name, file, info, camera };
   } catch {
@@ -19,11 +20,10 @@ async function readPhoto(file, id) {
   }
 }
 
-/** Lo que necesita dense-worker.js, sacado de la alineación. */
-export function denseJob(photos, { photos: placed, lens, cloud }) {
+/** Lo que necesita dense-worker.js, sacado de la alineación. Cada foto lleva su lente: el del video no es el de las fotos. */
+export function denseJob(photos, { photos: placed, cloud }) {
   const use = photos.filter((p) => placed.has(p.id));
   const at = new Map(use.map((p, i) => [p.id, i]));
-  const { by } = placed.get(use[0].id);
   const start = [0];
   const photo = [];
   for (let p = 0; p + 1 < cloud.start.length; p += 1) {
@@ -33,14 +33,40 @@ export function denseJob(photos, { photos: placed, lens, cloud }) {
   return {
     files: use.map((p) => p.file),
     poses: use.map((p) => ({ R: Array.from(placed.get(p.id).pose.R), C: Array.from(placed.get(p.id).pose.C) })),
-    dims: [Math.floor(use[0].camera.width / by), Math.floor(use[0].camera.height / by)],
-    lens: Array.from(lens),
+    cameras: use.map((p) => {
+      const { lens, by, loose } = placed.get(p.id);
+      const { width, height } = p.camera ?? p.info;
+      return { lens: Array.from(lens), size: [Math.floor(width / by), Math.floor(height / by)], loose: Boolean(loose) };
+    }),
     cloud: { points: cloud.points, start, photo },
   };
 }
 
-/** {promise, stop()}. La promesa da {blob (GLB), info, latitude, used, total}, o null si se detuvo. */
-export function modelFromPhotos(files, { onProgress = () => {} } = {}) {
+/** Lo que da una pasada: con `again` se hace otra parte del mismo trabajo sin alinear las fotos otra vez. */
+async function align(files, { onProgress, halted, started, stopped }) {
+  const photos = [];
+  for (let i = 0; i < files.length && !stopped(); i += 16) {
+    onProgress("Mirando las fotos", 0.02 * (i / files.length));
+    photos.push(...(await Promise.all(files.slice(i, i + 16).map((f, k) => readPhoto(f, i + k)))));
+  }
+  if (stopped()) return null;
+  const usable = alignable(photos);
+  if (usable.length < LEAST_PHOTOS) throw new Error(usable.length ? "Hacen falta por lo menos " + LEAST_PHOTOS + " fotos del dron con su posición." : "Estas fotos no traen la posición del dron. Usa las JPG como salen de la tarjeta.");
+  const loose = unplaced(photos);
+  const aligning = alignPhotos(usable, { loose, onProgress: (text, part) => onProgress(text, 0.02 + (ALIGNING - 0.02) * part) });
+  started(aligning);
+  const aligned = await Promise.race([aligning.promise, halted]);
+  if (!aligned || stopped()) return null;
+  if (aligned.photos.size < 3) throw new Error("Las fotos casi no se repiten entre sí: hace falta que una cubra buena parte de la otra.");
+  return { job: denseJob([...usable, ...loose], aligned), latitude: usable[0].camera.position[0], used: aligned.photos.size, total: files.length };
+}
+
+/**
+ * {promise, stop()}. La promesa da {blob (GLB), info, latitude, used, total, again}, o null si se detuvo. Con `again` (el de otra
+ * pasada) no hacen falta los archivos ni se alinea otra vez. `area`: el polígono [[x, y], ...] de lo único que se quiere, en los metros
+ * del GLB; `faces`: cuántos triángulos.
+ */
+export function modelFromPhotos(files, { onProgress = () => {}, again = null, area, faces } = {}) {
   let stopped = false;
   let aligning = null;
   let worker = null;
@@ -50,30 +76,21 @@ export function modelFromPhotos(files, { onProgress = () => {} } = {}) {
   const run = async () => {
     const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
     if (!adapter || adapter.info?.isFallbackAdapter) throw new Error("Este navegador no deja usar la tarjeta gráfica (WebGPU). Prueba con Chrome o Edge al día, en una computadora.");
-    const photos = [];
-    for (let i = 0; i < files.length && !stopped; i += 16) {
-      onProgress("Mirando las fotos", 0.02 * (i / files.length));
-      photos.push(...(await Promise.all(files.slice(i, i + 16).map((f, k) => readPhoto(f, i + k)))));
-    }
-    if (stopped) return null;
-    const usable = alignable(photos);
-    if (usable.length < LEAST_PHOTOS) throw new Error(usable.length ? "Hacen falta por lo menos " + LEAST_PHOTOS + " fotos del dron con su posición." : "Estas fotos no traen la posición del dron. Usa las JPG como salen de la tarjeta.");
-    aligning = alignPhotos(usable, { onProgress: (text, part) => onProgress(text, 0.02 + (ALIGNING - 0.02) * part) });
-    const aligned = await Promise.race([aligning.promise, halted]);
-    if (!aligned || stopped) return null;
-    if (aligned.photos.size < 3) throw new Error("Las fotos casi no se repiten entre sí: hace falta que una cubra buena parte de la otra.");
+    const placed = again ?? (await align(files, { onProgress, halted, started: (a) => (aligning = a), stopped: () => stopped }));
+    if (!placed || stopped) return null;
+    const before = again ? 0 : ALIGNING;
     const made = new Promise((ok, no) => {
-      worker = new Worker(new URL("./dense-worker.js?v=20261226c", import.meta.url), { type: "module" });
+      worker = new Worker(new URL("./dense-worker.js?v=20261226f", import.meta.url), { type: "module" });
       worker.onmessage = ({ data }) => {
-        if (data.type === "progress") onProgress(data.text, ALIGNING + (1 - ALIGNING) * data.part);
+        if (data.type === "progress") onProgress(data.text, before + (1 - before) * data.part);
         else if (data.type === "error") no(new Error(data.message));
         else ok(data);
       };
       worker.onerror = (event) => no(new Error(event.message || "Un hilo se cayó."));
-      worker.postMessage(denseJob(usable, aligned));
+      worker.postMessage({ ...placed.job, area, faces });
     });
     const done = await Promise.race([made, halted]);
-    return done && { ...done, latitude: usable[0].camera.position[0], used: aligned.photos.size, total: files.length };
+    return done && { ...done, ...placed, again: placed };
   };
   const stop = () => {
     stopped = true;

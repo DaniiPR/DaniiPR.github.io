@@ -2,10 +2,10 @@
 // grande (el atlas) con el pedazo de foto que le toca a cada parte.
 
 /** Fotos que se recuerdan por triángulo, la mejor primero. */
-export const BEST = 4;
+export const BEST = 6;
 
 const VIEW = /* wgsl */ `
-struct View { size: vec2f, focal: f32, photo: u32, a: vec4f, b: vec4f, c: vec4f }
+struct View { size: vec2f, focal: f32, photo: u32, a: vec4f, b: vec4f, c: vec4f, half: vec4f }
 @group(0) @binding(0) var<uniform> view: View;
 fn inside(X: vec3f) -> vec3f {
   return vec3f(dot(view.a.xyz, X) + view.a.w, dot(view.b.xyz, X) + view.b.w, dot(view.c.xyz, X) + view.c.w);
@@ -49,14 +49,16 @@ fn score(@builtin(global_invocation_id) id: vec3u) {
     let Y = inside(X);
     if (Y.z < 0.3) { return; }
     let q = Y.xy / Y.z * view.focal + 0.5 * view.size;
-    if (any(q < vec2f(8.0)) || any(q > view.size - 8.0)) { return; }
+    if (any(abs(q - 0.5 * view.size) > view.half.xy)) { return; }
     let near = 0.3 / max(textureLoad(depth, vec2i(q), 0), 1e-6);
     if (Y.z > near * 1.003 + 0.05) { return; }
     if (i == 0) { at = q; }
   }
   let off = length((at - 0.5 * view.size) / (0.5 * view.size));
-  let s = u32(clamp(view.focal / far * pow(slant, 1.3) * (1.0 - 0.25 * off) * 64.0, 1.0, 65535.0));
   let tone = textureLoad(photo, vec2i(at) / 4, 2).r;
+  // Donde la foto salió quemada no hay detalle que copiar.
+  let burnt = 1.0 - 0.6 * smoothstep(0.93, 1.0, tone);
+  let s = u32(clamp(view.focal / far * pow(slant, 1.3) * (1.0 - 0.25 * off) * burnt * 64.0, 1.0, 65535.0));
   var mine = vec2u((s << 16u) | (view.photo + 1u), u32(tone * 65535.0));
   for (var k = 0u; k < ${BEST}u; k++) {
     let old = best[t * ${BEST}u + k];
@@ -68,18 +70,109 @@ fn score(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
-/** Copia rectángulos de la foto original (con la curva del lente) a su lugar en el atlas. */
+/**
+ * El tono de cada vértice según todas las fotos que lo ven, sin escalones: cada foto pesa menos hacia su orilla, de lado y donde
+ * salió quemada. Y para cada vértice del atlas, el tono que tiene en la foto que le tocó.
+ */
+const TONES = VIEW + /* wgsl */ `
+@group(0) @binding(1) var<storage, read> position: array<f32>;
+@group(0) @binding(2) var<storage, read> normal: array<vec4f>;
+@group(0) @binding(3) var<storage, read_write> sums: array<vec4f>;
+@group(0) @binding(4) var depth: texture_depth_2d;
+@group(0) @binding(5) var small: texture_2d<f32>;
+@group(0) @binding(6) var smooth_: sampler;
+@group(0) @binding(7) var<storage, read> corners: array<vec2u>;
+@group(0) @binding(8) var<storage, read_write> own: array<vec4f>;
+
+fn vertexAt(v: u32) -> vec3f { return vec3f(position[v * 3u], position[v * 3u + 1u], position[v * 3u + 2u]); }
+
+@compute @workgroup_size(64)
+fn gather(@builtin(global_invocation_id) id: vec3u) {
+  let v = id.x + id.y * 4194240u;
+  if (v >= arrayLength(&sums)) { return; }
+  let X = vertexAt(v);
+  let Y = inside(X);
+  if (Y.z < 0.3) { return; }
+  let off = Y.xy / Y.z * view.focal;
+  let q = off + 0.5 * view.size;
+  if (any(abs(off) > view.half.xy)) { return; }
+  let near = 0.3 / max(textureLoad(depth, vec2i(q), 0), 1e-6);
+  if (Y.z > near * 1.003 + 0.05) { return; }
+  let C = -(view.a.xyz * view.a.w + view.b.xyz * view.b.w + view.c.xyz * view.c.w);
+  let far = length(C - X);
+  let slant = dot(C - X, normal[v].xyz) / far;
+  if (slant < 0.1) { return; }
+  let c = textureSampleLevel(small, smooth_, q / view.size, 0.0);
+  if (c.a < 0.6) { return; }
+  let color = c.rgb / c.a;
+  let rim = min(vec2f(1.0), (1.0 - abs(off) / view.half.xy) * 4.0);
+  let burnt = smoothstep(0.85, 0.99, max(color.r, max(color.g, color.b)));
+  let w = pow(view.focal / far * 0.02 * slant, 2.0) * rim.x * rim.y * (1.0 - 0.9 * burnt);
+  sums[v] += vec4f(color * view.half.z, 1.0) * w;
+}
+
+@compute @workgroup_size(64)
+fn compare(@builtin(global_invocation_id) id: vec3u) {
+  let k = id.x + id.y * 4194240u;
+  if (k >= arrayLength(&corners) || corners[k].y != view.photo + 1u) { return; }
+  let Y = inside(vertexAt(corners[k].x));
+  let c = textureSampleLevel(small, smooth_, (Y.xy / Y.z * view.focal + 0.5 * view.size) / view.size, 0.0);
+  own[k] = vec4f(c.rgb / max(c.a, 0.01), view.half.z);
+}
+`;
+
+/** Por cuánto se multiplica la foto en cada vértice del atlas para que quede con el tono de todas. */
+const RATIO = /* wgsl */ `
+@group(0) @binding(0) var<storage, read> sums: array<vec4f>;
+@group(0) @binding(1) var<storage, read> corners: array<vec2u>;
+@group(0) @binding(2) var<storage, read_write> own: array<vec4f>;
+@compute @workgroup_size(64)
+fn ratio(@builtin(global_invocation_id) id: vec3u) {
+  let k = id.x + id.y * 4194240u;
+  if (k >= arrayLength(&corners) || corners[k].y == 0u) { return; }
+  let all = sums[corners[k].x];
+  let mine = own[k];
+  if (all.w < 1e-9) { own[k] = vec4f(vec3f(mine.w), 0.0); return; }
+  let want = all.rgb / all.w;
+  // La claridad cambia lo que haga falta; el color, poco: en lo oscuro un error chico lo volvería morado.
+  let gray = vec3f(0.299, 0.587, 0.114);
+  let light = clamp((dot(want, gray) + 0.03) / (dot(mine.rgb, gray) + 0.03), 0.4, 2.2);
+  let hue = (want + 0.06) / (mine.rgb + 0.06) / ((dot(want, gray) + 0.06) / (dot(mine.rgb, gray) + 0.06));
+  own[k] = vec4f(light * clamp(hue, vec3f(0.88), vec3f(1.14)), 0.0);
+}
+`;
+
+/** Copia cada triángulo de la foto original (con la curva del lente) a su lugar en el atlas. */
 const COPY = /* wgsl */ `
-struct Lens { size: vec2f, focal: f32, k1: f32, f: f32, cx: f32, cy: f32, k2: f32, p1: f32, p2: f32, w: f32, h: f32, atlas: f32, gain: f32, a: f32, b: f32 }
+struct Lens { size: vec2f, focal: f32, k1: f32, f: f32, cx: f32, cy: f32, k2: f32, p1: f32, p2: f32, w: f32, h: f32, atlas: f32, a: f32, b: f32, c: f32 }
 @group(0) @binding(0) var<uniform> lens: Lens;
 @group(0) @binding(1) var photo: texture_2d<f32>;
 @group(0) @binding(2) var smooth_: sampler;
-struct Out { @builtin(position) at: vec4f, @location(0) p: vec2f }
+@group(0) @binding(3) var<storage, read> spots: array<vec4f>;
+@group(0) @binding(4) var<storage, read> tints: array<vec4f>;
+@group(0) @binding(5) var<storage, read> index: array<u32>;
+struct Out { @builtin(position) at: vec4f, @location(0) p: vec2f, @location(1) tint: vec3f }
 
-@vertex fn place(@builtin(vertex_index) i: u32, @location(0) to: vec4f, @location(1) origin: vec4f) -> Out {
-  let c = vec2f(f32(i & 1u), f32(i >> 1u));
-  let q = (to.xy + c * to.zw) / lens.atlas * 2.0 - 1.0;
-  return Out(vec4f(q.x, -q.y, 0.0, 1.0), origin.xy + c * origin.zw);
+/** spots: dónde va cada vértice en el atlas y dónde está en la foto (px). */
+fn put(at: vec2f, p: vec2f, tint: vec3f) -> Out {
+  let q = at / lens.atlas * 2.0 - 1.0;
+  return Out(vec4f(q.x, -q.y, 0.0, 1.0), p, tint);
+}
+
+@vertex fn place(@builtin(vertex_index) i: u32) -> Out {
+  let v = index[i];
+  return put(spots[v].xy, spots[v].zw, tints[v].rgb);
+}
+
+/** El mismo triángulo un par de píxeles más grande, para que en las orillas no se vea una raya. */
+@vertex fn wider(@builtin(vertex_index) i: u32) -> Out {
+  let t = i / 3u * 3u;
+  let v = index[i];
+  let middle = (spots[index[t]] + spots[index[t + 1u]] + spots[index[t + 2u]]) / 3.0;
+  let d = spots[v] - middle;
+  let more = 1.8 / max(length(d.xy), 0.5);
+  let out = middle + d * (1.0 + more);
+  return put(out.xy, out.zw, tints[v].rgb);
 }
 
 fn tone(p: vec2f) -> vec3f {
@@ -91,12 +184,37 @@ fn tone(p: vec2f) -> vec3f {
   return textureSampleLevel(photo, smooth_, vec2f((x * lens.f + lens.cx) / lens.w, (y * lens.f + lens.cy) / lens.h), 0.0).rgb;
 }
 
-@fragment fn copy(@location(0) p: vec2f) -> @location(0) vec4f {
+@fragment fn copy(@location(0) p: vec2f, @location(1) tint: vec3f) -> @location(0) vec4f {
   let dx = dpdx(p);
   let dy = dpdy(p);
   var sum = vec3f(0.0);
   for (var i = 0; i < 4; i++) { sum += tone(p + (f32(i & 1) - 0.5) * 0.5 * dx + (f32(i >> 1) - 0.5) * 0.5 * dy); }
-  return vec4f(sum * 0.25 * lens.gain, 1.0);
+  return vec4f(sum * 0.25 * tint, 1.0);
+}
+`;
+
+/** Cada copia del atlas, a la mitad de la anterior, sin contar lo que quedó vacío; y el atlas con lo vacío lleno de lo que tiene al lado. */
+const FILL = /* wgsl */ `
+@group(0) @binding(0) var full: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> top: vec4u;
+@vertex fn whole(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1), 0.0, 1.0);
+}
+@fragment fn halve(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  var sum = vec4f(0.0);
+  for (var i = 0; i < 4; i++) {
+    let c = textureLoad(full, vec2i(p.xy) * 2 + vec2i(i & 1, i >> 1), 0);
+    if (c.a > 0.5) { sum += vec4f(c.rgb, 1.0); }
+  }
+  return select(vec4f(0.0), vec4f(sum.rgb / max(sum.a, 1.0), 1.0), sum.a > 0.0);
+}
+@fragment fn fill(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  let at = vec2u(p.xy) + top.xy;
+  for (var l = 0u; l < textureNumLevels(full); l++) {
+    let c = textureLoad(full, at >> vec2u(l), l);
+    if (c.a > 0.5) { return vec4f(c.rgb, 1.0); }
+  }
+  return vec4f(0.5, 0.5, 0.5, 1.0);
 }
 `;
 
@@ -105,22 +223,24 @@ export async function createPainter({ device }, { width, height, focal }) {
   const T = GPUTextureUsage;
   const B = GPUBufferUsage;
   const module = (code) => device.createShaderModule({ code });
-  const [deep, copying] = [module(DEPTH), module(COPY)];
-  const rect = (shaderLocation, offset) => ({ shaderLocation, offset, format: "float32x4" });
-  const [drawing, scoring, copy] = await Promise.all([
+  const [deep, copying, toning] = [module(DEPTH), module(COPY), module(TONES)];
+  const compute = (from, entryPoint) => device.createComputePipelineAsync({ layout: "auto", compute: { module: from, entryPoint } });
+  const pasting = (entryPoint) => device.createRenderPipelineAsync({
+    layout: "auto",
+    vertex: { module: copying, entryPoint },
+    fragment: { module: copying, entryPoint: "copy", targets: [{ format: "rgba8unorm" }] },
+    primitive: { topology: "triangle-list" },
+  });
+  const filling = module(FILL);
+  const sweep = (entryPoint) => device.createRenderPipelineAsync({ layout: "auto", vertex: { module: filling, entryPoint: "whole" }, fragment: { module: filling, entryPoint, targets: [{ format: "rgba8unorm" }] }, primitive: { topology: "triangle-list" } });
+  const [drawing, scoring, gathering, comparing, dividing, wider, exact, halve, fill] = await Promise.all([
     device.createRenderPipelineAsync({
       layout: "auto",
       vertex: { module: deep, entryPoint: "place", buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }] }] },
       primitive: { topology: "triangle-list" },
       depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "greater" },
     }),
-    device.createComputePipelineAsync({ layout: "auto", compute: { module: module(SCORE), entryPoint: "score" } }),
-    device.createRenderPipelineAsync({
-      layout: "auto",
-      vertex: { module: copying, entryPoint: "place", buffers: [{ arrayStride: 32, stepMode: "instance", attributes: [rect(0, 0), rect(1, 16)] }] },
-      fragment: { module: copying, entryPoint: "copy", targets: [{ format: "rgba8unorm" }] },
-      primitive: { topology: "triangle-strip" },
-    }),
+    compute(module(SCORE), "score"), compute(toning, "gather"), compute(toning, "compare"), compute(module(RATIO), "ratio"), pasting("wider"), pasting("place"), sweep("halve"), sweep("fill"),
   ]);
   const smooth = device.createSampler({ magFilter: "linear", minFilter: "linear", addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge" });
   const filled = (data, usage) => {
@@ -129,9 +249,34 @@ export async function createPainter({ device }, { width, height, focal }) {
     return buffer;
   };
 
+  const bind = (pipeline, resources) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: resources.map(([binding, resource]) => ({ binding, resource })) });
+  const viewOf = ({ pose: { R, C }, half }, photo, gain = 1) => {
+    const raw = new ArrayBuffer(80);
+    new Float32Array(raw).set([width, height, focal]);
+    new Uint32Array(raw)[3] = photo;
+    for (let r = 0; r < 3; r += 1) new Float32Array(raw).set([R[r * 3], R[r * 3 + 1], R[r * 3 + 2], -(R[r * 3] * C[0] + R[r * 3 + 1] * C[1] + R[r * 3 + 2] * C[2])], 4 + r * 4);
+    new Float32Array(raw).set([half[0] - 8, half[1] - 8, gain], 16);
+    return filled(raw, B.UNIFORM);
+  };
+  /** Lo que tapa a lo demás desde una foto. */
+  const cover = (encoder, uniform, depth, position, index, count) => {
+    const draw = encoder.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: depth.createView(), depthClearValue: 0, depthLoadOp: "clear", depthStoreOp: "store" } });
+    draw.setPipeline(drawing);
+    draw.setBindGroup(0, bind(drawing, [[0, { buffer: uniform }]]));
+    draw.setVertexBuffer(0, position);
+    draw.setIndexBuffer(index, "uint32");
+    draw.drawIndexed(count);
+    draw.end();
+  };
+  const each = (pass, pipeline, resources, count) => {
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bind(pipeline, resources));
+    pass.dispatchWorkgroups(Math.min(65535, Math.ceil(count / 64)), Math.ceil(count / 4194240));
+  };
+
   /**
-   * Las mejores fotos de cada triángulo: Uint32Array con BEST parejas [nota << 16 | foto + 1, tono]. `views`: [{pose, gray}],
-   * con la foto gris ya derecha.
+   * Las mejores fotos de cada triángulo: Uint32Array con BEST parejas [nota << 16 | foto + 1, tono]. `views`: [{pose, gray, half}],
+   * con la foto gris ya derecha y [medio ancho, medio alto] de lo que en ella es foto.
    */
   async function rate({ position, index, normal }, views) {
     const triangles = index.length / 3;
@@ -139,27 +284,12 @@ export async function createPainter({ device }, { width, height, focal }) {
     const best = device.createBuffer({ size: triangles * BEST * 8, usage: B.STORAGE | B.COPY_SRC });
     const back = device.createBuffer({ size: best.size, usage: B.MAP_READ | B.COPY_DST });
     const depth = device.createTexture({ size: [width, height], format: "depth32float", usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING });
-    const uniforms = [];
-    views.forEach(({ pose: { R, C }, gray }, photo) => {
-      const raw = new ArrayBuffer(64);
-      new Float32Array(raw).set([width, height, focal]);
-      new Uint32Array(raw)[3] = photo;
-      for (let r = 0; r < 3; r += 1) new Float32Array(raw).set([R[r * 3], R[r * 3 + 1], R[r * 3 + 2], -(R[r * 3] * C[0] + R[r * 3 + 1] * C[1] + R[r * 3 + 2] * C[2])], 4 + r * 4);
-      const uniform = filled(raw, B.UNIFORM);
-      uniforms.push(uniform);
-      const group = (pipeline, resources) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: resources.map((resource, binding) => ({ binding, resource })) });
+    const uniforms = views.map((v, photo) => viewOf(v, photo));
+    views.forEach(({ gray }, photo) => {
       const encoder = device.createCommandEncoder();
-      const draw = encoder.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: depth.createView(), depthClearValue: 0, depthLoadOp: "clear", depthStoreOp: "store" } });
-      draw.setPipeline(drawing);
-      draw.setBindGroup(0, group(drawing, [{ buffer: uniform }]));
-      draw.setVertexBuffer(0, buffers[0]);
-      draw.setIndexBuffer(buffers[1], "uint32");
-      draw.drawIndexed(index.length);
-      draw.end();
+      cover(encoder, uniforms[photo], depth, buffers[0], buffers[1], index.length);
       const pass = encoder.beginComputePass();
-      pass.setPipeline(scoring);
-      pass.setBindGroup(0, group(scoring, [{ buffer: uniform }, ...buffers.map((buffer) => ({ buffer })), { buffer: best }, depth.createView(), gray.createView()]));
-      pass.dispatchWorkgroups(Math.min(65535, Math.ceil(triangles / 64)), Math.ceil(triangles / 4194240));
+      each(pass, scoring, [{ buffer: uniforms[photo] }, ...buffers.map((buffer) => ({ buffer })), { buffer: best }, depth.createView(), gray.createView()].map((r, i) => [i, r]), triangles);
       pass.end();
       device.queue.submit([encoder.finish()]);
     });
@@ -172,26 +302,83 @@ export async function createPainter({ device }, { width, height, focal }) {
     return out;
   }
 
-  /** El atlas, de `side` × `side`. `add(bitmap, lente, [w, h], ganancia, rectángulos)` copia los pedazos de una foto. */
-  function atlas(side) {
-    const texture = device.createTexture({ size: [side, side], format: "rgba8unorm", usage: T.RENDER_ATTACHMENT | T.COPY_SRC });
+  /**
+   * El tono de cada vértice según todas las fotos que lo ven. `normal`: el de cada vértice (xyz_); `views`: [{pose, half, tone, gain}].
+   * Da {colors: [r, g, b, peso] por vértice, sumados; y lo que usa `match`}.
+   */
+  async function gather({ position, index, normal }, views) {
+    const vertices = position.length / 3;
+    const [place, list, facing] = [filled(position, B.STORAGE | B.VERTEX), filled(index, B.INDEX), filled(normal, B.STORAGE)];
+    const sums = device.createBuffer({ size: vertices * 16, usage: B.STORAGE | B.COPY_SRC });
+    const back = device.createBuffer({ size: sums.size, usage: B.MAP_READ | B.COPY_DST });
+    const depth = device.createTexture({ size: [width, height], format: "depth32float", usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING });
+    const uniforms = views.map((v, photo) => viewOf(v, photo, v.gain));
+    views.forEach((v, photo) => {
+      const encoder = device.createCommandEncoder();
+      cover(encoder, uniforms[photo], depth, place, list, index.length);
+      const pass = encoder.beginComputePass();
+      each(pass, gathering, [[0, { buffer: uniforms[photo] }], [1, { buffer: place }], [2, { buffer: facing }], [3, { buffer: sums }], [4, depth.createView()], [5, v.tone.createView()], [6, smooth]], vertices);
+      pass.end();
+      device.queue.submit([encoder.finish()]);
+    });
+    const encoder = device.createCommandEncoder();
+    encoder.copyBufferToBuffer(sums, 0, back, 0, sums.size);
+    device.queue.submit([encoder.finish()]);
+    await back.mapAsync(GPUMapMode.READ);
+    const colors = new Float32Array(back.getMappedRange().slice(0));
+    for (const b of [list, facing, back, depth]) b.destroy();
+    return { colors, sums, place, uniforms, views };
+  }
+
+  /**
+   * Por cuánto se multiplica cada foto en el atlas. `corners`: [vértice, foto + 1] de cada vértice del atlas (0 si no le tocó foto).
+   * Da un arreglo en la tarjeta que usa `atlas`.
+   */
+  function match({ sums, place, uniforms, views }, corners) {
+    const count = corners.length / 2;
+    const which = filled(corners, B.STORAGE);
+    const own = device.createBuffer({ size: count * 16, usage: B.STORAGE });
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    views.forEach((v, photo) => each(pass, comparing, [[0, { buffer: uniforms[photo] }], [1, { buffer: place }], [5, v.tone.createView()], [6, smooth], [7, { buffer: which }], [8, { buffer: own }]], count));
+    each(pass, dividing, [[0, { buffer: sums }], [1, { buffer: which }], [2, { buffer: own }]], count);
+    pass.end();
+    device.queue.submit([encoder.finish()]);
+    for (const b of [which, sums, place, ...uniforms]) b.destroy();
+    return own;
+  }
+
+  /**
+   * El atlas, de `side` × `side`. `spots`: por vértice, [x, y] en el atlas y [x, y] en su foto derecha (px); `tints`: de `match`.
+   * `add(bitmap, lente, [w, h], triángulos)` pega los triángulos (índices de vértices) de una foto.
+   */
+  function atlas(side, spots, tints) {
+    const levels = 9;
+    const texture = device.createTexture({ size: [side, side], mipLevelCount: levels, format: "rgba8unorm", usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING | T.COPY_DST });
+    const level = (baseMipLevel) => texture.createView({ baseMipLevel, mipLevelCount: 1 });
+    const where = filled(spots, B.STORAGE);
     let fresh = true;
     return {
-      add(bitmap, lens, [w, h], gain, rects) {
+      add(bitmap, lens, [w, h], triangles) {
         const photo = device.createTexture({ size: [bitmap.width, bitmap.height], format: "rgba8unorm", usage: T.TEXTURE_BINDING | T.COPY_DST | T.RENDER_ATTACHMENT });
         device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: photo }, [bitmap.width, bitmap.height]);
-        const uniform = filled(new Float32Array([width, height, focal, lens[3], lens[0], lens[1], lens[2], lens[4], lens[5], lens[6], w, h, side, gain, 0, 0]), B.UNIFORM);
-        const list = filled(rects, B.VERTEX);
+        const uniform = filled(new Float32Array([width, height, focal, lens[3], lens[0], lens[1], lens[2], lens[4], lens[5], lens[6], w, h, side, 0, 0, 0]), B.UNIFORM);
+        const list = filled(triangles, B.STORAGE);
         const encoder = device.createCommandEncoder();
-        const pass = encoder.beginRenderPass({ colorAttachments: [{ view: texture.createView(), loadOp: fresh ? "clear" : "load", clearValue: [0.5, 0.5, 0.5, 1], storeOp: "store" }] });
+        const pass = encoder.beginRenderPass({ colorAttachments: [{ view: level(0), loadOp: fresh ? "clear" : "load", clearValue: [0, 0, 0, 0], storeOp: "store" }] });
         fresh = false;
-        pass.setPipeline(copy);
-        pass.setBindGroup(0, device.createBindGroup({ layout: copy.getBindGroupLayout(0), entries: [{ buffer: uniform }, photo.createView(), smooth].map((resource, binding) => ({ binding, resource })) }));
-        pass.setVertexBuffer(0, list);
-        pass.draw(4, rects.length / 8);
+        for (const pipeline of [wider, exact]) {
+          pass.setPipeline(pipeline);
+          pass.setBindGroup(0, bind(pipeline, [{ buffer: uniform }, photo.createView(), smooth, { buffer: where }, { buffer: tints }, { buffer: list }].map((r, i) => [i, r])));
+          pass.draw(triangles.length);
+        }
         pass.end();
         device.queue.submit([encoder.finish()]);
         for (const b of [photo, uniform, list]) b.destroy();
+      },
+      /** Los colores de lo que ninguna foto vio: {x, y, side, data (RGBA)}. Va después de las fotos. */
+      dab({ x, y, side: n, data }) {
+        if (n) device.queue.writeTexture({ texture, origin: [x, y] }, data, { bytesPerRow: n * 4 }, [n, n]);
       },
       /** Como imagen JPEG. */
       async save(quality = 0.88) {
@@ -199,20 +386,33 @@ export async function createPainter({ device }, { width, height, focal }) {
         const context = canvas.getContext("2d");
         const rows = 1024;
         const back = device.createBuffer({ size: side * 4 * rows, usage: B.MAP_READ | B.COPY_DST });
+        const strip = device.createTexture({ size: [side, rows], format: "rgba8unorm", usage: T.RENDER_ATTACHMENT | T.COPY_SRC });
+        const top = filled(new Uint32Array(4), B.UNIFORM);
+        const pass = (encoder, pipeline, view, resources) => {
+          const draw = encoder.beginRenderPass({ colorAttachments: [{ view, loadOp: "clear", storeOp: "store" }] });
+          draw.setPipeline(pipeline);
+          draw.setBindGroup(0, bind(pipeline, resources));
+          draw.draw(3);
+          draw.end();
+        };
+        const smaller = device.createCommandEncoder();
+        for (let l = 1; l < levels; l += 1) pass(smaller, halve, level(l), [[0, level(l - 1)]]);
+        device.queue.submit([smaller.finish()]);
         for (let y = 0; y < side; y += rows) {
+          device.queue.writeBuffer(top, 0, new Uint32Array([0, y, 0, 0]));
           const encoder = device.createCommandEncoder();
-          encoder.copyTextureToBuffer({ texture, origin: [0, y] }, { buffer: back, bytesPerRow: side * 4 }, [side, rows]);
+          pass(encoder, fill, strip.createView(), [[0, texture.createView()], [1, { buffer: top }]]);
+          encoder.copyTextureToBuffer({ texture: strip }, { buffer: back, bytesPerRow: side * 4 }, [side, rows]);
           device.queue.submit([encoder.finish()]);
           await back.mapAsync(GPUMapMode.READ);
           context.putImageData(new ImageData(new Uint8ClampedArray(back.getMappedRange().slice(0)), side, rows), 0, y);
           back.unmap();
         }
-        back.destroy();
-        texture.destroy();
+        for (const b of [back, strip, top, texture, where, tints]) b.destroy();
         return canvas.convertToBlob({ type: "image/jpeg", quality });
       },
     };
   }
 
-  return { rate, atlas };
+  return { rate, gather, match, atlas };
 }
