@@ -218,7 +218,7 @@ function signature(image, w, h, x, y, sigma, angle, out, at) {
 }
 
 /** Los más fuertes, pero repartidos: cada cuadro de la foto tiene su cupo y lo que sobra se da a los demás. */
-function spread(points, w, h, limit) {
+export function spread(points, w, h, limit) {
   if (points.length <= limit) return points;
   const [nx, ny] = [12, 9];
   const boxes = Array.from({ length: nx * ny }, () => []);

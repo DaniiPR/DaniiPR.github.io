@@ -3,9 +3,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { findFeatures } from "../align-features.js";
-import { anglesOf, arrange, comparePhotos, heightsOf, intersect, lookDown, mainGroup, pairsOf, poseOf, probesOf, project, reachOf, solve, trusted, unproject } from "../align.js";
+import { openFinder } from "../align-gpu.js";
+import { anglesOf, arrange, comparePhotos, comparePhotosWith, createShare, cutPoints, heightsOf, intersect, lookDown, mainGroup, pairsOf, poseOf, probesOf, project, reachOf, solve, trusted, unproject } from "../align.js";
 import { landmarksOf, locate, planFit } from "../align-locate.js";
 import { pyramids } from "../align-view.js";
+import { cardOver, serve } from "../card-port.js";
 import { camerasOf, isHidden, missingTargets, placeTargets, possibleTargets, toCamerasCsv, unplaced, whereIn } from "../gcp-align.js";
 
 const [WIDTH, HEIGHT, FOCAL] = [2016, 1512, 1484.8];
@@ -56,7 +58,7 @@ function scene({ tilted = false } = {}) {
 }
 
 /** Todo el camino, como lo hace gcp-align.js pero sin hilos. */
-function align({ photos, seen }) {
+async function align({ photos, seen }) {
   const poses = photos.map(poseOf);
   const heights = probesOf(photos, poses).flatMap(([a, b]) => {
     const r = comparePhotos(seen[a], seen[b], FOCAL);
@@ -66,11 +68,11 @@ function align({ photos, seen }) {
   const pairs = pairsOf(photos, poses, { ground: reach.ground })
     .map(([a, b]) => ({ a, b, ...comparePhotos(seen[a], seen[b], FOCAL, reach) }))
     .filter(trusted);
-  return { reach, pairs, out: arrange({ photos, seen, pairs, model: "FC8482" }) };
+  return { reach, pairs, out: await arrange({ photos, seen, pairs, model: "FC8482" }) };
 }
 
 const world = scene();
-const result = align(world);
+const result = await align(world);
 
 /** Las poses alineadas, como las guarda la página, con fotos de 4032 de ancho. */
 const aligned = { photos: new Map(result.out.poses.map((pose, i) => [i, { pose, by: 2, lens: result.out.lenses[0], loose: i === 3 }])), origin: [10, 20], cloud: { points: result.out.points } };
@@ -211,7 +213,7 @@ test("el calce desde arriba sale aunque la mitad de los pares esté mal", () => 
   assert.equal(planFit(pairs.slice(0, 5)), null, "con tan pocos no se sabe");
 });
 
-test("ubica un cuadro de video que no dice dónde se tomó", () => {
+test("ubica un cuadro de video que no dice dónde se tomó", async () => {
   const random = dice(21);
   const landmarks = landmarksOf(result.out, world.seen, 6000);
   assert.ok(landmarks.count > 1000 && Math.abs(landmarks.ground + 6) < 0.5, `${landmarks.count} puntos, suelo a ${landmarks.ground}`);
@@ -228,7 +230,7 @@ test("ubica un cuadro de video que no dice dónde se tomó", () => {
   });
   const seen = { count: list.length, x: Float32Array.from(list, (f) => f.x), y: Float32Array.from(list, (f) => f.y), code: new Uint8Array(list.length * 128) };
   list.forEach((f, k) => world.spots[f.spot].code.forEach((v, o) => (seen.code[k * 128 + o] = Math.round(v))));
-  const found = locate(gray, width, height, landmarks, () => seen, { pitches: [-40], lens: Float64Array.from(guess) });
+  const found = await locate(gray, width, height, landmarks, () => seen, { pitches: [-40], lens: Float64Array.from(guess) });
   assert.ok(found, "lo encuentra");
   const off = Math.hypot(...found.pose.C.map((v, k) => v - orbit[1].C[k]));
   // Contra la escena alineada, que también puede quedar corrida unos centímetros.
@@ -237,10 +239,10 @@ test("ubica un cuadro de video que no dice dónde se tomó", () => {
   assert.ok(Math.abs(is.yaw - was.yaw) < 1.5 && Math.abs(is.pitch - was.pitch) < 1.5, JSON.stringify([is, was]));
   // Sin nada que se parezca, dice que no sabe.
   const nothing = { ...seen, code: Uint8Array.from(seen.code, () => Math.floor(random() * 90)) };
-  assert.equal(locate(gray, width, height, landmarks, () => nothing, { pitches: [-40] }), null);
+  assert.equal(await locate(gray, width, height, landmarks, () => nothing, { pitches: [-40] }), null);
 });
 
-test("los cuadros de video se ajustan con su propio lente, sin dañar las fotos", () => {
+test("los cuadros de video se ajustan con su propio lente, sin dañar las fotos", async () => {
   const random = dice(33);
   const n = world.photos.length;
   const frames = orbit.map((pose) => filmed(pose, random));
@@ -263,7 +265,7 @@ test("los cuadros de video se ajustan con su propio lente, sin dañar las fotos"
       if (list.length > 40) pairs.push({ a: j, b: k, list: Uint32Array.from(list) });
     }
   }
-  const out = arrange({ photos, seen: all, pairs, model: "FC8482", lenses: [result.out.lenses[0], Float64Array.of(1400, 960, 540, 0, 0, 0, 0)] });
+  const out = await arrange({ photos, seen: all, pairs, model: "FC8482", lenses: [result.out.lenses[0], Float64Array.of(1400, 960, 540, 0, 0, 0, 0)] });
   assert.deepEqual([...out.camera], [...Array(n).fill(0), ...Array(8).fill(1)]);
   assert.ok(out.joined.every((v) => v === 1), "todas quedan unidas");
   assert.ok(out.error < 0.4, `error de ${out.error} px`);
@@ -355,4 +357,68 @@ test("encuentra las mismas esquinas en una foto corrida y girada", () => {
     if (Math.hypot(b.x[best] - x, b.y[best] - y) < 1.5) same += 1;
   }
   assert.ok(same > a.count * 0.7, `${same} de ${a.count}`);
+});
+
+test("el ajuste repartido entre varios hilos da lo mismo que en uno solo", async () => {
+  const helpers = Array.from({ length: 4 }, () => {
+    let share = null;
+    // Como en align-worker.js, con copias de lo que va y viene.
+    return async (job) => {
+      const { step, share: given, poses, lens, damp, moved } = structuredClone(job);
+      if (step === "open") share = createShare(given);
+      else if (step === "accept") share.accept();
+      else return structuredClone(step === "cost" ? share.cost(poses, lens) : step === "gather" ? share.gather(poses, lens, damp) : step === "move" ? share.move(moved, poses, lens) : share.points());
+      return null;
+    };
+  });
+  const out = await arrange({ photos: world.photos, seen: world.seen, pairs: result.pairs, model: "FC8482", helpers });
+  assert.equal(out.points.length, result.out.points.length);
+  assert.ok(Math.abs(out.error - result.out.error) < 1e-6);
+  out.poses.forEach(({ C }, i) => assert.ok(Math.hypot(...[...C].map((v, k) => v - result.out.poses[i].C[k])) < 1e-6, `foto ${i}`));
+});
+
+test("las partes del ajuste llevan todos los puntos, una sola vez y con trabajo parecido", () => {
+  const random = dice(5);
+  const start = [0];
+  for (let p = 0; p < 1000; p += 1) start.push(start[p] + 2 + Math.floor(random() * 20));
+  const cuts = cutPoints(start, 7);
+  assert.equal(cuts.length, 7);
+  assert.equal(cuts[0][0], 0);
+  assert.equal(cuts.at(-1)[1], 1000);
+  cuts.slice(1).forEach(([from], i) => assert.equal(from, cuts[i][1]));
+  const views = cuts.map(([a, b]) => start[b] - start[a]);
+  assert.ok(Math.max(...views) < Math.min(...views) * 1.4, views.join(" "));
+  assert.deepEqual(cutPoints([0, 3, 6], 5).at(-1)[1], 2, "con menos puntos que hilos");
+});
+
+test("con los parecidos de la tarjeta gráfica quedan los mismos pares", async () => {
+  const [a, b] = world.seen;
+  const slow = comparePhotos(a, b, FOCAL, result.reach);
+  // Lo que da la tarjeta: para cada punto el suyo en la otra, con uno que solo ve un lado.
+  const match = async (one, two, { a: p, b: q, band }) => {
+    assert.deepEqual([one, two, band], ["uno", "dos", result.reach.band]);
+    const go = new Int32Array(p.count).fill(-1);
+    const back = new Int32Array(q.count).fill(-1);
+    for (let k = 0; k < slow.list.length; k += 2) [go[slow.list[k]], back[slow.list[k + 1]]] = [slow.list[k + 1], slow.list[k]];
+    go[go.indexOf(-1)] = 0;
+    return { go, back };
+  };
+  const fast = await comparePhotosWith(match, { ...a, plain: { ...a.plain, code: null, key: "uno" } }, { ...b, plain: { ...b.plain, code: null, key: "dos" } }, FOCAL, result.reach);
+  assert.ok(slow.count > 100);
+  assert.ok(Math.abs(fast.count - slow.count) <= 2, `${fast.count} y ${slow.count}`);
+});
+
+test("los hilos le piden cosas a la tarjeta por su puerto, y lo que falla no detiene lo demás", async () => {
+  const [far, near] = [new MessageChannel(), new MessageChannel()];
+  const card = { find: async (n) => ({ count: n }), match: async () => { throw new Error("no cabe"); } };
+  serve(far.port1, Promise.resolve(card));
+  serve(near.port1, Promise.resolve(null));
+  const one = cardOver(far.port2);
+  const none = cardOver(near.port2);
+  assert.equal(await one.open(), true);
+  assert.deepEqual(await Promise.all([one.find(3), one.match().catch((e) => e.message), one.find(5)]), [{ count: 3 }, "no cabe", { count: 5 }]);
+  await assert.rejects(none.open(), /No hay tarjeta/);
+  for (const { port1, port2 } of [far, near]) for (const port of [port1, port2]) port.close();
+  assert.equal(await openFinder(null), null);
+  assert.equal(await openFinder({ requestAdapter: async () => ({ info: { isFallbackAdapter: true } }) }), null, "una tarjeta imitada por el procesador no sirve");
 });

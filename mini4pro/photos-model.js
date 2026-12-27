@@ -2,7 +2,7 @@
 // malla con textura (dense-worker.js). También usa las capturas de un video, aunque no traigan posición: son las que ven las paredes.
 import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261226a";
 import { HEAD_BYTES, jpegInfo, photoCamera, pngInfo } from "./gcp-photos.js?v=20261226b";
-import { alignable, alignPhotos, unplaced } from "./gcp-align.js?v=20261226d";
+import { alignable, alignPhotos, unplaced } from "./gcp-align.js?v=20261227e";
 
 /** Con menos no sale un modelo que sirva. */
 export const LEAST_PHOTOS = 5;
@@ -38,7 +38,7 @@ export function denseJob(photos, { photos: placed, cloud }) {
       const { width, height } = p.camera ?? p.info;
       return { lens: Array.from(lens), size: [Math.floor(width / by), Math.floor(height / by)], loose: Boolean(loose) };
     }),
-    cloud: { points: cloud.points, start, photo },
+    cloud: { points: cloud.points, start, photo, color: cloud.color },
   };
 }
 

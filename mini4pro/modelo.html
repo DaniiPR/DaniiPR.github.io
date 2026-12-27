@@ -22,7 +22,7 @@
     <link rel="stylesheet" href="styles.css?v=20261226a" />
     <link rel="stylesheet" href="ppk.css?v=20261226a" />
     <link rel="stylesheet" href="gcp.css?v=20261226d" />
-    <link rel="stylesheet" href="modelo.css?v=20261227d" />
+    <link rel="stylesheet" href="modelo.css?v=20261227e" />
   </head>
   <body class="ppk-page gcp-page modelo-page">
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -60,11 +60,25 @@
               <ul id="basket" class="modelo-basket" aria-label="Carpetas escogidas" hidden></ul>
               <div class="gcp-step-buttons">
                 <button id="make-button" class="button primary small" type="button" hidden>Crear el modelo</button>
+                <button id="area-first" class="button outline small" type="button" hidden>Escoger el área primero</button>
                 <button id="folder-button" class="button primary small" type="button">Escoger carpeta</button>
                 <button id="photos-button" class="button outline small" type="button">Escoger fotos</button>
                 <button id="model-button" class="button outline small" type="button">Escoger GLB</button>
                 <button id="basket-clear" class="button outline small" type="button" hidden>Quitar todas</button>
                 <button id="make-cancel" class="button outline small" type="button" hidden>Cancelar</button>
+              </div>
+              <div id="zone" class="modelo-made" hidden>
+                <div id="zone-kinds" class="segmented" role="group" aria-label="Qué parte del vuelo se hace">
+                  <button type="button" data-kind="box">Una caja</button>
+                  <button type="button" data-kind="corners">Un contorno</button>
+                  <button type="button" data-kind="all">Todo</button>
+                </div>
+                <p class="ppk-step-status" id="zone-status" role="status"></p>
+                <div class="gcp-step-buttons">
+                  <button id="zone-make" class="button primary small" type="button">Crear esta parte</button>
+                  <button id="zone-undo" class="button outline small" type="button" hidden>Quitar la última</button>
+                  <button id="zone-cancel" class="button outline small" type="button">Volver</button>
+                </div>
               </div>
               <div id="made" class="modelo-made" hidden>
                 <div id="made-tools">
@@ -80,17 +94,9 @@
                   </label>
                   <div class="gcp-step-buttons">
                     <button id="keep-model" class="button outline small" type="button">Bajar</button>
-                    <button id="lot-button" class="button outline small" type="button">Solo la casa, con más detalle</button>
+                    <button id="zone-button" class="button outline small" type="button">Solo la casa, con más detalle</button>
                     <button id="splat-button" class="button outline small" type="button">Verlo en splat</button>
                     <button id="whole-button" class="button outline small" type="button" hidden>Volver al modelo entero</button>
-                  </div>
-                </div>
-                <div id="lot" hidden>
-                  <p class="ppk-step-status" id="lot-status" role="status"></p>
-                  <div class="gcp-step-buttons">
-                    <button id="lot-make" class="button primary small" type="button" disabled>Hacer esta parte</button>
-                    <button id="lot-undo" class="button outline small" type="button" disabled>Quitar la última</button>
-                    <button id="lot-cancel" class="button outline small" type="button">Dejarlo así</button>
                   </div>
                 </div>
               </div>
@@ -175,12 +181,18 @@
         </div>
         <label class="modelo-tint ppk-check" id="tint-box" hidden><input id="tint" type="checkbox" checked /><span>Colores</span></label>
       </div>
+      <div id="cloud" class="modelo-stage modelo-cloud" hidden>
+        <div class="modelo-tools segmented">
+          <button id="cloud-top" type="button">Desde arriba</button>
+          <button id="cloud-side" type="button" class="selected">En 3D</button>
+        </div>
+      </div>
       <div id="busy" class="modelo-busy" role="status" hidden></div>
     </main>
 
     <div id="toast" class="toast gcp-toast" role="status" hidden><span id="toast-text"></span></div>
     <div id="drop-veil" class="gcp-veil" hidden>Suelta el modelo o las fotos</div>
 
-    <script type="module" src="modelo-app.js?v=20261227d"></script>
+    <script type="module" src="modelo-app.js?v=20261227e"></script>
   </body>
 </html>
