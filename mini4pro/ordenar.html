@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0b0e11" />
+    <script>
+      // El mismo tema que el planificador: Sistema (por defecto), Claro u Oscuro.
+      try {
+        const theme = localStorage.getItem("mini4pro.theme");
+        const dark = theme === "dark" || (theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        document.querySelector('meta[name="theme-color"]').content = dark ? "#0b0e11" : "#eef1f5";
+      } catch {}
+    </script>
+    <meta name="robots" content="noindex" />
+    <title>Mini 4 Pro · Ordenar fotos</title>
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="styles.css?v=20261228a" />
+    <link rel="stylesheet" href="ppk.css?v=20261226a" />
+    <link rel="stylesheet" href="ordenar.css?v=20261228a" />
+  </head>
+  <body class="ppk-page jobs-page">
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M9.17,6l2,2H20v10H4V6h5.17M10,4H4c-1.1,0 -1.99,0.9 -1.99,2L2,18c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V8c0,-1.1 -0.9,-2 -2,-2h-8l-2,-2z" /></symbol>
+      <symbol id="i-card" viewBox="0 0 24 24"><path d="M18,2h-8L4,8v12c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V4C20,2.9 19.1,2 18,2zM18,20H6V8.83L10.83,4H18V20zM9,7h2v4H9zM12,7h2v4h-2zM15,7h2v4h-2z" /></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z" /></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><path d="M16,1H4c-1.1,0 -2,0.9 -2,2v14h2V3h12V1zM19,5H8c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h11c1.1,0 2,-0.9 2,-2V7c0,-1.1 -0.9,-2 -2,-2zM19,21H8V7h11v14z" /></symbol>
+    </svg>
+
+    <div id="map" aria-label="Mapa"></div>
+
+    <aside id="panel" class="panel">
+      <section class="view">
+        <header class="panel-header">
+          <div class="brand">
+            <div class="brand-mark"><svg><use href="#i-folder" /></svg></div>
+            <div>
+              <h1>Ordenar fotos</h1>
+              <p>Una carpeta por trabajo</p>
+            </div>
+          </div>
+          <a class="button text small" href="index.html"><svg><use href="#i-back" /></svg>Misiones</a>
+        </header>
+
+        <div class="params">
+          <div id="unsupported" class="ppk-warning" hidden>Esta página copia archivos entre carpetas, y eso solo lo permiten Chrome y Edge en una computadora.</div>
+
+          <div class="ppk-step" id="step-card">
+            <span class="ppk-n">1</span>
+            <div class="ppk-step-body">
+              <div class="ppk-step-title">Tarjeta del dron</div>
+              <p class="ppk-step-status" id="card-status">Elige la carpeta DCIM. Solo se lee: de la tarjeta no se borra ni se cambia nada.</p>
+            </div>
+            <button id="card-button" class="button outline small" type="button"><svg><use href="#i-card" /></svg>Elegir</button>
+          </div>
+
+          <div class="ppk-step" id="step-place">
+            <span class="ppk-n">2</span>
+            <div class="ppk-step-body">
+              <div class="ppk-step-title">Carpeta de tus trabajos</div>
+              <p class="ppk-step-status" id="place-status">Donde quieres las carpetas, por ejemplo Imágenes, DJI. Se recuerda para la próxima vez.</p>
+            </div>
+            <button id="place-button" class="button outline small" type="button"><svg><use href="#i-folder" /></svg>Elegir</button>
+          </div>
+
+          <div id="progress" class="jobs-progress" hidden>
+            <div class="jobs-bar"><span id="progress-bar"></span></div>
+            <p id="progress-text" class="fine"></p>
+          </div>
+
+          <div id="results" hidden>
+            <div class="section-title">TRABAJOS EN LA TARJETA</div>
+            <div id="jobs" class="jobs-list"></div>
+            <p class="fine">El nombre sale de la misión que volaste ahí y lo puedes cambiar. Lo que ya está copiado se salta. La fecha del archivo será la de la copia; la de adentro de la foto no cambia.</p>
+          </div>
+        </div>
+
+        <footer class="ppk-footer jobs-footer">
+          <button id="copy" class="button primary" type="button" disabled><svg><use href="#i-copy" /></svg><span id="copy-text">Copiar</span></button>
+          <button id="stop" class="button outline" type="button" hidden>Parar</button>
+        </footer>
+      </section>
+    </aside>
+
+    <div id="toast" class="toast" hidden></div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script type="module" src="ordenar-app.js?v=20261228a"></script>
+  </body>
+</html>

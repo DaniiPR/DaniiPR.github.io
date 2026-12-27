@@ -887,11 +887,13 @@ a.button {
 .photo-links {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  margin-top: 4px;
+  gap: 0 8px;
+  margin-top: 6px;
 }
 
 .photo-links .button {
+  justify-content: flex-start;
+  height: 34px;
   padding: 0 8px;
   font-size: 13px;
 }
@@ -910,6 +912,35 @@ a.button {
 .icon-button:hover {
   background: var(--card);
   color: var(--text);
+}
+
+.new-roof {
+  margin-top: 14px;
+}
+
+.new-roof + .new-actions {
+  margin-top: 10px;
+}
+
+.roof-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0 -18px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--stroke);
+}
+
+.roof-actions .primary {
+  flex: 1;
+}
+
+#roof-floors {
+  margin-top: 8px;
+}
+
+#roof-summary.warn {
+  color: var(--warn);
 }
 
 .new-actions {
@@ -1008,25 +1039,35 @@ a.button {
 .mission-card .name {
   font-weight: 600;
   font-size: 15px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.mission-card .meta {
-  text-wrap: pretty;
-  color: var(--text-2);
-  font-size: 12px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 
+.mission-card .facts {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 3px;
+}
+
+.mission-card .meta {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .mission-card .when {
+  flex: none;
   color: var(--text-3);
   font-size: 11px;
-  margin-top: 2px;
 }
 
 .mission-card .card-action {
@@ -1052,6 +1093,33 @@ a.button {
 .card-actions {
   flex: none;
   margin: -6px -4px -6px 0;
+}
+
+/* Con ratón salen encima al pasar, así el resto del tiempo el texto usa todo el ancho. */
+@media (hover: hover) {
+  .mission-card {
+    position: relative;
+  }
+
+  .card-actions {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: flex;
+    margin: 0;
+    border-radius: 10px;
+    background: var(--panel-solid);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.15s;
+  }
+
+  .mission-card:hover .card-actions,
+  .card-actions:focus-within {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .card-actions .card-action {
@@ -1346,6 +1414,21 @@ a.button {
 #component-name:placeholder-shown {
   font-size: 16px;
   letter-spacing: -0.01em;
+}
+
+.editor-header:has(.name-input.long) {
+  flex-wrap: wrap;
+}
+
+.name-input.long {
+  order: 1;
+  flex-basis: 100%;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+}
+
+.editor-header:has(.name-input.long) .type-icon {
+  margin-right: auto;
 }
 
 .name-input:hover {
