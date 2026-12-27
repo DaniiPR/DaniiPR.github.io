@@ -199,7 +199,7 @@ function setBasket(items) {
 /** Hace el modelo con `photos`, o con `part` ({again, area}) solo una parte del que ya se hizo. */
 async function make3d(photos, part = null) {
   if (busy) return;
-  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261227a");
+  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261227d");
   if (!part && photos.length < LEAST_PHOTOS) return toast("Escoge todas las fotos del vuelo: con menos de " + LEAST_PHOTOS + " no sale un modelo.");
   const name = part ? baseName().replace(/-casa$/, "") + "-casa" : "modelo-" + photos[0].name.replace(/\.[^.]*$/, "");
   const before = $("model-status").textContent;
@@ -564,6 +564,18 @@ $("keep-model").addEventListener("click", () => {
   worker.postMessage({ type: "lighten", limit });
 });
 $("whole-button").addEventListener("click", () => open(file.whole));
+$("splat-button").addEventListener("click", () => {
+  const { job } = file.again;
+  const page = window.open("splat.html#modelo");
+  if (!page) return toast("El navegador no dejó abrir la página del splat. Permite las ventanas de este sitio.");
+  // La otra página avisa cuando ya puede recibir: así no hay que alinear las fotos otra vez.
+  const give = ({ origin, source, data }) => {
+    if (origin !== location.origin || source !== page || data?.type !== "splat-ready") return;
+    removeEventListener("message", give);
+    page.postMessage({ type: "splat-job", job, name: baseName().replace(/^modelo-|-casa$/g, "") }, location.origin);
+  };
+  addEventListener("message", give);
+});
 $("lot-button").addEventListener("click", () => {
   setView("top");
   markLot([]);
