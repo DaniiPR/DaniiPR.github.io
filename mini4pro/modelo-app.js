@@ -3,8 +3,8 @@
 import { EVERYTHING, firstBox, outlineOf, squareMetres } from "./cloud-area.js?v=20261227f";
 import { metresPerDegree } from "./geodesy.js?v=20261227g";
 import { areaOf3d, crossed, lineOf } from "./roof-measure.js?v=20261227g";
-import { areaText, depthText, lengthText, noDrain, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261227j";
-import { fallOf, spans } from "./roof-relief.js?v=20261227j";
+import { areaText, depthText, lengthText, noDrain, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261227k";
+import { fallOf, spans } from "./roof-relief.js?v=20261227k";
 import { createModelView } from "./modelo-view.js?v=20261227h";
 import { droppedFiles } from "./dropped.js?v=20261226j";
 import { folderOf, foldersOf, inOrder } from "./photo-folders.js?v=20261226j";
@@ -123,7 +123,7 @@ function refresh() {
 }
 
 function start() {
-  worker = new Worker("modelo-worker.js?v=20261227j", { type: "module" });
+  worker = new Worker("modelo-worker.js?v=20261227k", { type: "module" });
   worker.addEventListener("message", ({ data }) => handlers[data.type](data));
   worker.addEventListener("error", (e) => handlers.error({ during: busy, message: e.message || "La página no pudo cargar su cálculo. Recárgala." }));
 }
@@ -470,7 +470,7 @@ function drawOutlines() {
 
 /** El relieve o el agua, de color, encima del techo. */
 function paintRelief() {
-  const { w, h, cell, x0, y0, z, area } = outlines.relief;
+  const { w, h, cell, x0, y0, z, area, curb } = outlines.relief;
   const { depth } = outlines.water;
   const reach = spans(outlines.relief);
   const deepest = Math.max(0.03, ...outlines.water.ponds.map((p) => p.deep));
@@ -484,7 +484,7 @@ function paintRelief() {
   const context = picture.getContext("2d");
   const image = context.createImageData(w, h);
   area.forEach((k, i) => {
-    if (!k) return;
+    if (!k || curb[i]) return;
     const at = ((h - 1 - Math.floor(i / w)) * w + (i % w)) * 4;
     if (mode === "relief") {
       const [low, high] = reach[k - 1];

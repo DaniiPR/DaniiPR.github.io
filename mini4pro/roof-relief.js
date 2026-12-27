@@ -14,14 +14,22 @@ const DEEP = 0.03;
 const TRIES = 8;
 const MOST = 6;
 const APART = 1;
-/** Lo más ancho que atraviesa un tubo de desagüe, lo que sobresale del techo para contar como pretil, y hasta dónde se mira detrás (m). */
+/** Lo más largo de un tubo de desagüe, lo que tiene que caer del otro lado para descargar, y hasta dónde se mira detrás (m). */
 const THICK = 0.6;
-const STEEP = 0.06;
+const FALL = 0.15;
 const BEHIND = 0.8;
 /** Al pie de un pretil la malla sube en curva: la boca de un desagüe va a la altura del piso que tiene hasta esta distancia (m). */
 const MOUTH = 0.35;
 /** Al pie del pretil la malla sube en curva: a esta distancia de la orilla (m) vale más lo que dice el resto del techo. */
 const FOOT = 0.12;
+/** Un bordillo dentro del área: hasta dónde puede llegar desde la orilla y lo que sobresale del piso (m). */
+const CURB = 0.3;
+const LOW = 0.02;
+/** Si pegado por fuera hay un pretil de más de WALL (m), lo que sobresalga menos de RAMP puede ser la curva de la malla a su pie. */
+const WALL = 0.08;
+const RAMP = 0.06;
+/** Lo que se aparta del plano de su área más que esto (m) no es el piso: una punta suelta de la malla, una hoja o un pretil. */
+const OFF = 0.25;
 /** Hasta cuánto puede apartarse la malla aligerada de la completa (m): si es más, encima hay otra cosa, como una copa. */
 const SAME = 0.05;
 /** Lo que puede estar inclinado el modelo (m por metro): un charco que desaparece con menos que esto no es seguro. */
@@ -86,10 +94,43 @@ function smooth(z, area, weight, w, h, sigma) {
 }
 
 /**
- * El relieve de los techos: { w, h, cell, x0, y0, z, area, guess }. `z` son las alturas en metros (NaN fuera del edificio), `area` el
- * número de área plana de cada celda (1 es la primera; 0 es pretil, equipo u orilla) y `guess` marca lo que ninguna foto vio y se
- * supuso parejo. `grid`: el mapa fino de heightGrid, mejor con `under`, para que no salgan las copas. `full`: otro mapa igual, de
- * la malla antes de aligerarla, si lo hay.
+ * Las celdas de los bordillos que quedaron dentro de su área: sobresalen junto a la orilla y aguantan el agua. `rise(i)`: lo que sobresale
+ * cada una del piso. Junto a un pretil más alto no cuenta lo que sobresale poco, que es la curva que hace la malla a su pie.
+ */
+function curbs({ w, h, cell, raw, area, hole }, far, rise) {
+  const [reach, past] = [Math.round(CURB / cell), Math.round(0.15 / cell)];
+  const least = new Float32Array(raw.length);
+  const wave = [];
+  const around = (i) => [i % w ? i - 1 : -1, (i + 1) % w ? i + 1 : -1, i - w, i + w];
+  for (let i = 0; i < raw.length; i += 1) {
+    // Lo que rodea un equipo en medio del techo no es un bordillo.
+    if (!area[i] || far[i] || around(i).some((j) => hole[j])) continue;
+    const [x, y, floor] = [i % w, Math.floor(i / w), raw[i] - rise(i)];
+    least[i] = LOW;
+    for (let v = Math.max(0, y - past); v <= Math.min(h - 1, y + past); v += 1) {
+      for (let u = Math.max(0, x - past); u <= Math.min(w - 1, x + past); u += 1) if (area[v * w + u] !== area[i] && raw[v * w + u] > floor + WALL) least[i] = RAMP;
+    }
+    wave.push(i);
+  }
+  const out = new Uint8Array(raw.length);
+  for (let k = 0; k < wave.length; k += 1) {
+    const i = wave[k];
+    if (rise(i) > least[i]) out[i] = 1;
+    for (const j of around(i)) {
+      if (area[j] !== area[i] || least[j] || far[j] >= reach) continue;
+      least[j] = least[i];
+      wave.push(j);
+    }
+  }
+  return out;
+}
+
+/**
+ * El relieve de los techos: { w, h, cell, x0, y0, z, area, guess, curb }. `z` son las alturas en metros (NaN fuera del edificio), `area` el
+ * número de área plana de cada celda (1 es la primera; 0 es pretil, equipo u orilla), `guess` marca lo que ninguna foto vio y se supuso
+ * parejo, y `curb` los bordillos que quedaron dentro de su área. El piso sale sin el grano de la malla, y los bordillos como se midieron.
+ * `grid`: el mapa fino de heightGrid, mejor con `under`, para que no salgan las copas. `full`: otro mapa igual, de la malla antes de
+ * aligerarla, si lo hay.
  */
 export function reliefOf(grid, { areas, buildings }, { cell = 0.05, blur = 0.1, full = null } = {}) {
   const all = buildings.flatMap((b) => b.outline);
@@ -97,11 +138,11 @@ export function reliefOf(grid, { areas, buildings }, { cell = 0.05, blur = 0.1, 
   const [x0, y0] = [Math.min(...xs) - cell, Math.min(...ys) - cell];
   const [w, h] = [Math.ceil((Math.max(...xs) + cell - x0) / cell), Math.ceil((Math.max(...ys) + cell - y0) / cell)];
   const place = { w, h, cell, x0, y0 };
-  const [inside, area] = [new Uint8Array(w * h), new Int16Array(w * h)];
+  const [inside, area, hole] = [new Uint8Array(w * h), new Int16Array(w * h), new Uint8Array(w * h)];
   for (const b of buildings) fill(b.outline, place, (i) => (inside[i] = 1));
   areas.forEach((a, k) => {
     fill(a.outline, place, (i) => (area[i] = k + 1));
-    for (const q of a.holes) fill(q.outline, place, (i) => (area[i] = 0));
+    for (const q of a.holes) fill(q.outline, place, (i) => ((area[i] = 0), (hole[i] = 1)));
   });
   const gather = (from) => {
     const [sum, many, top] = [new Float64Array(w * h), new Uint16Array(w * h), new Float32Array(w * h).fill(NaN)];
@@ -120,22 +161,28 @@ export function reliefOf(grid, { areas, buildings }, { cell = 0.05, blur = 0.1, 
   const { sum, many, top } = gather(grid);
   const whole = full && gather(full);
   const guess = new Uint8Array(w * h);
+  const flat = Float32Array.from(area, (k, i) => (k ? heightOn(areas[k - 1].plane, x0 + ((i % w) + 0.5) * cell, y0 + (Math.floor(i / w) + 0.5) * cell) : 0));
   const raw = Float32Array.from(area, (k, i) => {
     if (!k) return inside[i] ? top[i] : NaN;
-    const [x, y] = [x0 + ((i % w) + 0.5) * cell, y0 + (Math.floor(i / w) + 0.5) * cell];
-    const flat = heightOn(areas[k - 1].plane, x, y);
-    // Una punta suelta de la malla o una hoja no es el techo.
-    if (many[i] && Math.abs(sum[i] / many[i] - flat) < 0.25) {
-      const [light, fine] = [sum[i] / many[i], whole?.many[i] ? whole.sum[i] / whole.many[i] : NaN];
+    const light = many[i] ? sum[i] / many[i] : NaN;
+    if (Math.abs(light - flat[i]) < OFF) {
+      const fine = whole?.many[i] ? whole.sum[i] / whole.many[i] : NaN;
       return Math.abs(fine - light) < SAME ? fine : light;
     }
     guess[i] = 1;
-    return flat;
+    return flat[i];
   });
-  const foot = Math.round(FOOT / cell);
-  const far = fromEdge(area, w, foot + 1);
-  const z = smooth(raw, area, Float32Array.from(guess, (g, i) => (g ? 0.05 : far[i] < foot ? 0.02 : 1)), w, h, blur / cell);
-  return { ...place, z, area, guess };
+  // Desde aquí, lo que cada celda se aparta del plano de su área: así la pendiente no cuenta como algo que sobresale.
+  const off = raw.map((v, i) => v - flat[i]);
+  const [foot, band] = [Math.round(FOOT / cell), Math.round(CURB / cell)];
+  const far = fromEdge(area, w, band + 1);
+  // El piso que habría junto a la orilla según el resto del techo.
+  const floor = smooth(off, area, Float32Array.from(guess, (g, i) => (far[i] < band ? 1e-6 : g ? 0.05 : 1)), w, h, CURB / cell);
+  const tall = (i) => guess[i] && sum[i] / many[i] - flat[i] >= OFF;
+  const curb = curbs({ ...place, raw, area, hole }, far, (i) => (tall(i) ? OFF : guess[i] ? 0 : off[i] - floor[i]));
+  const z = smooth(off, area, Float32Array.from(guess, (g, i) => (curb[i] ? 1e-6 : g ? 0.05 : far[i] < foot ? 0.02 : 1)), w, h, blur / cell);
+  for (let i = 0; i < z.length; i += 1) if (area[i]) z[i] = flat[i] + (curb[i] ? (guess[i] ? OFF : off[i]) : z[i]);
+  return { ...place, z, area, guess, curb };
 }
 
 /**
@@ -201,7 +248,10 @@ function pools(on, w) {
   return out;
 }
 
-/** Desde qué celdas un tubo derecho puede atravesar un pretil y descargar afuera, sin otro techo del otro lado: una función de la celda. */
+/**
+ * Desde qué celdas de la orilla un tubo derecho puede atravesar un pretil o un bordillo y descargar afuera, sin otro techo del otro lado: una
+ * función de la celda y de la altura a la que entra el agua.
+ */
 function outward({ w, h, cell, z, area }) {
   // Afuera es lo vacío que toca el borde del dibujo: un hueco en medio del techo no lo es.
   const beyond = new Uint8Array(z.length);
@@ -214,19 +264,20 @@ function outward({ w, h, cell, z, area }) {
     for (const j of [i % w ? i - 1 : -1, (i % w) + 1 < w ? i + 1 : -1, i - w, i + w]) if (j >= 0 && j < z.length && !beyond[j] && !Number.isFinite(z[j])) wave.push(j);
   }
   const turns = Array.from({ length: 16 }, (_, k) => [Math.cos((k * Math.PI) / 8), Math.sin((k * Math.PI) / 8)]);
-  return (i) =>
+  return (i, at) =>
     turns.some(([dx, dy]) => {
-      let [wall, falls] = [0, false];
+      let [wall, falls] = [z[i] > at + LOW, false];
       for (let k = 1; k * cell < THICK + BEHIND; k += 1) {
         const [x, y] = [Math.floor((i % w) + 0.5 + dx * k), Math.floor(Math.floor(i / w) + 0.5 + dy * k)];
         const j = y * w + x;
         if (x < 0 || y < 0 || x >= w || y >= h) return falls;
         if (j === i) continue;
-        if (area[j] || (!Number.isFinite(z[j]) && !beyond[j])) return false;
+        const raised = z[j] > at + LOW;
+        if ((area[j] && !(raised && area[j] === area[i])) || (!Number.isFinite(z[j]) && !beyond[j])) return false;
         if (falls) continue;
-        if (z[j] > z[i] + STEEP) wall += 1;
-        else if (wall && (beyond[j] || z[j] < z[i] - STEEP)) falls = true;
-        if (wall * cell > THICK) return false;
+        if (raised) wall = true;
+        else if (wall && (beyond[j] || z[j] < at - FALL)) falls = true;
+        if (!falls && k * cell >= THICK) return false;
       }
       return falls;
     });
@@ -300,7 +351,7 @@ export function waterOf(relief, areas, { drains = [], tilt = TILT } = {}) {
     const off = ({ cell: i, mouth: { cell: j } }) => Math.hypot((i % w) - (j % w), Math.floor(i / w) - Math.floor(j / w));
     const nearest = new Map();
     for (const s of around) {
-      if (!(held(s) > HELD) || !pierces(s.cell)) continue;
+      if (!(held(s) > HELD) || !pierces(s.cell, s.mouth.at)) continue;
       const other = nearest.get(s.mouth.cell);
       if (!other || off(s) < off(other)) nearest.set(s.mouth.cell, s);
     }
@@ -354,10 +405,10 @@ export function fallOf({ plane: { a, b } }) {
   return { percent: Math.hypot(a, b) * 100, way: WAYS[Math.round(((turn + 360) % 360) / 45) % 8] };
 }
 
-/** De qué altura a qué altura va cada área, sin contar un 2 % de cada punta: [[baja, alta], ...]. */
-export function spans({ z, area }) {
+/** De qué altura a qué altura va el piso de cada área, sin contar los bordillos ni un 2 % de cada punta: [[baja, alta], ...]. */
+export function spans({ z, area, curb }) {
   const lists = [];
-  area.forEach((k, i) => k && (lists[k - 1] ??= []).push(z[i]));
+  area.forEach((k, i) => k && !curb[i] && (lists[k - 1] ??= []).push(z[i]));
   return Array.from(lists, (list) => {
     if (!list) return [0, 0];
     const sorted = Float32Array.from(list).sort();
@@ -434,10 +485,11 @@ export function levelLines({ w, h, cell, x0, y0, z }, { step, base = 0, inside =
 /** Las curvas de nivel de las áreas planas, medidas desde lo más bajo de todas: { step, base, lines }. */
 export function contoursOf(relief, step = stepFor(relief)) {
   let base = Infinity;
+  const inside = (i) => relief.area[i] > 0 && !relief.curb[i];
   relief.z.forEach((v, i) => {
-    if (relief.area[i] && v < base) base = v;
+    if (inside(i) && v < base) base = v;
   });
-  return { step, base, lines: levelLines(relief, { step, base, inside: (i) => relief.area[i] > 0, same: (i, j) => relief.area[i] === relief.area[j] }) };
+  return { step, base, lines: levelLines(relief, { step, base, inside, same: (i, j) => relief.area[i] === relief.area[j] }) };
 }
 
 /** Las orillas de los charcos: [{ points, closed, area (el número de su área, desde 0) }]. */
