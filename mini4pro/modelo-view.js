@@ -7,9 +7,11 @@ import {
 const VERTEX = `
 varying vec2 at;
 varying vec2 where;
+varying vec3 spot;
 uniform vec4 box;
 void main() {
   at = uv;
+  spot = position;
   where = (position.xy - box.xy) / box.zw;
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }`;
@@ -21,13 +23,29 @@ uniform sampler2D map;
 uniform sampler2D over;
 uniform float textured;
 uniform vec4 tint;
+varying vec3 spot;
+uniform sampler2D cap;
+uniform vec4 capBox;
+uniform vec3 capScale;
+uniform vec2 span;
 void main() {
+  if (capScale.x > 0.0) {
+    vec2 q = (spot.xy - capBox.xy) / capBox.zw;
+    vec4 h = texture2D(cap, vec2(q.x, 1.0 - q.y));
+    if (q.x > 0.0 && q.y > 0.0 && q.x < 1.0 && q.y < 1.0 && spot.z > (h.r * 65280.0 + h.g * 255.0) * capScale.x + capScale.y) discard;
+  }
   vec3 c = textured > 0.5 ? texture2D(map, vec2(at.x, at.y)).rgb : vec3(0.72);
   vec4 o = texture2D(over, where);
-  c = mix(c, o.rgb, o.a);
+  c = mix(c, o.rgb, o.a * step(span.x, spot.z) * step(spot.z, span.y));
   c = mix(c, tint.rgb, tint.a);
   gl_FragColor = vec4(c, 1.0);
 }`;
+
+/** Lo más que mide de lado un pedazo de la ortofoto, y la cuadrícula con que se dibuja encima del modelo. */
+const TILE = 2048;
+const FINEST = 4096;
+/** THREE.NearestFilter, que three-lite.js no trae con nombre. */
+const NEAREST = 1003;
 
 export function createModelView(box, { onPick, onMove }) {
   const renderer = new WebGLRenderer({ antialias: true, alpha: true });
@@ -50,6 +68,10 @@ export function createModelView(box, { onPick, onMove }) {
   let shared = [];
   let meshes = [];
   let frame = 0;
+  /** De qué altura a qué altura se pinta el dibujo de encima. */
+  const span = new Vector2(-1e6, 1e6);
+  /** Cuántos píxeles del dibujo de encima lleva cada celda del modelo. */
+  let fine = 1;
 
   const draw = () => {
     if (!frame) {
@@ -78,8 +100,34 @@ export function createModelView(box, { onPick, onMove }) {
   canvas.addEventListener("pointerup", (e) => {
     if (!down || !model || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;
     const at = locate(e.clientX, e.clientY);
-    if (at) onPick(at);
+    if (at) onPick(at, () => touch(e.clientX, e.clientY));
   });
+
+  /** El punto exacto del modelo que se ve ahí, [x, y, z], o null: mira todos los triángulos, que en una computadora son milésimas. */
+  function touch(x, y) {
+    const r = canvas.getBoundingClientRect();
+    const { x: dx, y: dy, z: dz } = new Vector3(((x - r.left) / r.width) * 2 - 1, 1 - ((y - r.top) / r.height) * 2, 0.5).unproject(camera).sub(camera.position).normalize();
+    const { x: ox, y: oy, z: oz } = camera.position;
+    const { position: P, index } = model;
+    let best = Infinity;
+    for (let t = 0; t < index.length; t += 3) {
+      const [a, b, c] = [index[t] * 3, index[t + 1] * 3, index[t + 2] * 3];
+      const [ax, ay, az] = [P[a], P[a + 1], P[a + 2]];
+      const [ux, uy, uz, vx, vy, vz] = [P[b] - ax, P[b + 1] - ay, P[b + 2] - az, P[c] - ax, P[c + 1] - ay, P[c + 2] - az];
+      const [px, py, pz] = [dy * vz - dz * vy, dz * vx - dx * vz, dx * vy - dy * vx];
+      const det = ux * px + uy * py + uz * pz;
+      if (Math.abs(det) < 1e-12) continue;
+      const [sx, sy, sz] = [ox - ax, oy - ay, oz - az];
+      const u = (sx * px + sy * py + sz * pz) / det;
+      if (u < 0 || u > 1) continue;
+      const [qx, qy, qz] = [sy * uz - sz * uy, sz * ux - sx * uz, sx * uy - sy * ux];
+      const v = (dx * qx + dy * qy + dz * qz) / det;
+      if (v < 0 || u + v > 1) continue;
+      const d = (vx * qx + vy * qy + vz * qz) / det;
+      if (d > 0 && d < best) best = d;
+    }
+    return best < Infinity ? [ox + dx * best, oy + dy * best, oz + dz * best] : null;
+  }
 
   /** La celda del modelo que se ve en ese punto de la pantalla. */
   function locate(x, y) {
@@ -141,8 +189,9 @@ export function createModelView(box, { onPick, onMove }) {
       t.anisotropy = 8;
       textures[i] = t;
     }
-    overlay.width = next.grid.w;
-    overlay.height = next.grid.h;
+    fine = Math.max(1, Math.min(6, Math.floor(FINEST / Math.max(next.grid.w, next.grid.h))));
+    overlay.width = next.grid.w * fine;
+    overlay.height = next.grid.h * fine;
     overTexture = new CanvasTexture(overlay);
     const position = new BufferAttribute(next.position, 3);
     const uv = new BufferAttribute(next.uv, 2);
@@ -181,6 +230,7 @@ export function createModelView(box, { onPick, onMove }) {
           uniforms: {
             map: { value: textures[part.image] ?? null }, over: { value: overTexture }, textured: { value: part.textured ? 1 : 0 },
             tint: { value: { x: r, y: g, z: b, w: 0, isVector4: true } }, box: { value: { x: box4[0], y: box4[1], z: box4[2], w: box4[3], isVector4: true } },
+            span: { value: span }, cap: { value: null }, capBox: { value: { x: 0, y: 0, z: 1, w: 1, isVector4: true } }, capScale: { value: new Vector3() },
           },
         });
         material.userData = { color: c };
@@ -202,15 +252,113 @@ export function createModelView(box, { onPick, onMove }) {
   /** `color(celda)` → [r, g, b, a] de 0 a 255, o null. */
   function drape(color) {
     const { w, h } = model.grid;
-    const context = overlay.getContext("2d");
-    const image = context.createImageData(w, h);
+    const small = document.createElement("canvas");
+    small.width = w;
+    small.height = h;
+    const image = small.getContext("2d").createImageData(w, h);
     for (let i = 0; i < w * h; i += 1) {
       const c = color(i);
       if (c) image.data.set(c, ((h - 1 - Math.floor(i / w)) * w + (i % w)) * 4);
     }
-    context.putImageData(image, 0, 0);
+    small.getContext("2d").putImageData(image, 0, 0);
+    span.set(-1e6, 1e6);
+    const context = overlay.getContext("2d");
+    context.clearRect(0, 0, overlay.width, overlay.height);
+    context.imageSmoothingEnabled = false;
+    context.drawImage(small, 0, 0, overlay.width, overlay.height);
     overTexture.needsUpdate = true;
     draw();
+  }
+
+  /** Pone encima del modelo un dibujo (canvas) que ocupa `box`, [x0, y0, x1, y1] en metros, con el norte arriba, entre dos alturas. */
+  function lay(picture, [x0, y0, x1, y1], low, high) {
+    span.set(low, high);
+    const { grid } = model;
+    const k = fine / grid.cell;
+    const context = overlay.getContext("2d");
+    context.imageSmoothingEnabled = true;
+    context.drawImage(picture, (x0 - grid.x0) * k, overlay.height - (y1 - grid.y0) * k, (x1 - x0) * k, (y1 - y0) * k);
+    overTexture.needsUpdate = true;
+    draw();
+  }
+
+  /**
+   * La ortofoto: el modelo visto desde arriba sin perspectiva, en un canvas con `cell` metros por píxel y el norte arriba. `box`: [x0, y0,
+   * x1, y1]. `under` (el de roofOutlines, con su cuadrícula: {w, h, cell, x0, y0, under}) quita las copas que tapan el techo.
+   */
+  function ortho({ box: [x0, y0, x1, y1], cell, under = null }) {
+    const [w, h] = [Math.round((x1 - x0) / cell), Math.round((y1 - y0) / cell)];
+    const out = document.createElement("canvas");
+    out.width = w;
+    out.height = h;
+    const to = out.getContext("2d");
+    const top = model.size[2] + 5;
+    const flat = new PerspectiveCamera();
+    flat.position.set(0, 0, top);
+    flat.updateMatrixWorld();
+    const cap = under && capOf(under);
+    for (const m of meshes) {
+      const u = m.material.uniforms;
+      Object.assign(m.userData, { tint: u.tint.value.w, over: u.over.value });
+      u.tint.value.w = 0;
+      u.over.value = null;
+      if (cap) {
+        u.cap.value = cap.texture;
+        Object.assign(u.capBox.value, cap.box);
+        u.capScale.value.set(cap.step, cap.low, 0);
+      }
+    }
+    lines.visible = false;
+    const ratio = renderer.getPixelRatio();
+    renderer.setPixelRatio(1);
+    try {
+      for (let v = 0; v < h; v += TILE) {
+        for (let u = 0; u < w; u += TILE) {
+          const [tw, th] = [Math.min(TILE, w - u), Math.min(TILE, h - v)];
+          renderer.setSize(tw, th, false);
+          flat.projectionMatrix.makeOrthographic(x0 + u * cell, x0 + (u + tw) * cell, y1 - v * cell, y1 - (v + th) * cell, 0.1, top + 50);
+          flat.projectionMatrixInverse.copy(flat.projectionMatrix).invert();
+          renderer.render(scene, flat);
+          to.drawImage(canvas, 0, 0, tw, th, u, v, tw, th);
+        }
+      }
+    } finally {
+      for (const m of meshes) {
+        const u = m.material.uniforms;
+        u.tint.value.w = m.userData.tint;
+        u.over.value = m.userData.over;
+        u.cap.value = null;
+        u.capScale.value.set(0, 0, 0);
+      }
+      cap?.texture.dispose();
+      lines.visible = true;
+      renderer.setPixelRatio(ratio);
+      resize();
+    }
+    return out;
+  }
+
+  /** La altura hasta la que se mira en cada celda, guardada en los colores de una imagen: dos bytes por celda. */
+  function capOf({ w, h, cell, x0, y0, under }) {
+    let [low, high] = [Infinity, -Infinity];
+    for (const v of under) if (Number.isFinite(v)) (low = Math.min(low, v)), (high = Math.max(high, v));
+    const step = Math.max(1e-6, (high - low) / 65000);
+    const picture = document.createElement("canvas");
+    picture.width = w;
+    picture.height = h;
+    const context = picture.getContext("2d");
+    const image = context.createImageData(w, h);
+    for (let i = 0; i < under.length; i += 1) {
+      const n = Number.isFinite(under[i]) ? Math.round((under[i] - low) / step) : 65535;
+      image.data.set([n >> 8, n & 255, 0, 255], ((h - 1 - Math.floor(i / w)) * w + (i % w)) * 4);
+    }
+    context.putImageData(image, 0, 0);
+    const texture = new CanvasTexture(picture);
+    texture.flipY = false;
+    texture.generateMipmaps = false;
+    texture.minFilter = texture.magFilter = NEAREST;
+    // Lo que no tiene límite queda por encima de todo.
+    return { texture, step, low, box: { x: x0, y: y0, z: w * cell, w: h * cell } };
   }
 
   function heightAt(x, y) {
@@ -242,7 +390,10 @@ export function createModelView(box, { onPick, onMove }) {
 
   /** Una línea cerrada que pasa por estos puntos, [x, y, z] en metros, o solo los lados que diga `only(i)`. */
   function loop(points, color, width, only = () => true) {
-    const list = points.flatMap((q, i) => (only(i) ? [...q, ...points[(i + 1) % points.length]] : []));
+    segments(points.flatMap((q, i) => (only(i) ? [...q, ...points[(i + 1) % points.length]] : [])), color, width);
+  }
+
+  function segments(list, color, width) {
     if (!list.length) return;
     const geometry = new LineSegmentsGeometry();
     geometry.setPositions(list);
@@ -254,21 +405,31 @@ export function createModelView(box, { onPick, onMove }) {
     draw();
   }
 
-  function fit(tilt) {
-    const [w, h, up] = model.size;
-    const target = new Vector3(0, 0, up * 0.3);
+  /** Muchas líneas del mismo color de una vez: [{ points: [[x, y, z], ...], closed }]. */
+  function strokes(paths, color, width) {
+    const list = [];
+    for (const { points, closed } of paths) points.forEach((q, i) => (closed || i + 1 < points.length) && list.push(...q, ...points[(i + 1) % points.length]));
+    segments(list, color, width);
+  }
+
+  /** `area`: el pedazo que se quiere llenar, [x0, y0, x1, y1]; sin él, el modelo entero. */
+  function fit(tilt, area = null) {
+    const [x0, y0, x1, y1] = area ?? [-model.size[0] / 2, -model.size[1] / 2, model.size[0] / 2, model.size[1] / 2];
+    const [w, h, up] = [x1 - x0, y1 - y0, model.size[2]];
+    const [mx, my] = [(x0 + x1) / 2, (y0 + y1) / 2];
+    const target = new Vector3(mx, my, up * 0.3);
     const half = Math.tan((camera.fov * Math.PI) / 360);
     const away = Math.max(h / 2 / half, w / 2 / half / camera.aspect) * 1.12 + up * 0.7;
     controls.target.copy(target);
-    camera.position.set(0, -Math.sin(tilt) * away, target.z + Math.cos(tilt) * away);
+    camera.position.set(mx, my - Math.sin(tilt) * away, target.z + Math.cos(tilt) * away);
     camera.near = Math.max(0.2, away / 200);
     camera.far = away * 12;
     camera.updateProjectionMatrix();
     controls.update();
     draw();
   }
-  const fromAbove = () => fit(0.0001);
-  const fromSide = () => fit(0.95);
+  const fromAbove = (area) => fit(0.0001, area);
+  const fromSide = (area) => fit(0.95, area);
 
   /** Dónde cae en la pantalla un punto del modelo. */
   function project(x, y, z) {
@@ -286,5 +447,5 @@ export function createModelView(box, { onPick, onMove }) {
     return copy;
   }
 
-  return { show, paint, tint, drape, ring, loop, clearLines: () => (lines.clear(), draw()), fromAbove, fromSide, project, heightAt, snapshot, resize };
+  return { show, paint, tint, drape, lay, ortho, ring, loop, strokes, clearLines: () => (lines.clear(), draw()), fromAbove, fromSide, project, heightAt, snapshot, resize };
 }

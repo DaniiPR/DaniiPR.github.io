@@ -89,6 +89,19 @@ pretil por dentro, con su pendiente y su altura, y lo que ocupan los tanques y l
 2 cm, pega a cada superficie lo que sigue su plano, y pone los lados rectos y a escuadra solo donde lo medido lo permite. Lo que tapa
 una mata lo mira por debajo y, si no se ve, lo dice. Da un DXF en metros con las medidas de cada lado.
 
+De ahí salen tres vistas del techo (`roof-relief.js`, sin DOM). «Contornos» enseña lo que mide cada lado. «Relieve» pinta cada área de
+lo más bajo a lo más alto, con curvas de nivel desde cada centímetro. «Agua» llena el techo hasta donde el agua encuentra salida y
+dice de cada charco lo hondo, los metros cuadrados y los litros. Los desagües se marcan tocando el techo; si un área con pretil no
+tiene ninguno, supone uno donde más se junta el agua y lo dice. Un charco sale como dudoso si desaparece con el modelo inclinado 2 mm
+por metro. Lo que tapa una mata se supone parejo.
+
+«Plano en PDF» (`roof-plan.js`, `pdf.js`) da dos hojas a escala, en carta o tabloide, en metros o en pies y pulgadas: los contornos con
+sus medidas sobre la ortofoto, y el relieve con el agua. El DXF lleva lo mismo en capas: `BORDE_EXTERIOR`, `AREA_PLANA`, `EQUIPOS`,
+`CURVAS_DE_NIVEL`, `AGUA` y `DESAGUES`. «Bajar ortofoto» y «Bajar alturas (DEM)» dan el modelo visto desde arriba en GeoTIFF
+(`geotiff.js`). Hecho con las fotos del dron trae su sitio en el mapa, pero con el error del GPS: en tres trabajos quedó corrido entre
+0.6 y 3 m. «Medir» da distancias, áreas y volúmenes entre los puntos que se tocan (`roof-measure.js`); cerca de una esquina del
+contorno, el punto cae en ella.
+
 Si no hay modelo, la página lo hace con las fotos del vuelo (`photos-model.js`), sin subirlas: se escogen fotos o carpetas, las
 que hagan falta (`photo-folders.js`), y se quita la que no sea de la casa antes de empezar. Si hay capturas de un video dándole la
 vuelta a la casa, en JPG o PNG, también las usa: no traen GPS, pero son las que ven las paredes y los árboles de lado. Las alinea

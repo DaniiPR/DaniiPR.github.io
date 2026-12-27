@@ -134,7 +134,7 @@ import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261226a
 import { FaaCeiling, FaaTiles } from "./faa.js?v=20261226a";
 import { createFaaSource } from "./faa-source.js?v=20261226a";
 import { createFaaLayer } from "./faa-layer.js?v=20261226a";
-import { createControlPoints } from "./control-points.js?v=20261227f";
+import { createControlPoints } from "./control-points.js?v=20261227g";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";

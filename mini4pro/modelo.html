@@ -22,7 +22,7 @@
     <link rel="stylesheet" href="styles.css?v=20261226a" />
     <link rel="stylesheet" href="ppk.css?v=20261226a" />
     <link rel="stylesheet" href="gcp.css?v=20261226d" />
-    <link rel="stylesheet" href="modelo.css?v=20261227e" />
+    <link rel="stylesheet" href="modelo.css?v=20261227g" />
   </head>
   <body class="ppk-page gcp-page modelo-page">
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -48,7 +48,8 @@
           <p class="summary">
             Sigue el sol de todo el año sobre un modelo 3D y dice qué árboles, casas o postes le dan sombra al techo. Todo pasa
             en este navegador: ni las fotos ni el modelo se suben a ningún sitio. Si solo quieres ver o enseñar la propiedad casi como
-            en las fotos, hazla en <a href="splat.html">splat</a>.
+            en las fotos, hazla en <a href="splat.html">splat</a>. También saca el plano del techo con sus medidas, su relieve y dónde
+            se queda el agua.
           </p>
 
           <div class="ppk-step" id="step-model">
@@ -100,6 +101,12 @@
                   </div>
                 </div>
               </div>
+              <div id="maps" class="modelo-made" hidden>
+                <div class="gcp-step-buttons">
+                  <button id="ortho-save" class="button outline small" type="button">Bajar ortofoto</button>
+                  <button id="heights-save" class="button outline small" type="button">Bajar alturas (DEM)</button>
+                </div>
+              </div>
             </div>
             <input id="model-file" type="file" accept=".glb,model/gltf-binary" hidden />
             <input id="photos-file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" multiple hidden />
@@ -113,9 +120,33 @@
               <p class="ppk-step-status" id="roof-status">Se marcan solos. Toca un techo en el modelo para ponerlo o quitarlo.</p>
               <div class="gcp-step-buttons">
                 <button id="outline-button" class="button outline small" type="button" disabled>Sacar los contornos</button>
-                <button id="outline-save" class="button outline small" type="button" hidden>Bajar DXF</button>
               </div>
-              <div id="outlines" class="modelo-objects" hidden></div>
+              <div id="roof-tools" class="modelo-made" hidden>
+                <div id="roof-modes" class="segmented" role="group" aria-label="Qué se ve del techo">
+                  <button type="button" data-mode="edges">Contornos</button>
+                  <button type="button" data-mode="relief">Relieve</button>
+                  <button type="button" data-mode="water">Agua</button>
+                </div>
+                <p class="ppk-step-status" id="roof-note" role="status"></p>
+                <div id="outlines" class="modelo-objects"></div>
+                <label class="field modelo-units">
+                  <span>Medidas en</span>
+                  <div class="select-box gcp-select">
+                    <select id="units">
+                      <option value="m">Metros</option>
+                      <option value="ft">Pies y pulgadas</option>
+                    </select>
+                  </div>
+                </label>
+                <label class="field modelo-units">
+                  <span>Título del plano</span>
+                  <input id="sheet-title" type="text" maxlength="60" placeholder="Plano del techo" autocomplete="off" />
+                </label>
+                <div class="gcp-step-buttons">
+                  <button id="sheet-save" class="button primary small" type="button">Plano en PDF</button>
+                  <button id="outline-save" class="button outline small" type="button">Bajar DXF</button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -162,7 +193,7 @@
 
         <footer class="ppk-footer gcp-footer">
           <button id="save-model" class="button primary" type="button" disabled><svg><use href="#i-download" /></svg>GLB por objetos</button>
-          <button id="save-plan" class="button outline" type="button" disabled>Plano</button>
+          <button id="save-plan" class="button outline" type="button" title="La sombra vista desde arriba, en una imagen" disabled>Imagen</button>
         </footer>
       </section>
     </aside>
@@ -179,6 +210,19 @@
           <button id="view-top" type="button" class="selected">Desde arriba</button>
           <button id="view-side" type="button">En 3D</button>
         </div>
+        <button id="measure-button" class="modelo-measure-button" type="button">Medir</button>
+        <div id="measure" class="modelo-measure" hidden>
+          <div id="measure-kinds" class="segmented" role="group" aria-label="Qué se mide">
+            <button type="button" data-kind="line" class="selected">Distancia</button>
+            <button type="button" data-kind="area">Área y volumen</button>
+          </div>
+          <div id="measure-status" class="modelo-measured" role="status"></div>
+          <div class="gcp-step-buttons">
+            <button id="measure-undo" class="button outline small" type="button">Quitar el último</button>
+            <button id="measure-clear" class="button outline small" type="button">Otra medida</button>
+            <button id="measure-close" class="button outline small" type="button">Cerrar</button>
+          </div>
+        </div>
         <label class="modelo-tint ppk-check" id="tint-box" hidden><input id="tint" type="checkbox" checked /><span>Colores</span></label>
       </div>
       <div id="cloud" class="modelo-stage modelo-cloud" hidden>
@@ -193,6 +237,6 @@
     <div id="toast" class="toast gcp-toast" role="status" hidden><span id="toast-text"></span></div>
     <div id="drop-veil" class="gcp-veil" hidden>Suelta el modelo o las fotos</div>
 
-    <script type="module" src="modelo-app.js?v=20261227f"></script>
+    <script type="module" src="modelo-app.js?v=20261227g"></script>
   </body>
 </html>

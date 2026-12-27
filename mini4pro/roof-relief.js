@@ -1,0 +1,343 @@
+// El relieve de un techo: a qué altura está cada punto, sus curvas de nivel, hacia dónde baja y dónde se queda el agua. Parte del mapa de
+// alturas fino y de los contornos de roof-outline.js. Sin DOM: corre en el hilo de trabajo y en las pruebas.
+import { heightOn } from "./roof-outline.js?v=20261227g";
+
+/** Lo que tiene que medir de hondo un charco para contarlo (m), y de grande (m²); y desde qué hondo se dibuja. */
+export const POND = 0.01;
+const LEAST_POND = 0.25;
+export const WET = 0.005;
+/** Si junto a la orilla de un área se quedan más de estos metros de agua, el pretil la aguanta: ahí tiene que haber un desagüe. */
+const HELD = 0.02;
+/** Al pie del pretil la malla sube en curva: a esta distancia de la orilla (m) vale más lo que dice el resto del techo. */
+const FOOT = 0.12;
+/** Lo que puede estar inclinado el modelo (m por metro): un charco que desaparece con menos que esto no es seguro. */
+export const TILT = 0.002;
+
+/** Marca las celdas cuyo centro cae dentro del polígono: `use(i)` para cada una. */
+function fill(ring, { w, h, cell, x0, y0 }, use) {
+  for (let v = 0; v < h; v += 1) {
+    const y = y0 + (v + 0.5) * cell;
+    const cuts = [];
+    ring.forEach(([ax, ay], i) => {
+      const [bx, by] = ring[(i + 1) % ring.length];
+      if (ay > y !== by > y) cuts.push(ax + ((y - ay) * (bx - ax)) / (by - ay));
+    });
+    cuts.sort((a, b) => a - b);
+    for (let k = 0; k + 1 < cuts.length; k += 2) {
+      const last = Math.min(w - 1, Math.ceil((cuts[k + 1] - x0) / cell - 0.5) - 1);
+      for (let u = Math.max(0, Math.ceil((cuts[k] - x0) / cell - 0.5)); u <= last; u += 1) use(v * w + u);
+    }
+  }
+}
+
+/** A cuántas celdas queda cada una de la orilla de su área, hasta `most`. */
+function fromEdge(area, w, most) {
+  const far = new Uint8Array(area.length).fill(most);
+  let wave = [];
+  const around = (i) => [i % w ? i - 1 : -1, (i + 1) % w ? i + 1 : -1, i - w, i + w];
+  area.forEach((k, i) => {
+    if (k && around(i).some((j) => area[j] !== k)) (far[i] = 0), wave.push(i);
+  });
+  for (let d = 1; d < most; d += 1) {
+    const next = [];
+    for (const i of wave) for (const j of around(i)) if (area[j] === area[i] && far[j] > d) (far[j] = d), next.push(j);
+    wave = next;
+  }
+  return far;
+}
+
+/** Promedia las alturas dentro de cada área, sin mezclar un área con otra ni con el pretil: quita el grano de la malla. */
+function smooth(z, area, weight, w, h, sigma) {
+  const reach = Math.ceil(sigma * 2.5);
+  const bell = Array.from({ length: reach + 1 }, (_, d) => Math.exp((-d * d) / (2 * sigma * sigma)));
+  let sum = Float64Array.from(z, (v, i) => (area[i] ? v * weight[i] : 0));
+  let much = Float64Array.from(weight, (v, i) => (area[i] ? v : 0));
+  for (const step of [1, w]) {
+    const [next, more] = [new Float64Array(z.length), new Float64Array(z.length)];
+    for (let i = 0; i < z.length; i += 1) {
+      if (!area[i]) continue;
+      for (const way of [-step, step]) {
+        for (let d = way === step ? 0 : 1; d <= reach; d += 1) {
+          const j = i + way * d;
+          // Hasta donde llegue el área sin saltar por encima de otra cosa.
+          if (j < 0 || j >= z.length || area[j] !== area[i] || (step === 1 && Math.floor(j / w) !== Math.floor(i / w))) break;
+          next[i] += sum[j] * bell[d];
+          more[i] += much[j] * bell[d];
+        }
+      }
+    }
+    [sum, much] = [next, more];
+  }
+  return z.map((v, i) => (much[i] > 0 ? sum[i] / much[i] : v));
+}
+
+/**
+ * El relieve de los techos: { w, h, cell, x0, y0, z, area, guess }. `z` son las alturas en metros (NaN fuera del edificio), `area` el
+ * número de área plana de cada celda (1 es la primera; 0 es pretil, equipo u orilla) y `guess` marca lo que ninguna foto vio y se
+ * supuso parejo. `grid`: el mapa fino de heightGrid, mejor con `under`, para que no salgan las copas.
+ */
+export function reliefOf(grid, { areas, buildings }, { cell = 0.05, blur = 0.1 } = {}) {
+  const all = buildings.flatMap((b) => b.outline);
+  const [xs, ys] = [all.map((p) => p[0]), all.map((p) => p[1])];
+  const [x0, y0] = [Math.min(...xs) - cell, Math.min(...ys) - cell];
+  const [w, h] = [Math.ceil((Math.max(...xs) + cell - x0) / cell), Math.ceil((Math.max(...ys) + cell - y0) / cell)];
+  const place = { w, h, cell, x0, y0 };
+  const [inside, area] = [new Uint8Array(w * h), new Int16Array(w * h)];
+  for (const b of buildings) fill(b.outline, place, (i) => (inside[i] = 1));
+  areas.forEach((a, k) => {
+    fill(a.outline, place, (i) => (area[i] = k + 1));
+    for (const q of a.holes) fill(q.outline, place, (i) => (area[i] = 0));
+  });
+  const [sum, many, top] = [new Float64Array(w * h), new Uint16Array(w * h), new Float32Array(w * h).fill(NaN)];
+  grid.z.forEach((v, k) => {
+    if (!Number.isFinite(v) || grid.shaded?.[k]) return;
+    const x = Math.floor((grid.x0 + ((k % grid.w) + 0.5) * grid.cell - x0) / cell);
+    const y = Math.floor((grid.y0 + (Math.floor(k / grid.w) + 0.5) * grid.cell - y0) / cell);
+    if (x < 0 || y < 0 || x >= w || y >= h) return;
+    const i = y * w + x;
+    sum[i] += v;
+    many[i] += 1;
+    if (!(top[i] >= v)) top[i] = v;
+  });
+  const guess = new Uint8Array(w * h);
+  const raw = Float32Array.from(area, (k, i) => {
+    if (!k) return inside[i] ? top[i] : NaN;
+    const [x, y] = [x0 + ((i % w) + 0.5) * cell, y0 + (Math.floor(i / w) + 0.5) * cell];
+    const flat = heightOn(areas[k - 1].plane, x, y);
+    // Una punta suelta de la malla o una hoja no es el techo.
+    if (many[i] && Math.abs(sum[i] / many[i] - flat) < 0.25) return sum[i] / many[i];
+    guess[i] = 1;
+    return flat;
+  });
+  const foot = Math.round(FOOT / cell);
+  const far = fromEdge(area, w, foot + 1);
+  const z = smooth(raw, area, Float32Array.from(guess, (g, i) => (g ? 0.05 : far[i] < foot ? 0.02 : 1)), w, h, blur / cell);
+  return { ...place, z, area, guess };
+}
+
+/** Sube el agua hasta que encuentra por dónde salir: a qué altura se queda en cada celda (la del techo, si ahí no se queda). */
+function flood({ w, h, z }, seeds) {
+  const level = new Float32Array(w * h).fill(Infinity);
+  const heap = [];
+  const push = (i, at) => {
+    if (!(at < level[i])) return;
+    level[i] = at;
+    let k = heap.length;
+    heap.push([at, i]);
+    while (k) {
+      const up = (k - 1) >> 1;
+      if (heap[up][0] <= at) break;
+      [heap[k], heap[up]] = [heap[up], heap[k]];
+      k = up;
+    }
+  };
+  const pop = () => {
+    const first = heap[0];
+    const last = heap.pop();
+    if (!heap.length) return first;
+    let k = 0;
+    for (;;) {
+      let next = 2 * k + 1;
+      if (next >= heap.length) break;
+      if (next + 1 < heap.length && heap[next + 1][0] < heap[next][0]) next += 1;
+      if (heap[next][0] >= last[0]) break;
+      heap[k] = heap[next];
+      k = next;
+    }
+    heap[k] = last;
+    return first;
+  };
+  for (const i of seeds) push(i, z[i]);
+  while (heap.length) {
+    const [at, i] = pop();
+    if (at > level[i]) continue;
+    const x = i % w;
+    for (const j of [x ? i - 1 : -1, x + 1 < w ? i + 1 : -1, i - w, i + w]) if (j >= 0 && j < z.length && Number.isFinite(z[j])) push(j, Math.max(z[j], at));
+  }
+  return level;
+}
+
+/** Junta en manchas las celdas que se tocan. */
+function pools(on, w) {
+  const seen = new Uint8Array(on.length);
+  const out = [];
+  on.forEach((v, start) => {
+    if (!v || seen[start]) return;
+    seen[start] = 1;
+    const cells = [start];
+    for (let k = 0; k < cells.length; k += 1) {
+      const [i, x] = [cells[k], cells[k] % w];
+      for (const j of [x ? i - 1 : -1, x + 1 < w ? i + 1 : -1, i - w, i + w]) if (j >= 0 && j < on.length && on[j] && !seen[j]) (seen[j] = 1), cells.push(j);
+    }
+    out.push(cells);
+  });
+  return out;
+}
+
+/**
+ * Dónde se queda el agua después de llover: { depth (m, por celda), drains, ponds, size (m²), litres }. `drains`: los desagües marcados,
+ * [[x, y], ...]. Si un área no tiene ninguno y su pretil aguanta el agua, se le supone uno donde más se junta en su orilla (`supposed`).
+ * Por una orilla sin pretil el agua cae.
+ * Cada charco trae `at`, `deep`, `size`, `litres`, `area`, y `sure`: si sigue ahí aunque el modelo esté inclinado `tilt`.
+ */
+export function waterOf(relief, areas, { drains = [], tilt = TILT } = {}) {
+  const { w, h, cell, x0, y0, z, area } = relief;
+  const place = (i) => [x0 + ((i % w) + 0.5) * cell, y0 + (Math.floor(i / w) + 0.5) * cell];
+  const out = drains.flatMap(([x, y], n) => {
+    let [best, far] = [-1, 0.5];
+    const reach = Math.ceil(far / cell);
+    const [cu, cv] = [Math.floor((x - x0) / cell), Math.floor((y - y0) / cell)];
+    for (let v = Math.max(0, cv - reach); v <= Math.min(h - 1, cv + reach); v += 1) {
+      for (let u = Math.max(0, cu - reach); u <= Math.min(w - 1, cu + reach); u += 1) {
+        const i = v * w + u;
+        const d = Math.hypot((u + 0.5) * cell + x0 - x, (v + 0.5) * cell + y0 - y);
+        if (area[i] && d < far) [best, far] = [i, d];
+      }
+    }
+    return best < 0 ? [] : [{ cell: best, area: area[best] - 1, supposed: false, mark: n }];
+  });
+  const edge = [];
+  const sides = areas.map(() => []);
+  for (let i = 0; i < z.length; i += 1) {
+    if (!Number.isFinite(z[i])) continue;
+    const x = i % w;
+    const near = [x ? i - 1 : -1, x + 1 < w ? i + 1 : -1, i - w, i + w].filter((j) => j >= 0 && j < z.length);
+    if (near.length < 4 || near.some((j) => !Number.isFinite(z[j]))) edge.push(i);
+    const k = area[i] - 1;
+    if (k >= 0 && near.some((j) => area[j] !== area[i])) sides[k].push(i);
+  }
+  // De abajo hacia arriba: un área que baja a otra se vacía por el desagüe de esa.
+  for (const k of areas.map((_, i) => i).filter((i) => sides[i].length).sort((a, b) => areas[a].height - areas[b].height)) {
+    if (out.some((d) => d.area === k)) continue;
+    const level = flood({ w, h, z }, [...edge, ...out.map((d) => d.cell)]);
+    const cell = sides[k].reduce((b, i) => (level[i] - z[i] > level[b] - z[b] ? i : b));
+    if (level[cell] - z[cell] > HELD) out.push({ cell, area: k, supposed: true });
+  }
+  const seeds = [...edge, ...out.map((d) => d.cell)];
+  const wet = (surface) => {
+    const level = flood({ w, h, z: surface }, seeds);
+    return level.map((v, i) => (area[i] && v > surface[i] && v < Infinity ? v - surface[i] : 0));
+  };
+  const depth = wet(z);
+  const leaning = [[tilt, 0], [-tilt, 0], [0, tilt], [0, -tilt]].map(([a, b]) => wet(z.map((v, i) => v + a * ((i % w) - w / 2) * cell + b * (Math.floor(i / w) - h / 2) * cell)));
+  const ponds = pools(depth.map((d) => (d >= WET ? 1 : 0)), w)
+    .map((cells) => {
+      const deepest = cells.reduce((b, i) => (depth[i] > depth[b] ? i : b));
+      const size = cells.length * cell * cell;
+      const least = Math.min(...leaning.map((d) => cells.reduce((m, i) => Math.max(m, d[i]), 0)));
+      return { at: place(deepest), deep: depth[deepest], size, litres: cells.reduce((s, i) => s + depth[i], 0) * cell * cell * 1000, area: area[deepest] - 1, sure: least >= WET };
+    })
+    .filter((p) => p.deep >= POND && p.size >= LEAST_POND)
+    .sort((a, b) => b.litres - a.litres);
+  return {
+    depth,
+    drains: out.map((d) => ({ at: place(d.cell), z: z[d.cell], area: d.area, supposed: d.supposed, mark: d.mark })),
+    ponds,
+    size: ponds.reduce((s, p) => s + p.size, 0),
+    litres: ponds.reduce((s, p) => s + p.litres, 0),
+  };
+}
+
+const WAYS = ["este", "noreste", "norte", "noroeste", "oeste", "suroeste", "sur", "sureste"];
+
+/** Hacia dónde baja un área y cuánto: { percent, way }. */
+export function fallOf({ plane: { a, b } }) {
+  const turn = (Math.atan2(-b, -a) * 180) / Math.PI;
+  return { percent: Math.hypot(a, b) * 100, way: WAYS[Math.round(((turn + 360) % 360) / 45) % 8] };
+}
+
+/** De qué altura a qué altura va cada área, sin contar un 2 % de cada punta: [[baja, alta], ...]. */
+export function spans({ z, area }) {
+  const lists = [];
+  area.forEach((k, i) => k && (lists[k - 1] ??= []).push(z[i]));
+  return Array.from(lists, (list) => {
+    if (!list) return [0, 0];
+    const sorted = Float32Array.from(list).sort();
+    return [0.02, 0.98].map((p) => sorted[Math.floor((sorted.length - 1) * p)]);
+  });
+}
+
+/** Cada cuánto poner las curvas de nivel (m) para que se puedan leer: según el área que más baja. */
+export function stepFor(relief) {
+  const drop = Math.max(0, ...spans(relief).map(([low, high]) => high - low));
+  return [0.01, 0.02, 0.05, 0.1, 0.25].find((s) => drop / s <= 16) ?? 0.5;
+}
+
+/**
+ * Las curvas de nivel de un mapa, cada `step` metros sobre `base`: [{ level (m sobre `base`), points: [[x, y], ...], closed }]. `inside(i)`
+ * dice qué celdas cuentan y `same(i, j)` si dos se pueden unir. Las de menos de `least` metros no salen.
+ */
+export function levelLines({ w, h, cell, x0, y0, z }, { step, base = 0, inside = () => true, same = () => true, levels = null, least = 0.4 }) {
+  const byLevel = new Map();
+  for (let v = 0; v + 1 < h; v += 1) {
+    for (let u = 0; u + 1 < w; u += 1) {
+      const i = v * w + u;
+      const four = [i, i + 1, i + w + 1, i + w];
+      if (!four.every((j) => inside(j) && same(i, j))) continue;
+      const tall = four.map((j) => (z[j] - base) / step);
+      for (let n = Math.ceil(Math.min(...tall)); n <= Math.floor(Math.max(...tall)); n += 1) {
+        if (levels && !levels.includes(n)) continue;
+        // Por dónde cruza la curva cada lado de este cuadro. Cada lado tiene su nombre, para unir un cuadro con el de al lado.
+        const cuts = [];
+        for (let k = 0; k < 4; k += 1) {
+          const [p, q] = [tall[k] - n, tall[(k + 1) % 4] - n];
+          if (p >= 0 === q >= 0) continue;
+          const t = p / (p - q);
+          const [ax, ay] = [u + (k === 1 || k === 2 ? 1 : 0), v + (k > 1 ? 1 : 0)];
+          const [bx, by] = [u + (k < 2 ? 1 : 0), v + (k === 1 || k === 2 ? 1 : 0)];
+          cuts.push({ key: k % 2 ? 2 * (v * w + (k === 1 ? u + 1 : u)) + 1 : 2 * ((k ? v + 1 : v) * w + u), at: [x0 + (ax + (bx - ax) * t + 0.5) * cell, y0 + (ay + (by - ay) * t + 0.5) * cell] });
+        }
+        if (!byLevel.has(n)) byLevel.set(n, []);
+        for (let k = 0; k + 1 < cuts.length; k += 2) byLevel.get(n).push([cuts[k], cuts[k + 1]]);
+      }
+    }
+  }
+  const out = [];
+  for (const [n, parts] of byLevel) {
+    const ends = new Map();
+    parts.forEach((p, k) => p.forEach(({ key }) => ends.set(key, [...(ends.get(key) ?? []), k])));
+    const used = new Uint8Array(parts.length);
+    const follow = (key, points) => {
+      for (;;) {
+        const k = ends.get(key).find((j) => !used[j]);
+        if (k === undefined) return key;
+        used[k] = 1;
+        const next = parts[k][0].key === key ? parts[k][1] : parts[k][0];
+        points.push(next.at);
+        key = next.key;
+      }
+    };
+    parts.forEach(([a, b], k) => {
+      if (used[k]) return;
+      used[k] = 1;
+      const [ahead, back] = [[b.at], [a.at]];
+      const end = follow(b.key, ahead);
+      const closed = end === a.key;
+      if (!closed) follow(a.key, back);
+      const points = [...back.reverse(), ...ahead];
+      if (closed) points.pop();
+      const long = points.reduce((s, [x, y], i) => (i ? s + Math.hypot(x - points[i - 1][0], y - points[i - 1][1]) : 0), 0);
+      if (long >= least) out.push({ level: n * step, points, closed });
+    });
+  }
+  return out.sort((a, b) => a.level - b.level);
+}
+
+/** Las curvas de nivel de las áreas planas, medidas desde lo más bajo de todas: { step, base, lines }. */
+export function contoursOf(relief, step = stepFor(relief)) {
+  let base = Infinity;
+  relief.z.forEach((v, i) => {
+    if (relief.area[i] && v < base) base = v;
+  });
+  return { step, base, lines: levelLines(relief, { step, base, inside: (i) => relief.area[i] > 0, same: (i, j) => relief.area[i] === relief.area[j] }) };
+}
+
+/** Las orillas de los charcos: [{ points, closed, area (el número de su área, desde 0) }]. */
+export function shores(relief, depth) {
+  const { w, h, cell, x0, y0, area } = relief;
+  return levelLines({ ...relief, z: depth }, { step: WET, levels: [1], least: 0.6 }).map(({ points, closed }) => {
+    const [u, v] = [Math.floor((points[0][0] - x0) / cell - 0.5), Math.floor((points[0][1] - y0) / cell - 0.5)];
+    const near = [v * w + u, v * w + u + 1, (v + 1) * w + u, (v + 1) * w + u + 1].find((i) => area[i] > 0 && i < w * h);
+    return { points, closed, area: Math.max(0, (area[near] ?? 1) - 1) };
+  });
+}

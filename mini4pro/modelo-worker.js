@@ -1,11 +1,14 @@
 // El trabajo pesado de la página «Sombra del techo», en otro hilo para que no se trabe: abrir el GLB, encontrar techos y objetos,
 // seguir el sol con la tarjeta gráfica (o el procesador) y escribir el GLB por objetos.
 import { dilate } from "./grid.js?v=20261227f";
-import { imageBlob, readModel, splitByPart, writeGlb } from "./glb.js?v=20261225a";
+import { imageBlob, readModel, splitByPart, writeGlb } from "./glb.js?v=20261227f";
 import { buildBvh, traceCpu } from "./bvh.js?v=20261225a";
 import { openGpu, traceGpu } from "./bvh-gpu.js?v=20261227f";
 import { buildingOf, colorMap, describe, findObjects, findRoofs, heightMap, labelTriangles, LEAST, perimeter, reachOf, roofPoints, summarize, sunPath } from "./shade.js?v=20261227f";
-import { heightGrid, outlinesDxf, roofOutlines } from "./roof-outline.js?v=20261227f";
+import { heightGrid, outlinesDxf, roofOutlines } from "./roof-outline.js?v=20261227g";
+import { contoursOf, reliefOf, shores, waterOf } from "./roof-relief.js?v=20261227g";
+import { volumeOf } from "./roof-measure.js?v=20261227g";
+import { geoTiff } from "./geotiff.js?v=20261227g";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
 
 let model = null;
@@ -13,6 +16,8 @@ let grid = null;
 let rgb = null;
 let roofs = null;
 let result = null;
+/** Los últimos contornos y su relieve, para calcular el agua otra vez cuando se marca un desagüe. */
+let land = null;
 const gpu = openGpu();
 
 const say = (text, part) => self.postMessage({ type: "progress", text, part });
@@ -27,7 +32,7 @@ async function pixels(blob, side) {
 }
 
 async function open(file) {
-  model = grid = rgb = roofs = result = null;
+  model = grid = rgb = roofs = result = land = null;
   say("Abriendo el modelo", 0.05);
   model = readModel(await file.arrayBuffer());
   const [wide, deep] = model.size;
@@ -131,10 +136,47 @@ async function outline({ chosen }) {
   const first = roofOutlines(heightGrid(model, fine), { ...options, draft: true });
   say("Sacando los contornos", 0.6);
   // Otra vez, ya sin las copas que tapan la orilla.
-  const found = first.under ? roofOutlines(heightGrid(model, { ...fine, under: first.under }), options) : { areas: [], buildings: [] };
+  const seen = first.under && heightGrid(model, { ...fine, under: first.under });
+  const found = seen ? roofOutlines(seen, options) : { areas: [], buildings: [] };
   if (!found.buildings.length) throw new Error("No encontré una superficie plana en los techos marcados.");
   const { areas, buildings } = found;
-  self.postMessage({ type: "outlined", areas, buildings, dxf: outlinesDxf(found) });
+  say("Mirando el relieve", 0.9);
+  const relief = reliefOf(seen, found);
+  land = { found, relief, contours: contoursOf(relief) };
+  const under = { w: seen.w, h: seen.h, cell: seen.cell, x0: seen.x0, y0: seen.y0, under: first.under };
+  self.postMessage({ type: "outlined", areas, buildings, relief, contours: land.contours, under, ...wet([]) });
+}
+
+/** El agua del último relieve con estos desagües, y el DXF con todo. */
+function wet(drains) {
+  const { found, relief, contours } = land;
+  const water = waterOf(relief, found.areas, { drains });
+  const edges = shores(relief, water.depth);
+  return { water, shores: edges, dxf: outlinesDxf(found, { contours, shores: edges, drains: water.drains }) };
+}
+
+const drain = ({ drains, turn }) => land && self.postMessage({ type: "drained", turn, ...wet(drains) });
+
+/** Lo que sobresale y se hunde entre los puntos de un área medida. */
+function volume({ points, turn }) {
+  const [xs, ys] = [points.map((p) => p[0]), points.map((p) => p[1])];
+  const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs) + 0.01, Math.max(...ys) + 0.01];
+  const cell = Math.max(0.01, Math.sqrt(((box[2] - box[0]) * (box[3] - box[1])) / 1e6));
+  self.postMessage({ type: "volume", turn, ...volumeOf(heightGrid(model, { cell, box }), points) });
+}
+
+/** El mapa de alturas del modelo entero, en GeoTIFF: metros sobre lo más bajo del modelo. `place`: ver placeOf en modelo-app.js. */
+async function heights({ cell, box, place, name }) {
+  say("Escribiendo las alturas", 0.2);
+  const { w, h, z } = heightGrid(model, { cell, box });
+  const data = new Float32Array(w * h);
+  for (let y = 0; y < h; y += 1) data.set(z.subarray((h - 1 - y) * w, (h - y) * w), y * w);
+  self.postMessage({ type: "file", name, blob: await geoTiff({ width: w, height: h, data, place, about: "Alturas en metros sobre lo más bajo del modelo" }) });
+}
+
+async function photo({ width, height, data, place, name }) {
+  say("Escribiendo la ortofoto", 0.5);
+  self.postMessage({ type: "file", name, blob: await geoTiff({ width, height, data, place, about: "Ortofoto" }) });
 }
 
 /** Cuántos triángulos merece cada objeto; lo que sobra es para el edificio. */
@@ -228,7 +270,7 @@ async function lighten({ limit }) {
   self.postMessage({ type: "saved", blob: writeGlb(model, [whole]), triangles: size(whole), before: model.triangles, whole: true });
 }
 
-const jobs = { open: ({ file }) => open(file), calculate, outline, save, lighten };
+const jobs = { open: ({ file }) => open(file), calculate, outline, drain, volume, heights, photo, save, lighten };
 let queue = Promise.resolve();
 
 self.addEventListener("message", ({ data }) => {

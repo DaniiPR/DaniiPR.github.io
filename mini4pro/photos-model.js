@@ -1,8 +1,8 @@
 // De las fotos del vuelo al modelo 3D, todo en este navegador: lee dónde se tomó cada una, las alinea (gcp-align.js) y hace la
 // malla con textura (dense-worker.js). También usa las capturas de un video, aunque no traigan posición: son las que ven las paredes.
 import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261226a";
-import { HEAD_BYTES, jpegInfo, photoCamera, pngInfo } from "./gcp-photos.js?v=20261227f";
-import { alignable, alignPhotos, unplaced } from "./gcp-align.js?v=20261227f";
+import { HEAD_BYTES, jpegInfo, photoCamera, pngInfo } from "./gcp-photos.js?v=20261227g";
+import { alignable, alignPhotos, unplaced } from "./gcp-align.js?v=20261227g";
 
 /** Con menos no sale un modelo que sirva. */
 export const LEAST_PHOTOS = 5;
@@ -58,7 +58,7 @@ async function align(files, { onProgress, halted, started, stopped }) {
   const aligned = await Promise.race([aligning.promise, halted]);
   if (!aligned || stopped()) return null;
   if (aligned.photos.size < 3) throw new Error("Las fotos casi no se repiten entre sí: hace falta que una cubra buena parte de la otra.");
-  return { job: denseJob([...usable, ...loose], aligned), latitude: usable[0].camera.position[0], used: aligned.photos.size, total: files.length };
+  return { job: denseJob([...usable, ...loose], aligned), origin: aligned.origin, latitude: usable[0].camera.position[0], used: aligned.photos.size, total: files.length };
 }
 
 /** Solo la alineación, para quien hace otra cosa con las fotos (el splat): {promise, stop()}. La promesa da {job, ...}, o null si se detuvo. */
@@ -76,8 +76,8 @@ export function placePhotos(files, { onProgress = () => {} } = {}) {
 }
 
 /**
- * {promise, stop()}. La promesa da {blob (GLB), info, latitude, used, total, again}, o null si se detuvo. Con `again` (el de otra
- * pasada) no hacen falta los archivos ni se alinea otra vez. `area`: el polígono [[x, y], ...] de lo único que se quiere, en los metros
+ * {promise, stop()}. La promesa da {blob (GLB), info, origin ([lat, lon] de su punto 0, 0), latitude, used, total, again}, o null si se
+ * detuvo. Con `again` (el de otra pasada) no hacen falta los archivos ni se alinea otra vez. `area`: el polígono [[x, y], ...] de lo único que se quiere, en los metros
  * del GLB; `faces`: cuántos triángulos.
  */
 export function modelFromPhotos(files, { onProgress = () => {}, again = null, area, faces } = {}) {
