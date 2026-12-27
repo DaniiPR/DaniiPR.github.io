@@ -279,6 +279,17 @@ test("los granitos de una sola celda se emparejan y un plano queda donde estaba"
   assert.equal(out[9 + P * (9 + P * 49)], -128, "lo que nadie vio sigue sin verse");
 });
 
+test("donde el volumen da cero justo, no salen dos vértices en el mismo sitio", () => {
+  // Un techo plano a media celda con celdas sueltas que dan cero.
+  const P = N + 2;
+  const pad = Int8Array.from({ length: P ** 3 }, (_, at) => Math.max(-127, Math.min(127, (Math.floor(at / P / P) - 30.5) * 42)));
+  for (const [x, y] of [[12, 12], [30, 41], [31, 41]]) pad[x + P * (y + P * 31)] = 0;
+  const { position } = surfaceOf(pad, [0, 0, 0], [1, 1, 1]);
+  const places = new Set();
+  for (let i = 0; i < position.length; i += 3) places.add(Array.from(position.subarray(i, i + 3), Math.fround).join());
+  assert.equal(places.size, position.length / 3);
+});
+
 // ---------- El arreglo de la malla ----------
 
 /** Una caja de `s` metros por lado con el centro en (x, y, z), con las caras hacia afuera o hacia adentro. */

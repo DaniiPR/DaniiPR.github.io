@@ -3,7 +3,7 @@
 import { openGpu } from "./bvh-gpu.js?v=20261225a";
 import { createStereo } from "./dense-gpu.js?v=20261227a";
 import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, within } from "./dense.js?v=20261226f";
-import { bricksOf, closeBlocks, fillTop, floorsOf, padded, siteOf, topOf } from "./dense-mesh.js?v=20261226f";
+import { bricksOf, closeBlocks, fillTop, floorsOf, padded, siteOf, topOf } from "./dense-mesh.js?v=20261227a";
 import { BEST, createPainter } from "./paint-gpu.js?v=20261226f";
 import { choose, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261226f";
 import { smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261227a";
@@ -37,7 +37,7 @@ async function eachPhoto(files, size, use) {
 /** Saca la superficie de todos los bloques, repartidos entre varios hilos, y la junta en una sola malla. */
 async function surface(field, blocks, voxel) {
   const threads = Math.max(1, Math.min(10, (navigator.hardwareConcurrency || 4) - 1));
-  const pool = Array.from({ length: threads }, () => new Worker(new URL("./dense-surface.js?v=20261226f", import.meta.url), { type: "module" }));
+  const pool = Array.from({ length: threads }, () => new Worker(new URL("./dense-surface.js?v=20261227a", import.meta.url), { type: "module" }));
   const parts = new Array(blocks.length);
   let next = 0;
   let done = 0;

@@ -351,7 +351,8 @@ export function surfaceOf(pad, [i, j, k], size, id = new Int32Array(P ** 3)) {
     if (id[cell] !== -1) return id[cell];
     let [sx, sy, sz, n] = [0, 0, 0, 0];
     for (let c = 0; c < 8; c += 1) {
-      v[c] = pad[cell + corners[c]];
+      // Un cero justo pondría los vértices de ocho celdas en el mismo sitio: al aligerar quedan sin coser, y al alisar se abre un hueco.
+      v[c] = pad[cell + corners[c]] || -0.5;
       if (v[c] === UNSEEN) return (id[cell] = -2);
     }
     for (let c = 0; c < 8; c += 1) {
