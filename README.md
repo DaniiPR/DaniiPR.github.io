@@ -34,6 +34,15 @@ En GitHub, revisa **Settings → Pages** y confirma que el source sea `Deploy fr
 app Mini4Pro. Se abre en `https://daniipr.github.io/mini4pro/`. Las misiones se sincronizan con la rama
 `misiones` del repositorio privado `DaniiPR/mini4pro-app` usando un token que queda solo en el navegador.
 
+La vista previa del vuelo en 3D (`view3d.js`, el mismo archivo en la web y en la app) enseña también los edificios y los árboles de
+alrededor en Puerto Rico. Salen del LiDAR del USGS volado entre diciembre de 2023 y marzo de 2025, que es gratis y del dominio
+público: `lidar-source.js` lee solo el pedazo que hace falta, directo de donde lo publica el USGS, y `surroundings.js` (sin DOM) saca
+las casas, con sus paredes y la altura de su techo, y las copas. El vuelo se ve enseguida y los edificios llegan unos segundos después,
+de 5 a 10 MB la primera vez. Se dibujan hasta 400 m a cada lado del centro de la misión (250 m en un teléfono) y se apagan con el botón de los
+edificios. **No salen postes ni cables**, ni lo que se construyó después del vuelo del LiDAR: no sirve para decidir si se puede pasar cerca de algo.
+Las casas llevan la foto de satélite en el techo y un color liso en las paredes, y una marquesina abierta sale cerrada. Una ruta que
+sigue el terreno se dibuja a la altura a la que vuela el dron, que usa el relieve de siempre y no el del LiDAR.
+
 `mini4pro/ppk.html` junta el registro de fotos de la app (Registros de vuelo > Compartir > Fotos para PPK) con el
 archivo `.pos` de un receptor GNSS (RTKLIB o Emlid Studio) y da la posición corregida de cada foto en CSV (Pix4D,
 Metashape) o `geo.txt` (WebODM). Todo se calcula en el navegador.
