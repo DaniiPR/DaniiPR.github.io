@@ -109,17 +109,32 @@ export function createModelView(box, { onPick, onMove }) {
     meshes = [];
   }
 
+  /** El lado más grande con que se enseña una textura. Con una tarjeta gráfica propia, toda la definición que trae el modelo. */
+  function finest() {
+    const gl = renderer.getContext();
+    const most = renderer.capabilities.maxTextureSize;
+    if (matchMedia("(max-width: 760px)").matches) return Math.min(most, 2048);
+    const info = gl.getExtension("WEBGL_debug_renderer_info");
+    const own = /NVIDIA|GeForce|Quadro|Radeon (RX|Pro)|Apple M\d/i.test(String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)));
+    return Math.min(most, own && !(navigator.deviceMemory < 8) ? 16384 : 8192);
+  }
+
   async function show(next) {
     clear();
     for (const t of textures) t?.dispose();
     overTexture?.dispose();
     model = next;
     textures = [];
-    const side = Math.min(renderer.capabilities.maxTextureSize, matchMedia("(max-width: 760px)").matches ? 2048 : 8192);
+    const side = finest();
     for (const [i, blob] of Object.entries(next.blobs)) {
       if (!blob) continue;
       let bitmap = await createImageBitmap(blob);
-      if (bitmap.width > side) bitmap = await createImageBitmap(bitmap, { resizeWidth: side, resizeHeight: Math.round((bitmap.height / bitmap.width) * side) });
+      const less = side / Math.max(bitmap.width, bitmap.height);
+      if (less < 1) {
+        const whole = bitmap;
+        bitmap = await createImageBitmap(whole, { resizeWidth: Math.round(whole.width * less), resizeHeight: Math.round(whole.height * less), resizeQuality: "high" });
+        whole.close();
+      }
       const t = new CanvasTexture(bitmap);
       t.flipY = false;
       t.minFilter = LinearMipmapLinearFilter;

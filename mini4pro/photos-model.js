@@ -1,8 +1,8 @@
 // De las fotos del vuelo al modelo 3D, todo en este navegador: lee dónde se tomó cada una, las alinea (gcp-align.js) y hace la
 // malla con textura (dense-worker.js). También usa las capturas de un video, aunque no traigan posición: son las que ven las paredes.
 import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261226a";
-import { HEAD_BYTES, jpegInfo, photoCamera, pngInfo } from "./gcp-photos.js?v=20261226b";
-import { alignable, alignPhotos, unplaced } from "./gcp-align.js?v=20261227e";
+import { HEAD_BYTES, jpegInfo, photoCamera, pngInfo } from "./gcp-photos.js?v=20261227f";
+import { alignable, alignPhotos, unplaced } from "./gcp-align.js?v=20261227f";
 
 /** Con menos no sale un modelo que sirva. */
 export const LEAST_PHOTOS = 5;
@@ -94,7 +94,7 @@ export function modelFromPhotos(files, { onProgress = () => {}, again = null, ar
     if (!placed || stopped) return null;
     const before = again ? 0 : ALIGNING;
     const made = new Promise((ok, no) => {
-      worker = new Worker(new URL("./dense-worker.js?v=20261227a", import.meta.url), { type: "module" });
+      worker = new Worker(new URL("./dense-worker.js?v=20261227f", import.meta.url), { type: "module" });
       worker.onmessage = ({ data }) => {
         if (data.type === "progress") onProgress(data.text, before + (1 - before) * data.part);
         else if (data.type === "error") no(new Error(data.message));

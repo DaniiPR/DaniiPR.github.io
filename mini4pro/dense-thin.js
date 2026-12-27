@@ -1,7 +1,7 @@
 // Lo fino: antenas, postes, tubos, verjas y hojas. Las fotos de lado sí los miden, pero al juntar todas las fotos los borran los rayos
 // que pasan por el lado o por encima. dense-gpu.js cuenta aparte, celda por celda, cuántas fotos ven algo ahí y cuántas ven más
 // lejos; aquí se escoge lo que de verdad es una cosa y se pone en los bloques. Sin DOM.
-import { BRICK } from "./dense-gpu.js?v=20261227a";
+import { BRICK } from "./dense-gpu.js?v=20261227f";
 
 /** Lo que tiene que pasar en una celda para contarla: fotos que ven algo a menos de `band` metros, y qué parte son de las que miran ahí. */
 export const THIN = { hits: 6, share: 0.08, band: 0.05 };
@@ -17,17 +17,26 @@ const LEAST = 0.0004;
 const TOUCHING = 0.055;
 /** Lo que no se aleja esto de una superficie es la orilla de ella, no otra cosa (m). */
 const APART = 0.15;
+/** Entre el techo y un pretil, a menos de esto de los dos (m), sale un doble de la orilla del pretil. */
+const CORNER = 0.35;
+/** Las hojas que cuelgan a menos de esto del techo o del suelo no se ponen (m). */
+const CLEAR = 1.2;
+/** Lo que se aparta de una recta algo recto (m), como un cable o un poste. */
+const STRAIGHT = 0.075;
 /** Hasta dónde se baja un poste para llegar a lo que lo sostiene, y cuánto puede correrse a un lado por estar inclinado (m). */
 const [JOIN, LEAN] = [1, 0.08];
+/** Lo que tiene algo macizo encima a menos de esto (m) cuelga de ahí: es la punta de una hoja, no un poste. */
+const HANG = 1;
 
 const N = BRICK;
 
 /**
  * Pone en `blocks` lo fino que les falta. `seen[b]`: las celdas del bloque `b` donde varias fotos ven algo, cada una `celda << 8 | voto`;
  * los 7 bits bajos del voto son la parte de las fotos que lo ven, y el 128 dice que son bastantes para empezar un pedazo. Da cuántos
- * pedazos puso, cuántos bajó hasta el techo o el suelo, y `has(x, y, z)`: si esa celda del campo es de uno.
+ * pedazos puso, cuántos bajó hasta el techo o el suelo, y `has(x, y, z)`: si esa celda del campo es de uno. `under` y `shade`, lo de
+ * `shaded`: cerca de cualquier cosa alta, y solo de las copas de los árboles.
  */
-export function addThin(field, blocks, seen, voxel) {
+export function addThin(field, blocks, seen, voxel, under = null, shade = null) {
   const [nx, ny, nz] = field.size;
   const [X, Y, Z] = [nx * N, ny * N, nz * N];
   const key = (x, y, z) => x + X * (y + Y * z);
@@ -47,6 +56,20 @@ export function addThin(field, blocks, seen, voxel) {
     for (let w = -1; w <= 1; w += 1) for (let v = -1; v <= 1; v += 1) for (let u = -1; u <= 1; u += 1) {
       const s = 1 / (Math.hypot(u, v, w) || 1);
       for (let r = 1; r <= to; r += 1) if (solid(Math.round(x + u * s * r), Math.round(y + v * s * r), Math.round(z + w * s * r))) return true;
+    }
+    return false;
+  };
+  /** Si está en el rincón entre lo de abajo y algo igual de alto al lado: el doble de una orilla, que además no da más sombra. */
+  const cornered = (x, y, z) => {
+    const to = Math.round(CORNER / voxel);
+    let under = false;
+    for (let r = 1; r <= to && !under; r += 1) under = solid(x, y, z - r);
+    if (!under) return false;
+    const low = z - Math.round(0.08 / voxel);
+    for (let v = -1; v <= 1; v += 1) for (let u = -1; u <= 1; u += 1) {
+      const s = 1 / (Math.hypot(u, v) || 1);
+      // Dos seguidas: una sola celda puede ser un granito.
+      if (u || v) for (let r = 2; r <= to; r += 2) if (solid(Math.round(x + u * s * r), Math.round(y + v * s * r), low) && solid(Math.round(x + u * s * (r + 1)), Math.round(y + v * s * (r + 1)), low)) return true;
     }
     return false;
   };
@@ -74,8 +97,24 @@ export function addThin(field, blocks, seen, voxel) {
     const c = square(...cellOf(q));
     let most = 0;
     for (let w = -1; w <= 1; w += 1) for (let v = -1; v <= 1; v += 1) for (let u = -1; u <= 1; u += 1) most = Math.max(most, peaks.get(c + u + cx * (v + cy * w)) || 0);
-    if ((vote & 127) / most >= 0.35) part.set(q, (vote & 127) / most);
+    if ((vote & 127) / most >= 0.35 && !cornered(...cellOf(q))) part.set(q, (vote & 127) / most);
   }
+
+  /** Si cuelga de una copa a menos de `CLEAR` del techo o del suelo. */
+  const wide = field.size[0] * N;
+  const hanging = (x, y, z) => z < under[y * wide + x] + CLEAR / voxel;
+
+  /** Si encima de la punta de arriba hay algo macizo, de lo que cuelga. */
+  const hung = (cells) => {
+    const { hi } = boxOf(cells, cellOf);
+    const tip = cells.map(cellOf).filter((p) => p[2] >= hi[2] - 2);
+    const [x, y] = [0, 1].map((c) => Math.round(tip.reduce((sum, p) => sum + p[c], 0) / tip.length));
+    if (!shade || Number.isNaN(shade[y * X + x])) return false;
+    for (let up = 2; up <= HANG / voxel; up += 2) {
+      for (let v = -up; v <= up; v += 2) for (let u = -up; u <= up; u += 2) if (solid(x + u, y + v, hi[2] + up)) return true;
+    }
+    return false;
+  };
 
   const done = new Set();
   const pieces = [];
@@ -94,7 +133,10 @@ export function addThin(field, blocks, seen, voxel) {
     if (cells.length * voxel ** 3 < LEAST || size(boxOf(cells, cellOf)) * voxel < TALL) continue;
     const free = cells.filter((q) => !near(...cellOf(q), apart));
     if (free.length < 0.25 * cells.length || size(boxOf(free, cellOf)) * voxel < TALL) continue;
-    pieces.push(cells);
+    // Las puntas de las hojas se mueven con el viento: pegadas al techo salen como pedazos rotos. Un cable o un poste, no.
+    const kept = under && (!straight(cells.map(cellOf), voxel) || hung(cells)) ? cells.filter((q) => !hanging(...cellOf(q))) : cells;
+    if (kept.length === cells.length) pieces.push(cells);
+    else if (kept.length * voxel ** 3 >= LEAST && size(boxOf(kept, cellOf)) * voxel >= TALL) pieces.push(kept);
   }
 
   const taken = new Set();
@@ -120,7 +162,7 @@ export function addThin(field, blocks, seen, voxel) {
   for (const cells of pieces) {
     const { lo, hi } = boxOf(cells, cellOf);
     const [wide, long, high] = hi.map((v, c) => v - lo[c] + 1);
-    if (high < 1.5 * Math.max(wide, long) || high * voxel < TALL) continue;
+    if (high < 1.5 * Math.max(wide, long) || high * voxel < TALL || hung(cells)) continue;
     const foot = cells.map(cellOf).filter((p) => p[2] <= lo[2] + 2);
     const [x, y] = [0, 1].map((c) => Math.round(foot.reduce((sum, p) => sum + p[c], 0) / foot.length));
     const base = below(x, y, lo[2]);
@@ -149,6 +191,26 @@ export function addThin(field, blocks, seen, voxel) {
   }
 
   return { pieces: pieces.length, joined, has: (x, y, z) => !outside(x, y, z) && taken.has(key(x, y, z)) };
+}
+
+/** Si es una sola línea recta y fina, como un cable o un poste. */
+function straight(cells, voxel) {
+  const middle = [0, 1, 2].map((c) => cells.reduce((sum, p) => sum + p[c], 0) / cells.length);
+  const S = [0, 0, 0, 0, 0, 0];
+  for (const p of cells) {
+    const [a, b, c] = p.map((v, k) => v - middle[k]);
+    [a * a, b * b, c * c, a * b, a * c, b * c].forEach((v, k) => (S[k] += v / cells.length));
+  }
+  let way = [1, 1.1, 0.9];
+  let long = 0;
+  for (let turn = 0; turn < 40; turn += 1) {
+    const [a, b, c] = way;
+    const next = [S[0] * a + S[3] * b + S[4] * c, S[3] * a + S[1] * b + S[5] * c, S[4] * a + S[5] * b + S[2] * c];
+    long = Math.hypot(...next);
+    if (!long) return false;
+    way = next.map((v) => v / long);
+  }
+  return Math.sqrt(Math.max(0, S[0] + S[1] + S[2] - long)) * voxel < STRAIGHT;
 }
 
 function boxOf(cells, cellOf) {

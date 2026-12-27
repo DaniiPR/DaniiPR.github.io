@@ -1,10 +1,10 @@
 // La página de la sombra del techo: abre un GLB o lo hace con las fotos (photos-model.js), entero o solo la casa; deja escoger los techos, calcula qué les da sombra en el año y da el modelo
 // partido en objetos. El trabajo pesado está en modelo-worker.js y el dibujo en modelo-view.js.
-import { EVERYTHING, firstBox, outlineOf, squareMetres } from "./cloud-area.js?v=20261227e";
-import { createModelView } from "./modelo-view.js?v=20261226i";
+import { EVERYTHING, firstBox, outlineOf, squareMetres } from "./cloud-area.js?v=20261227f";
+import { createModelView } from "./modelo-view.js?v=20261227f";
 import { droppedFiles } from "./dropped.js?v=20261226j";
 import { folderOf, foldersOf, inOrder } from "./photo-folders.js?v=20261226j";
-import { MONTHS } from "./shade.js?v=20261226c";
+import { MONTHS } from "./shade.js?v=20261227f";
 
 const $ = (id) => document.getElementById(id);
 const COLORS = ["#ff7a3c", "#35c46a", "#a06bff", "#e552e5", "#27c9c9", "#ff5a6e", "#b98a3a", "#8fbf3f"];
@@ -92,7 +92,7 @@ function refresh() {
 }
 
 function start() {
-  worker = new Worker("modelo-worker.js?v=20261226i", { type: "module" });
+  worker = new Worker("modelo-worker.js?v=20261227f", { type: "module" });
   worker.addEventListener("message", ({ data }) => handlers[data.type](data));
   worker.addEventListener("error", (e) => handlers.error({ during: busy, message: e.message || "La página no pudo cargar su cálculo. Recárgala." }));
 }
@@ -231,7 +231,7 @@ async function making3d(start) {
 /** Hace el modelo con `photos` o, si ya están alineadas, con `again`. `area` y `faces`: ver modelFromPhotos. Dice si salió. */
 async function make3d({ photos = null, again = null, area, faces, name, whole = null }) {
   if (busy) return false;
-  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261227e");
+  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261227f");
   if (photos && !enough(photos, LEAST_PHOTOS)) return false;
   const started = performance.now();
   const out = await making3d((onProgress) => modelFromPhotos(photos, { onProgress, again, area, faces }));
@@ -250,7 +250,7 @@ async function make3d({ photos = null, again = null, area, faces, name, whole = 
 /** Lo que se soltó o se escogió, [{file, folder}]: un modelo, o fotos que se suman a las que ya estaban. */
 async function take(items) {
   if (busy || zone) return;
-  const { isPhoto, withoutCopies } = await import("./gcp-photos.js?v=20261226b");
+  const { isPhoto, withoutCopies } = await import("./gcp-photos.js?v=20261227f");
   const photos = inOrder(items.filter(({ file: f }) => isPhoto(f.name)));
   // En la carpeta de un vuelo puede haber también un modelo viejo.
   const model = items.find(({ file: f }) => /\.glb$/i.test(f.name))?.file;
@@ -288,7 +288,7 @@ function showZone() {
 
 async function openZone(next) {
   try {
-    const { createCloudPicker } = await import("./cloud-pick.js?v=20261227e");
+    const { createCloudPicker } = await import("./cloud-pick.js?v=20261227f");
     if (busy || zone) return;
     zone = next;
     // Primero se enseña, para que tenga tamaño.
@@ -609,7 +609,7 @@ $("make-button").addEventListener("click", () => {
 });
 $("area-first").addEventListener("click", async () => {
   const photos = basket.map((p) => p.file);
-  const { ALIGNING, LEAST_PHOTOS, placePhotos } = await import("./photos-model.js?v=20261227e");
+  const { ALIGNING, LEAST_PHOTOS, placePhotos } = await import("./photos-model.js?v=20261227f");
   if (busy || !enough(photos, LEAST_PHOTOS)) return;
   const placed = await making3d((onProgress) => placePhotos(photos, { onProgress: (text, part) => onProgress(text, part / ALIGNING) }));
   if (placed) openZone({ placed, area: houseIn(placed), name: nameFor(photos), whole: null });

@@ -31,7 +31,7 @@ function createCrew(size, card = null) {
   const workers = [];
   let stopped = false;
   const start = async () => {
-    const worker = new Worker(new URL("./align-worker.js?v=20261227e", import.meta.url), { type: "module" });
+    const worker = new Worker(new URL("./align-worker.js?v=20261227f", import.meta.url), { type: "module" });
     workers.push(worker);
     if (await card?.ready) {
       const port = card.plug();

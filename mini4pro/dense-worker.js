@@ -1,14 +1,14 @@
 // Hace el modelo 3D de las fotos ya alineadas, en otro hilo para que la página no se trabe: distancias en la tarjeta gráfica,
 // una sola malla cerrada y las fotos originales pegadas encima. Entrega un GLB en metros, con la altura hacia arriba.
-import { openGpu } from "./bvh-gpu.js?v=20261225a";
-import { createStereo } from "./dense-gpu.js?v=20261227a";
-import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, within } from "./dense.js?v=20261226f";
-import { bricksOf, closeBlocks, fillTop, floorsOf, padded, siteOf, topOf } from "./dense-mesh.js?v=20261227a";
-import { BEST, createPainter } from "./paint-gpu.js?v=20261226f";
-import { choose, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261226f";
-import { smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261227a";
-import { addThin, THIN } from "./dense-thin.js?v=20261227a";
-import { writeGlb } from "./glb.js?v=20261225a";
+import { openGpu } from "./bvh-gpu.js?v=20261227f";
+import { createStereo } from "./dense-gpu.js?v=20261227f";
+import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, within } from "./dense.js?v=20261227f";
+import { bricksOf, closeBlocks, evenRoofs, fillTop, floorsOf, padded, press, roofsOf, shaded, siteOf, topOf } from "./dense-mesh.js?v=20261227f";
+import { BEST, createPainter } from "./paint-gpu.js?v=20261227f";
+import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261227f";
+import { smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261227f";
+import { addThin, THIN } from "./dense-thin.js?v=20261227f";
+import { writeGlb } from "./glb.js?v=20261227f";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
 
 const say = (text, part) => self.postMessage({ type: "progress", text, part });
@@ -20,10 +20,13 @@ const PATIENCE = 240;
 const TOO_SLOW = 1800;
 /** Lo visto que hace falta para poner una superficie: una foto a 10 m vale 1; a 30 m, 0.11. */
 const SURE = 1.2;
+/** Lo más cerca de una foto que se mide (m). */
+const NEAREST = 0.8;
 
 /** Va abriendo fotos por adelantado, de a pocas para no llenar la memoria, y las entrega en orden. */
 async function eachPhoto(files, size, use) {
-  const ahead = Math.max(2, Math.min(8, Math.round(4e8 / (size[0] * size[1] * 16))));
+  // Cada foto abierta ocupa 4 bytes por píxel: las que quepan en un 4 % de la memoria.
+  const ahead = Math.max(2, Math.min(12, Math.floor(((navigator.deviceMemory || 4) * 4e7) / (size[0] * size[1] * 4))));
   const open = (i) => createImageBitmap(files[i], { colorSpaceConversion: "none", imageOrientation: "none" });
   const waiting = files.slice(0, ahead).map((_, i) => open(i));
   for (let i = 0; i < files.length; i += 1) {
@@ -36,8 +39,8 @@ async function eachPhoto(files, size, use) {
 
 /** Saca la superficie de todos los bloques, repartidos entre varios hilos, y la junta en una sola malla. */
 async function surface(field, blocks, voxel) {
-  const threads = Math.max(1, Math.min(10, (navigator.hardwareConcurrency || 4) - 1));
-  const pool = Array.from({ length: threads }, () => new Worker(new URL("./dense-surface.js?v=20261227a", import.meta.url), { type: "module" }));
+  const threads = Math.max(1, (navigator.hardwareConcurrency || 4) - 1);
+  const pool = Array.from({ length: threads }, () => new Worker(new URL("./dense-surface.js?v=20261227f", import.meta.url), { type: "module" }));
   const parts = new Array(blocks.length);
   let next = 0;
   let done = 0;
@@ -86,6 +89,15 @@ async function surface(field, blocks, voxel) {
   return { position: position.slice(0, v * 3), index };
 }
 
+/** Los m² de cada triángulo. */
+function areas({ position, index }) {
+  return Float32Array.from({ length: index.length / 3 }, (_, t) => {
+    const [a, b, c] = [index[t * 3] * 3, index[t * 3 + 1] * 3, index[t * 3 + 2] * 3];
+    const [u, v] = [b, c].map((o) => [0, 1, 2].map((k) => position[o + k] - position[a + k]));
+    return Math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]) / 2;
+  });
+}
+
 /** Deja solo los vértices que se usan. */
 function compact(position, index) {
   const to = new Int32Array(position.length / 3).fill(-1);
@@ -105,7 +117,7 @@ function compact(position, index) {
 /** Cuánto tarda esta tarjeta en medir una foto de `WIDTHS.at(-1)` de ancho (s). */
 async function speed(gpu, files, poses, cameras, ranges, ids) {
   const [width, height] = [WIDTHS.at(-1), (WIDTHS.at(-1) * 3) / 4];
-  const trial = await createStereo(gpu, { width, height, focal: (cameras[0].lens[0] * width) / cameras[0].size[0], lo: 0.8, hi: ranges[ids[0]][1] * 1.05 });
+  const trial = await createStereo(gpu, { width, height, focal: (cameras[0].lens[0] * width) / cameras[0].size[0], lo: NEAREST, hi: ranges[ids[0]][1] * 1.05 });
   await eachPhoto(ids.map((i) => files[i]), cameras[0].size, (bitmap, k) => trial.setPhoto(ids[k], bitmap, cameras[ids[k]].lens, cameras[ids[k]].size));
   await gpu.device.queue.onSubmittedWorkDone();
   const started = performance.now();
@@ -172,7 +184,7 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   const { width, height, focal, voxel } = sizeFor(use.length, main.size[0], main.lens[0], use.filter((i) => !cameras[i].loose).map((i) => ranges[i][2]), fits);
   using(width);
   const far = Math.max(...use.map((i) => ranges[i][1])) * 1.05;
-  const stereo = await createStereo(gpu, { width, height, focal, lo: 0.8, hi: far });
+  const stereo = await createStereo(gpu, { width, height, focal, lo: NEAREST, hi: far });
   await eachPhoto(use.map((i) => files[i]), main.size, (bitmap, k) => {
     stereo.setPhoto(use[k], bitmap, cameras[use[k]].lens, cameras[use[k]].size);
     say("Abriendo las fotos", 0.01 + (0.14 * k) / use.length);
@@ -196,9 +208,10 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   check();
   lap("measure");
   const [measured, step] = [[], 4];
-  for (const [k, i] of use.entries()) {
-    measured.push(await stereo.points(i, poses[i], step));
-    if (k % 8 === 0) say("Juntando las medidas", 0.4 + (0.05 * k) / use.length);
+  // De a ocho: mientras unas llegan de la tarjeta, se sacan los puntos de otras.
+  for (let k = 0; k < use.length; k += 8) {
+    say("Juntando las medidas", 0.4 + (0.05 * k) / use.length);
+    measured.push(...(await Promise.all(use.slice(k, k + 8).map((i) => stereo.points(i, poses[i], step)))));
   }
   // Los puntos que pide cada cuadro de medio metro son los que hacen falta para que haya superficie (`SURE`), con margen.
   const inside = measuredArea(measured, area ? within(area) : areaOf(cloud, cameras.map((c) => !c.loose)), (0.3 * SURE * 0.25 * focal ** 2) / (100 * step ** 2));
@@ -214,7 +227,6 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
     thin[i] = cells;
     if (i % 64 === 0) say("Juntando las medidas", 0.45 + (0.05 * i) / field.list.length);
   });
-  stereo.forget(stereo.checked);
   stereo.forget(stereo.trimmed);
   check();
   lap("fuse");
@@ -222,9 +234,15 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   const top = topOf(field, blocks);
   const site = siteOf(top, voxel);
   if (area) for (let c = 0; c < site.length; c += 1) if (site[c] && !inside(field.origin[0] + (c % top.w) * voxel, field.origin[1] + Math.floor(c / top.w) * voxel)) site[c] = 0;
-  closeBlocks(field, blocks, fillTop(top, voxel), site, top.w, floorsOf(field, blocks, top, voxel));
+  const roofs = roofsOf(field, blocks, top, voxel);
+  const floors = floorsOf(field, blocks, top, voxel, roofs);
+  const filled = fillTop(top, voxel, floors, roofs);
+  const shade = shaded(filled, top.w, top.h, voxel, 0.8, 1.5);
+  const pressed = evenRoofs({ roofs, floors, fill: filled.fill, shade }, top.w, top.h, voxel);
+  closeBlocks(field, blocks, filled, site, top.w, floors, roofs);
+  press(field, blocks, pressed.filter((c) => site[c]), roofs, top.w);
   lap("fill");
-  const { pieces, joined: posts, has } = addThin(field, blocks, thin, voxel);
+  const { pieces, joined: posts, has } = addThin(field, blocks, thin, voxel, shaded(filled, top.w, top.h, voxel), shade);
   thin.length = 0;
   lap("thin");
   let mesh = await surface(field, blocks, voxel);
@@ -242,17 +260,20 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   smoothMesh(mesh.position, mesh.index, neighbours(mesh.index), { most: 2 * voxel });
   lap("smooth");
   lighter(faces);
+  // El techo y el suelo debajo de una copa, no la copa.
+  const leafy = ([x, y, z]) => Math.abs(z / voxel - shade[Math.min(top.h - 1, Math.max(0, Math.floor(y / voxel))) * top.w + Math.min(top.w - 1, Math.max(0, Math.floor(x / voxel)))]) < 0.2 / voxel;
+  mesh = finer(mesh, (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) > 0.2 && (leafy(p) || leafy(q) || leafy(p.map((v, k) => (v + q[k]) / 2))));
   for (let i = 0; i < mesh.position.length; i += 1) mesh.position[i] += field.origin[i % 3];
   lap("simplify");
   say("Escogiendo la foto de cada parte", 0.72);
   const near = neighbours(mesh.index);
-  const painter = await createPainter(gpu, { width, height, focal });
+  const painter = await createPainter(gpu, { width, height, focal, lo: NEAREST, hi: far });
   const normal = smoothNormals(mesh.position, mesh.index, near);
-  const views = use.map((i) => ({ pose: poses[i], gray: stereo.photos.get(i), tone: stereo.tones.get(i), half: halfOf(cameras[i], { width, height, focal }) }));
+  const views = use.map((i) => ({ pose: poses[i], gray: stereo.photos.get(i), tone: stereo.tones.get(i), ranges: stereo.checked.get(i), trust: cameras[i].loose ? 0.6 : 1, half: halfOf(cameras[i], { width, height, focal }) }));
   const rated = await painter.rate({ ...mesh, normal }, views);
   stereo.forget(stereo.photos);
   check();
-  const gains = gainsOf(rated, BEST, use.length);
+  const gains = exposed(gainsOf(rated, BEST, use.length), rated, BEST, use.map((i) => !cameras[i].loose), areas(mesh));
   const fair = withoutGhosts(rated, BEST, gains);
   const label = joined(choose(fair, near, BEST), fair, near, BEST);
   const project = (photo, v) => {
@@ -261,18 +282,20 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
     const w = R[6] * x + R[7] * y + R[8] * z;
     return [((R[0] * x + R[1] * y + R[2] * z) / w) * focal + width / 2, ((R[3] * x + R[4] * y + R[5] * z) / w) * focal + height / 2];
   };
-  const side = 8192;
+  // La definición de las fotos, si cabe: a lo ancho, 8192; a lo alto, lo que deje la tarjeta, si no se quedó corta de memoria antes.
+  const [side, high] = [8192, widest < WIDTHS[0] ? 8192 : Math.min(16384, gpu.device.limits.maxTextureDimension2D)];
   const toned = views.map((v, i) => ({ ...v, gain: gains[i] }));
   const seen = await painter.gather({ ...mesh, normal: vertexNormals(normal, mesh.index, mesh.position.length / 3) }, toned);
+  stereo.forget(stereo.checked);
   check();
-  const plan = layout({ index: mesh.index, near, label, project, colors: hiddenColors(seen.colors, mesh.index, label) }, side, (main.size[0] * 2) / width);
+  const plan = layout({ index: mesh.index, near, label, project, colors: hiddenColors(seen.colors, mesh.index, label) }, side, (main.size[0] * 2) / width, high);
   lap("layout");
   const corners = new Uint32Array(plan.vertex.length * 2);
   plan.vertex.forEach((v, i) => corners.set([v, plan.photo[i]], i * 2));
   const tints = painter.match(seen, corners);
   stereo.forget(stereo.tones);
   check();
-  const atlas = painter.atlas(side, plan.spots, tints);
+  const atlas = painter.atlas(plan.size, plan.spots, tints);
   const painted = [...plan.lists.keys()].sort((a, b) => a - b);
   await eachPhoto(painted.map((p) => files[use[p]]), main.size, (bitmap, k) => {
     const { lens, size } = cameras[use[painted[k]]];
@@ -294,7 +317,7 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   };
   const blob = writeGlb(model, [{ name: "Modelo", triangles: Uint32Array.from({ length: triangles }, (_, i) => i) }]);
   lap("total");
-  self.postMessage({ type: "done", blob, info: { speed: one, triangles, photos: use.length, voxel, width, charts: plan.charts, scale: plan.scale, bricks: field.list.length, thin: pieces, posts, times, gpu: gpu.name } });
+  self.postMessage({ type: "done", blob, info: { speed: one, triangles, photos: use.length, voxel, width, charts: plan.charts, scale: plan.scale, atlas: plan.size, bricks: field.list.length, thin: pieces, posts, times, gpu: gpu.name } });
 }
 
 self.addEventListener("message", ({ data }) => {

@@ -623,28 +623,35 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
     clean();
   }
 
-  /** Las distancias de una foto en metros (0 donde no se sabe). */
-  async function read(id, from = checked) {
+  /** Las distancias de una foto como salen de la tarjeta, en filas de `stride` números. */
+  async function raw(id, from = checked) {
     const back = device.createBuffer({ size: stride * 2 * height, usage: B.MAP_READ | B.COPY_DST });
     const encoder = device.createCommandEncoder();
     encoder.copyTextureToBuffer({ texture: from.get(id) }, { buffer: back, bytesPerRow: stride * 2 }, [width, height]);
     device.queue.submit([encoder.finish()]);
     await back.mapAsync(GPUMapMode.READ);
-    const raw = new Uint16Array(back.getMappedRange());
-    const out = new Float32Array(width * height);
-    for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 1) if (raw[y * stride + x]) out[y * width + x] = 1 / (((raw[y * stride + x] - 1) / 65533) * (1 / lo - 1 / hi) + 1 / hi);
+    const out = new Uint16Array(back.getMappedRange()).slice();
     back.destroy();
+    return out;
+  }
+  const metres = (v) => Math.fround(1 / (((v - 1) / 65533) * (1 / lo - 1 / hi) + 1 / hi));
+
+  /** Las distancias de una foto en metros (0 donde no se sabe). */
+  async function read(id, from = checked) {
+    const d = await raw(id, from);
+    const out = new Float32Array(width * height);
+    for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 1) if (d[y * stride + x]) out[y * width + x] = metres(d[y * stride + x]);
     return out;
   }
 
   /** Los puntos medidos de una foto, uno de cada `step` píxeles, en metros: [x, y, z, x, y, z…]. */
   async function points(id, { R, C }, step) {
-    const d = await read(id);
+    const d = await raw(id);
     const out = [];
     for (let y = step >> 1; y < height; y += step) {
       for (let x = step >> 1; x < width; x += step) {
-        const z = d[y * width + x];
-        if (!z) continue;
+        if (!d[y * stride + x]) continue;
+        const z = metres(d[y * stride + x]);
         const [a, b] = [((x + 0.5 - width / 2) / focal) * z, ((y + 0.5 - height / 2) / focal) * z];
         for (let c = 0; c < 3; c += 1) out.push(R[c] * a + R[3 + c] * b + R[6 + c] * z + C[c]);
       }

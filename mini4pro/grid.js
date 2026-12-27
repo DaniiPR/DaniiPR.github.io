@@ -10,7 +10,7 @@ function disk(r) {
 
 const square = (r) => Array.from({ length: 2 * r + 1 }, (_, i) => [i - r, r]);
 
-/** Máximo (o mínimo) de cada celda y sus vecinas. */
+/** Máximo (o mínimo) de cada celda y sus vecinas. Lo que no es un número no cuenta. */
 function extreme(a, w, h, rows, sign) {
   const out = new Float32Array(w * h).fill(-Infinity);
   const widths = new Map();
@@ -18,27 +18,35 @@ function extreme(a, w, h, rows, sign) {
     if (!widths.has(half)) widths.set(half, []);
     widths.get(half).push(d);
   }
-  const line = new Float32Array(w);
-  const queue = new Int32Array(w);
-  const slid = new Float32Array(w * h);
-  for (const [half, shifts] of widths) {
-    for (let y = 0; y < h; y += 1) {
-      for (let x = 0; x < w; x += 1) line[x] = sign * a[y * w + x];
-      let head = 0;
-      let tail = 0;
-      for (let x = 0, next = 0; x < w; x += 1) {
-        for (; next < w && next <= x + half; next += 1) {
-          while (tail > head && line[queue[tail - 1]] <= line[next]) tail -= 1;
-          queue[tail] = next;
-          tail += 1;
-        }
-        while (queue[head] < x - half) head += 1;
-        slid[y * w + x] = line[queue[head]];
-      }
+  // Por fila: el máximo de 1, 2, 4, 8... celdas seguidas. Con dos de esos, encimados, sale el de cualquier ancho.
+  const most = Math.max(...widths.keys());
+  const pad = most + 1;
+  const long = w + 2 * pad;
+  const runs = [new Float32Array(long).fill(-Infinity)];
+  while (1 << runs.length <= 2 * most + 1) runs.push(new Float32Array(long).fill(-Infinity));
+  const plan = [...widths].map(([half, shifts]) => {
+    const level = 31 - Math.clz32(2 * half + 1);
+    return { run: runs[level], first: pad - half, second: pad + half + 1 - (1 << level), shifts };
+  });
+  const slid = new Float32Array(w);
+  for (let y = 0; y < h; y += 1) {
+    const line = runs[0];
+    let some = false;
+    for (let x = 0, i = y * w; x < w; x += 1, i += 1) {
+      const v = sign * a[i];
+      line[x + pad] = v > -Infinity ? v : -Infinity;
+      if (v > -Infinity) some = true;
     }
-    for (const d of shifts) {
-      for (let y = Math.max(0, -d); y < Math.min(h, h - d); y += 1) {
-        for (let x = 0, i = y * w, j = (y + d) * w; x < w; x += 1, i += 1, j += 1) if (slid[j] > out[i]) out[i] = slid[j];
+    if (!some) continue;
+    for (let l = 1; l < runs.length; l += 1) {
+      const [from, to, jump] = [runs[l - 1], runs[l], 1 << (l - 1)];
+      for (let x = 0; x + jump < long; x += 1) to[x] = from[x] > from[x + jump] ? from[x] : from[x + jump];
+    }
+    for (const { run, first, second, shifts } of plan) {
+      for (let x = 0; x < w; x += 1) slid[x] = run[x + first] > run[x + second] ? run[x + first] : run[x + second];
+      for (const d of shifts) {
+        if (y - d < 0 || y - d >= h) continue;
+        for (let x = 0, i = (y - d) * w; x < w; x += 1, i += 1) if (slid[x] > out[i]) out[i] = slid[x];
       }
     }
   }

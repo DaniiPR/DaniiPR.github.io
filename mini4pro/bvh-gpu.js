@@ -65,8 +65,8 @@ export async function openGpu(scope = globalThis) {
   try {
     const adapter = await scope.navigator?.gpu?.requestAdapter({ powerPreference: "high-performance" });
     if (!adapter || adapter.info?.isFallbackAdapter) return null;
-    const { maxStorageBufferBindingSize, maxBufferSize } = adapter.limits;
-    const device = await adapter.requestDevice({ requiredLimits: { maxStorageBufferBindingSize, maxBufferSize } });
+    const { maxStorageBufferBindingSize, maxBufferSize, maxTextureDimension2D } = adapter.limits;
+    const device = await adapter.requestDevice({ requiredLimits: { maxStorageBufferBindingSize, maxBufferSize, maxTextureDimension2D } });
     const name = [adapter.info?.vendor, adapter.info?.architecture, adapter.info?.description].filter(Boolean).join(" ");
     return { device, name };
   } catch {
