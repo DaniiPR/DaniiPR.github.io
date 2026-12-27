@@ -97,9 +97,11 @@ los triángulos grandes de la malla final suben o bajan un techo plano hasta med
 las fotos, el mismo techo se repite a unos 3 mm: los charcos caen en el mismo sitio, pero los litros son aproximados.
 
 Los desagües que ya existen se marcan tocando el techo. Si un área con pretil no tiene ninguno, la página supone uno donde deje menos
-agua, y otro en cada sitio que siga con más de 3 cm, pero solo al pie de un pretil de hasta 60 cm que dé afuera, por donde se puede sacar
-un tubo, y lo enseña como posible. En medio del techo o hacia otro techo no supone ninguno; si un área no tiene por dónde, pide marcar el
-que tenga. El agua entra a la altura del piso, no a la de la curva que hace la malla al pie del pretil.
+agua, y otro en cada sitio que siga con más de 3 cm, pero solo al pie de un pretil o bordillo de hasta 60 cm que dé afuera, por donde se
+puede sacar un tubo, y lo enseña como posible. En medio del techo o hacia otro techo no supone ninguno; si un área no tiene por dónde, pide marcar el
+que tenga. El agua entra a la altura del piso, no a la de la curva que hace la malla al pie del pretil. Un bordillo de 2 cm o más junto a
+la orilla se deja como se midió, porque aguanta el agua. En un techo casi llano los litros dependen de lo nivelado que esté el modelo: con
+2.5 mm por metro de diferencia, el mismo techo pasó de 350 a 75 litros. Los blancos lo nivelan mejor.
 
 «Plano en PDF» (`roof-plan.js`, `pdf.js`) da dos hojas a escala, en carta o tabloide, en metros o en pies y pulgadas: los contornos con
 sus medidas sobre la ortofoto, y el relieve con el agua. El DXF lleva lo mismo en capas: `BORDE_EXTERIOR`, `AREA_PLANA`, `EQUIPOS`,

@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { outlinesDxf } from "../roof-outline.js";
-import { contoursOf, fallOf, levelLines, reliefOf, shores, stepFor, waterOf } from "../roof-relief.js";
+import { contoursOf, fallOf, levelLines, reliefOf, shores, spans, stepFor, waterOf } from "../roof-relief.js";
 
 const near = (a, b, most, what) => assert.ok(Math.abs(a - b) <= most, `${what}: ${a} y debía ser ${b}`);
 
@@ -108,6 +108,34 @@ test("un desagüe pegado al pretil recibe el agua, aunque ahí la malla suba en 
   // Puesto donde el techo está más alto, no baja con él: el resto se queda lleno hasta el piso que tiene al lado.
   const [pond] = waterOf(relief, areas, { drains: [[4.97, 0.5]] }).ponds;
   near(pond.deep, 0.095, 0.006, "hondo");
+});
+
+test("un bordillo bajo dentro del área aguanta el agua, menos por donde está abierto", () => {
+  // Sin pretil: a los 10 × 6 m los rodea un bordillo de 5 cm de alto y 20 de ancho, y el contorno del área va por fuera de él.
+  const build = (gap) => {
+    const { grid, buildings } = roof({ parapet: false, open: true, dip: [40, 0], noise: 0.006 });
+    grid.z = grid.z.map((v, i) => {
+      const [x, y] = [grid.x0 + ((i % grid.w) + 0.5) * grid.cell, grid.y0 + (Math.floor(i / grid.w) + 0.5) * grid.cell];
+      return (Math.abs(x) > 5 || Math.abs(y) > 3) && !(gap && x < -5 && Math.abs(y - 1) < 0.1) ? v + 0.05 : v;
+    });
+    const outline = [[-5.2, -3.2], [5.2, -3.2], [5.2, 3.2], [-5.2, 3.2]];
+    const areas = [{ outline, holes: [], plane: { a: 0.01, b: 0, c: 3 }, height: 3, lip: 0 }];
+    buildings[0].outline = outline;
+    return { areas, relief: reliefOf(grid, { areas, buildings }) };
+  };
+  const { areas, relief } = build(false);
+  // El único desagüe está arriba: el agua sube hasta que pasa por encima del bordillo de abajo.
+  const [pond] = waterOf(relief, areas, { drains: [[4.8, 2]] }).ponds;
+  near(pond.deep, 0.05, 0.008, "hondo");
+  // Sin ninguno marcado, se supone uno por el bordillo de abajo.
+  const [drain] = waterOf(relief, areas).drains;
+  assert.ok(drain.supposed && drain.at[0] < -4.6, JSON.stringify(drain));
+  near(drain.z, 2.95, 0.006, "la boca");
+  // El bordillo no cuenta como piso: ni en las alturas del área ni en las curvas de nivel.
+  near(spans(relief)[0][1], 3.05, 0.004, "lo más alto");
+  assert.ok(contoursOf(relief).lines.every((l) => l.points.every(([x, y]) => Math.abs(x) < 5.03 && Math.abs(y) < 3.03)));
+  const open = build(true);
+  assert.equal(waterOf(open.relief, open.areas, { drains: [[4.8, 2]] }).ponds.length, 0);
 });
 
 test("el relieve sale del mapa completo, menos donde encima hay otra cosa", () => {
