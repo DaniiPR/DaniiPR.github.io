@@ -6,6 +6,7 @@ import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, within } f
 import { bricksOf, closeBlocks, evened, fillTop, floorsOf, padded, siteOf, surfaceOf, topOf } from "../dense-mesh.js";
 import { choose, gainsOf, hiddenColors, joined, layout, neighbours, shelves, smoothNormals, vertexNormals, withoutGhosts } from "../dense-paint.js";
 import { smoothMesh, withoutCrumbs } from "../dense-smooth.js";
+import { addThin } from "../dense-thin.js";
 import { denseJob } from "../photos-model.js";
 
 const N = 64;
@@ -278,6 +279,17 @@ test("los granitos de una sola celda se emparejan y un plano queda donde estaba"
   assert.equal(out[9 + P * (9 + P * 49)], -128, "lo que nadie vio sigue sin verse");
 });
 
+test("donde el volumen da cero justo, no salen dos vértices en el mismo sitio", () => {
+  // Un techo plano a media celda con celdas sueltas que dan cero.
+  const P = N + 2;
+  const pad = Int8Array.from({ length: P ** 3 }, (_, at) => Math.max(-127, Math.min(127, (Math.floor(at / P / P) - 30.5) * 42)));
+  for (const [x, y] of [[12, 12], [30, 41], [31, 41]]) pad[x + P * (y + P * 31)] = 0;
+  const { position } = surfaceOf(pad, [0, 0, 0], [1, 1, 1]);
+  const places = new Set();
+  for (let i = 0; i < position.length; i += 3) places.add(Array.from(position.subarray(i, i + 3), Math.fround).join());
+  assert.equal(places.size, position.length / 3);
+});
+
 // ---------- El arreglo de la malla ----------
 
 /** Una caja de `s` metros por lado con el centro en (x, y, z), con las caras hacia afuera o hacia adentro. */
@@ -296,8 +308,69 @@ test("se van los pedacitos del aire y las burbujas, y se quedan la casa y un pos
   box(mesh, [0, 0, 1.5], [1, 1, 1], true);
   box(mesh, [20, 0, 1.5], [3, 3, 3]);
   const index = Uint32Array.from(mesh.index);
-  const out = withoutCrumbs(Float32Array.from(mesh.position), index, neighbours(index));
+  const out = withoutCrumbs(Float32Array.from(mesh.position), index);
   assert.deepEqual([...new Set(Array.from(out, (v) => v >> 3))], [0, 1, 4]);
+  // El cubito de 10 cm se queda si es de algo que se escogió aparte.
+  const kept = withoutCrumbs(Float32Array.from(mesh.position), index, { keep: (x) => Math.abs(x - 6) < 0.2 });
+  assert.deepEqual([...new Set(Array.from(kept, (v) => v >> 3))], [0, 1, 2, 4]);
+});
+
+test("un pedacito del techo que toca el resto por un lado de cuatro triángulos no se cae", () => {
+  // Dos tapas de 10 cm pegadas al filo de una casa: ese lado es de cuatro triángulos, y sus vecinos se pueden emparejar mal.
+  const mesh = { position: [], index: [] };
+  box(mesh, [0, 0, 1.5], [8, 8, 3]);
+  const o = mesh.position.length / 3;
+  mesh.position.push(0, -4, 3.1, 0, -4.1, 3);
+  mesh.index.push(4, 5, o, 5, 4, o + 1);
+  const index = Uint32Array.from(mesh.index);
+  assert.equal(withoutCrumbs(Float32Array.from(mesh.position), index).length, index.length);
+});
+
+// ---------- Lo fino ----------
+
+/** Un techo a 1 m con lo que las fotos ven encima: `things` son [x, y, z] en celdas con su voto. */
+function roofWith(things) {
+  const voxel = 0.02;
+  const field = { list: [], at: new Int32Array(8), size: [2, 2, 2], origin: [0, 0, 0] };
+  for (let b = 0; b < 8; b += 1) [field.list[b], field.at[b]] = [[b & 1, (b >> 1) & 1, b >> 2], b];
+  const blocks = field.list.map(([, , k]) => Int8Array.from({ length: N ** 3 }, (_, at) => Math.max(-127, Math.min(127, (k * N + Math.floor(at / N / N) - 20) * 42))));
+  const seen = field.list.map(() => []);
+  for (const [x, y, z, vote] of things) seen[(x >> 6) + 2 * ((y >> 6) + 2 * (z >> 6))].push((((x % N) + N * ((y % N) + N * (z % N))) << 8) | vote);
+  return { field, blocks, voxel, seen: seen.map((list) => Uint32Array.from(list)), value: (x, y, z) => blocks[(x >> 6) + 2 * ((y >> 6) + 2 * (z >> 6))][(x % N) + N * ((y % N) + N * (z % N))] };
+}
+/** Un poste de 3 × 3 celdas de `from` a `to`, visto por la mitad de las fotos. */
+function* post(cx, cy, from, to, vote = 128 | 100) {
+  for (let z = from; z <= to; z += 1) for (let x = cx - 1; x <= cx + 1; x += 1) for (let y = cy - 1; y <= cy + 1; y += 1) yield [x, y, z, vote];
+}
+
+test("una antena que varias fotos ven vuelve, aunque pase de un bloque a otro, y baja hasta el techo", () => {
+  const roof = roofWith([...post(64, 40, 45, 110)]);
+  const before = roof.value(30, 30, 20);
+  const { pieces, joined, has } = addThin(roof.field, roof.blocks, roof.seen, roof.voxel);
+  assert.deepEqual([pieces, joined], [1, 1]);
+  for (const z of [46, 63, 64, 109]) assert.ok(roof.value(64, 40, z) < 0 && has(64, 40, z), `a ${z} celdas hay antena`);
+  for (const z of [22, 30, 44]) assert.ok(roof.value(64, 40, z) < 0, `a ${z} celdas llega el poste`);
+  assert.ok(roof.value(70, 40, 80) > 0 && roof.value(64, 40, 115) > 0, "alrededor sigue el aire");
+  assert.equal(roof.value(30, 30, 20), before);
+  assert.ok(!has(30, 30, 20));
+});
+
+test("lo que ven pocas fotos, lo muy chico y lo pegado al techo no se ponen", () => {
+  const roof = roofWith([
+    ...post(30, 30, 40, 90, 100), // sin votos bastantes para empezar
+    ...post(90, 30, 60, 66), // 14 cm en el aire
+    ...Array.from({ length: 40 }, (_, i) => [40 + i, 90, 25, 128 | 100]), // una raya a 10 cm del techo
+  ]);
+  const before = roof.blocks.map((block) => block.slice());
+  const { pieces, joined } = addThin(roof.field, roof.blocks, roof.seen, roof.voxel);
+  assert.deepEqual([pieces, joined], [0, 0]);
+  assert.deepEqual(roof.blocks, before);
+});
+
+test("lo fino no se pone donde no se está modelando", () => {
+  const roof = roofWith([...post(90, 40, 45, 110)]);
+  for (const b of [1, 5]) roof.blocks[b].fill(-128);
+  assert.equal(addThin(roof.field, roof.blocks, roof.seen, roof.voxel).pieces, 0);
 });
 
 test("el techo áspero queda parejo, con su filo y sin moverse de su sitio", () => {
