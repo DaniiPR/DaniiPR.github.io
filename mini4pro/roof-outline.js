@@ -792,7 +792,7 @@ function outerEdges(grid, every, { parapet, fall, world, weigh, owner, smooth })
 /**
  * Los contornos en un DXF (metros): una capa para el borde exterior, otra para las áreas planas y otra para lo que tienen encima, con la
  * medida de cada lado de 30 cm o más al lado de su línea. Con el relieve (roof-relief.js) salen también las curvas de nivel, las orillas
- * de los charcos y los desagües.
+ * de los charcos y los desagües, con los supuestos en su propia capa.
  */
 export function outlinesDxf({ areas, buildings }, { contours = null, shores = [], drains = [] } = {}) {
   const out = ["0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", "6", "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES"];
@@ -818,6 +818,6 @@ export function outlinesDxf({ areas, buildings }, { contours = null, shores = []
   }
   for (const { level, points, closed } of contours?.lines ?? []) draw("CURVAS_DE_NIVEL", 34, points, () => contours.base + level, null, closed);
   for (const { points, closed, area } of shores) draw("AGUA", 150, points, (x, y) => heightOn(areas[area].plane, x, y), null, closed);
-  for (const { at: [x, y], z } of drains) out.push("0", "CIRCLE", "8", "DESAGUES", "62", "4", "10", at(x), "20", at(y), "30", at(z), "40", "0.1");
+  for (const { at: [x, y], z, supposed } of drains) out.push("0", "CIRCLE", "8", supposed ? "DESAGUES_POSIBLES" : "DESAGUES", "62", supposed ? "8" : "4", "10", at(x), "20", at(y), "30", at(z), "40", "0.1");
   return [...out, "0", "ENDSEC", "0", "EOF", ""].join("\r\n");
 }

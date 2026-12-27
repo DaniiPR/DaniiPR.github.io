@@ -1,6 +1,6 @@
 // El plano del techo en PDF, a escala: una hoja con las medidas de cada lado sobre la ortofoto y otra con el relieve y el agua. Sin DOM.
 import { createPdf, textWidth } from "./pdf.js?v=20261227g";
-import { fallOf } from "./roof-relief.js?v=20261227i";
+import { fallOf } from "./roof-relief.js?v=20261227j";
 
 const PAPERS = { carta: [215.9, 279.4], tabloide: [279.4, 431.8] };
 const SCALES = [20, 25, 40, 50, 75, 100, 125, 150, 200, 250, 300, 400, 500, 750, 1000];
@@ -28,6 +28,9 @@ export function lengthText(metres, feet = false) {
 export const areaText = (m2, feet = false) => (feet ? decimals(m2 / FOOT ** 2, 0) + " p²" : decimals(m2, 1) + " m²");
 export const waterText = (litres) => decimals(litres, 0) + " L (" + decimals(litres / 3.785412, 0) + "\u00a0gal)";
 export const depthText = (m, feet = false) => (feet ? decimals(m / 0.0254, 1) + '"' : decimals(m * 100, 1) + " cm");
+
+/** Lo que se dice de las áreas (su número, desde 0) que necesitan un desagüe y no tienen por dónde sacarlo. */
+export const noDrain = (areas) => (areas.length === 1 ? "Área " : "Áreas ") + areas.map((k) => k + 1).sort((a, b) => a - b).join(", ") + ": sin desagüe marcado ni pretil que dé afuera. Marca el que tenga.";
 
 /** La hoja más chica y la escala más grande en que cabe lo que mide `box`. */
 export function paperFor([x0, y0, x1, y1]) {
@@ -237,7 +240,8 @@ export function roofPlan({ outlines, photo = null, relief = null, title, notes =
     water.ponds.slice(0, 12).forEach((p, i) => say(i + 1 + ". " + depthText(p.deep, feet) + " de hondo, " + areaText(p.size, feet) + ", " + waterText(p.litres) + (p.sure ? "" : ". Dudoso"), { indent: 2 }));
     skip(1.5);
     if (water.drains.some((d) => !d.supposed)) say("Círculo lleno: desagüe marcado.");
-    if (water.drains.some((d) => d.supposed)) say("Círculo vacío: desagüe supuesto junto al pretil, porque en esa área no se marcó ninguno. Si ahí no hay, se queda más agua.");
+    if (water.drains.some((d) => d.supposed)) say("Círculo vacío: posible desagüe por el pretil, supuesto porque en esa área no se marcó ninguno. Confirma en la obra que se puede.");
+    if (water.unknown.length) say(noDrain(water.unknown));
     if (water.ponds.some((p) => !p.sure)) say("Dudoso: desaparece si el modelo está inclinado 2 mm por metro.");
     skip(3);
     for (const n of notes) say(n, { size: 2.5, color: "#5b6773" });
