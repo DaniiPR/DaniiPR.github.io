@@ -4,7 +4,7 @@ import { OrbitControls, PerspectiveCamera } from "./vendor/three-lite.js?v=188";
 import { droppedFiles } from "./dropped.js?v=20261226j";
 import { isPhoto, withoutCopies } from "./gcp-photos.js?v=20261227g";
 import { folderOf, inOrder } from "./photo-folders.js?v=20261226j";
-import { ALIGNING, placePhotos } from "./photos-model.js?v=20261227h";
+import { ALIGNING, placePhotos } from "./photos-model.js?v=20261227i";
 import { screenCamera } from "./splat-job.js?v=20261226g";
 
 const $ = (id) => document.getElementById(id);

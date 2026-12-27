@@ -203,3 +203,18 @@ test("si a la vuelta le falta la recta de un lado entero, no se cierra con las o
   assert.equal(sidesOf(ring, { cell, x0: 0, y0: 0 }, lines).length, 4);
   assert.deepEqual(sidesOf(ring, { cell, x0: 0, y0: 0 }, lines.slice(0, 3)), []);
 });
+
+test("si el modelo se acaba a mitad de un techo, el edificio sale con su borde medido y no se pierde", () => {
+  // Techo de 6 m de fondo; por la derecha no hay modelo desde una línea ondulada, y de ahí no sale ninguna recta.
+  const [cell, w, h] = [0.04, 450, 300];
+  const grid = { w, h, cell, x0: -7, y0: -6, z: new Float32Array(w * h) };
+  for (let i = 0; i < grid.z.length; i += 1) {
+    const [x, y] = [grid.x0 + ((i % w) + 0.5) * cell, grid.y0 + (Math.floor(i / w) + 0.5) * cell];
+    const inside = Math.abs(y) < 3 && x > -4;
+    grid.z[i] = inside && x < 3 + 0.5 * Math.sin(y * 4) ? 3 : inside && x < 4 ? NaN : 0;
+  }
+  const { buildings, areas } = roofOutlines(grid);
+  assert.equal(buildings.length, 1);
+  near(buildings[0].size, 7 * 6, 1, "el edificio");
+  near(areas[0].size, 7 * 6, 1, "el área");
+});
