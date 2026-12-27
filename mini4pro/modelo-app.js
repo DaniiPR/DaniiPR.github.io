@@ -160,7 +160,7 @@ const handlers = {
 /** Hace el modelo con `photos`, o con `part` ({again, area}) solo una parte del que ya se hizo. */
 async function make3d(photos, part = null) {
   if (busy) return;
-  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261226f");
+  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261227a");
   if (!part && photos.length < LEAST_PHOTOS) return toast("Escoge todas las fotos del vuelo: con menos de " + LEAST_PHOTOS + " no sale un modelo.");
   photos?.sort((a, b) => a.name.localeCompare(b.name, "en"));
   const name = part ? baseName().replace(/-casa$/, "") + "-casa" : "modelo-" + photos[0].name.replace(/\.[^.]*$/, "");
