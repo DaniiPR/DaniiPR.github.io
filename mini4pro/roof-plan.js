@@ -1,6 +1,6 @@
 // El plano del techo en PDF, a escala: una hoja con las medidas de cada lado sobre la ortofoto y otra con el relieve y el agua. Sin DOM.
 import { createPdf, textWidth } from "./pdf.js?v=20261227g";
-import { fallOf } from "./roof-relief.js?v=20261227g";
+import { fallOf } from "./roof-relief.js?v=20261227h";
 
 const PAPERS = { carta: [215.9, 279.4], tabloide: [279.4, 431.8] };
 const SCALES = [20, 25, 40, 50, 75, 100, 125, 150, 200, 250, 300, 400, 500, 750, 1000];
@@ -237,7 +237,7 @@ export function roofPlan({ outlines, photo = null, relief = null, title, notes =
     water.ponds.slice(0, 12).forEach((p, i) => say(i + 1 + ". " + depthText(p.deep, feet) + " de hondo, " + areaText(p.size, feet) + ", " + waterText(p.litres) + (p.sure ? "" : ". Dudoso"), { indent: 2 }));
     skip(1.5);
     if (water.drains.some((d) => !d.supposed)) say("Círculo lleno: desagüe marcado.");
-    if (water.drains.some((d) => d.supposed)) say("Círculo vacío: desagüe supuesto donde más se junta el agua, porque en esa área no se marcó ninguno.");
+    if (water.drains.some((d) => d.supposed)) say("Círculo vacío: desagüe supuesto junto al pretil, porque en esa área no se marcó ninguno. Si ahí no hay, se queda más agua.");
     if (water.ponds.some((p) => !p.sure)) say("Dudoso: desaparece si el modelo está inclinado 2 mm por metro.");
     skip(3);
     for (const n of notes) say(n, { size: 2.5, color: "#5b6773" });

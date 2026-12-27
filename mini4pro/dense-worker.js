@@ -3,9 +3,10 @@
 import { openGpu } from "./bvh-gpu.js?v=20261227f";
 import { createStereo } from "./dense-gpu.js?v=20261227f";
 import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, within } from "./dense.js?v=20261227f";
-import { bricksOf, closeBlocks, evenRoofs, fillTop, floorsOf, padded, press, roofsOf, shaded, siteOf, topOf } from "./dense-mesh.js?v=20261227f";
+import { bricksOf, closeBlocks, evenRoofs, fillTop, floorsOf, padded, press, roofsOf, shaded, siteOf, standing, topOf } from "./dense-mesh.js?v=20261227h";
 import { BEST, createPainter } from "./paint-gpu.js?v=20261227f";
 import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261227f";
+import { heightGrid } from "./roof-outline.js?v=20261227h";
 import { smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261227f";
 import { addThin, THIN } from "./dense-thin.js?v=20261227f";
 import { writeGlb } from "./glb.js?v=20261227f";
@@ -40,7 +41,7 @@ async function eachPhoto(files, size, use) {
 /** Saca la superficie de todos los bloques, repartidos entre varios hilos, y la junta en una sola malla. */
 async function surface(field, blocks, voxel) {
   const threads = Math.max(1, (navigator.hardwareConcurrency || 4) - 1);
-  const pool = Array.from({ length: threads }, () => new Worker(new URL("./dense-surface.js?v=20261227f", import.meta.url), { type: "module" }));
+  const pool = Array.from({ length: threads }, () => new Worker(new URL("./dense-surface.js?v=20261227h", import.meta.url), { type: "module" }));
   const parts = new Array(blocks.length);
   let next = 0;
   let done = 0;
@@ -236,7 +237,7 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   if (area) for (let c = 0; c < site.length; c += 1) if (site[c] && !inside(field.origin[0] + (c % top.w) * voxel, field.origin[1] + Math.floor(c / top.w) * voxel)) site[c] = 0;
   const roofs = roofsOf(field, blocks, top, voxel);
   const floors = floorsOf(field, blocks, top, voxel, roofs);
-  const filled = fillTop(top, voxel, floors, roofs);
+  const filled = fillTop(top, voxel, floors, roofs, standing(field, blocks));
   const shade = shaded(filled, top.w, top.h, voxel, 0.8, 1.5);
   const pressed = evenRoofs({ roofs, floors, fill: filled.fill, shade }, top.w, top.h, voxel);
   closeBlocks(field, blocks, filled, site, top.w, floors, roofs);
@@ -248,6 +249,10 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   let mesh = await surface(field, blocks, voxel);
   blocks.length = 0;
   lap("surface");
+  // Al aligerarla, la malla queda en triángulos grandes que en un techo plano suben o bajan hasta medio centímetro: el relieve sale de aquí.
+  const tops = heightGrid(mesh, { cell: voxel, box: [0, 0, top.w * voxel, top.h * voxel] });
+  for (let i = 0; i < tops.z.length; i += 1) tops.z[i] += field.origin[2];
+  lap("tops");
   say("Aligerando la malla", 0.67);
   await MeshoptSimplifier.ready;
   const lighter = (most) => {
@@ -317,7 +322,7 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   };
   const blob = writeGlb(model, [{ name: "Modelo", triangles: Uint32Array.from({ length: triangles }, (_, i) => i) }]);
   lap("total");
-  self.postMessage({ type: "done", blob, info: { speed: one, triangles, photos: use.length, voxel, width, charts: plan.charts, scale: plan.scale, atlas: plan.size, bricks: field.list.length, thin: pieces, posts, times, gpu: gpu.name } });
+  self.postMessage({ type: "done", blob, tops: { ...tops, x0: field.origin[0], y0: field.origin[1] }, info: { speed: one, triangles, photos: use.length, voxel, width, charts: plan.charts, scale: plan.scale, atlas: plan.size, bricks: field.list.length, thin: pieces, posts, times, gpu: gpu.name } });
 }
 
 self.addEventListener("message", ({ data }) => {

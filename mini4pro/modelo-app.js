@@ -3,11 +3,12 @@
 import { EVERYTHING, firstBox, outlineOf, squareMetres } from "./cloud-area.js?v=20261227f";
 import { metresPerDegree } from "./geodesy.js?v=20261227g";
 import { areaOf3d, crossed, lineOf } from "./roof-measure.js?v=20261227g";
-import { areaText, depthText, lengthText, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261227g";
-import { fallOf, spans } from "./roof-relief.js?v=20261227g";
-import { createModelView } from "./modelo-view.js?v=20261227g";
+import { areaText, depthText, lengthText, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261227h";
+import { fallOf, spans } from "./roof-relief.js?v=20261227h";
+import { createModelView } from "./modelo-view.js?v=20261227h";
 import { droppedFiles } from "./dropped.js?v=20261226j";
 import { folderOf, foldersOf, inOrder } from "./photo-folders.js?v=20261226j";
+import { TOOLS, factsText, retouch } from "./retouch.js?v=20261227h";
 import { MONTHS } from "./shade.js?v=20261227f";
 
 const $ = (id) => document.getElementById(id);
@@ -61,6 +62,8 @@ let saidBefore = "";
 let zone = null;
 /** El dibujo de esa nube. */
 let picker = null;
+/** El modelo que se abre es el mismo retocado, o el de antes: se mira desde el mismo sitio, para comparar. */
+let stay = false;
 /** Triángulos de la casa sola: los que deja Metashape en alta. */
 const LOT_FACES = 1500000;
 
@@ -102,7 +105,9 @@ function refresh() {
   $("zone-undo").hidden = zone?.area.kind !== "corners";
   $("zone-undo").disabled = !zone?.area.points?.length;
   $("calculate").disabled = $("outline-button").disabled = Boolean(busy) || !chosen.size || Boolean(zone);
-  $("maps").hidden = !opened || away;
+  $("maps").hidden = $("retouch").hidden = !opened || away;
+  $("retouch-go").disabled = $("retouch-undo").disabled = $("retouch-save").disabled = Boolean(busy);
+  $("retouch-undo").hidden = $("retouch-save").hidden = !file?.before;
   $("ortho-save").disabled = $("heights-save").disabled = $("outline-save").disabled = $("sheet-save").disabled = Boolean(busy);
   $("roof-tools").hidden = !outlines;
   $("measure-button").hidden = Boolean(measuring);
@@ -118,7 +123,7 @@ function refresh() {
 }
 
 function start() {
-  worker = new Worker("modelo-worker.js?v=20261227g", { type: "module" });
+  worker = new Worker("modelo-worker.js?v=20261227h", { type: "module" });
   worker.addEventListener("message", ({ data }) => handlers[data.type](data));
   worker.addEventListener("error", (e) => handlers.error({ during: busy, message: e.message || "La página no pudo cargar su cálculo. Recárgala." }));
 }
@@ -132,7 +137,54 @@ function open(next) {
   $("results").hidden = true;
   $("step-model").classList.remove("error");
   setBusy("open", "Abriendo " + file.name);
-  worker.postMessage({ type: "open", file });
+  worker.postMessage({ type: "open", file, tops: file.tops });
+}
+
+// ---------- Los retoques de la malla ----------
+
+/** Cuenta lo que tiene la malla cuando se abre el panel, no antes: tarda alrededor de un segundo. */
+async function showFacts() {
+  const mine = file;
+  $("retouch-facts").textContent = mine.facts ? factsText(mine.facts) : "Contando lo que tiene la malla…";
+  if (mine.facts || !$("retouch").open) return;
+  try {
+    mine.facts = (await retouch(mine)).facts;
+    if (mine === file) showFacts();
+  } catch (error) {
+    console.error(error);
+    if (mine === file) $("retouch-facts").textContent = "No se pudo revisar la malla. " + error.message;
+  }
+}
+
+function chooseTool() {
+  const { ask, choices, usual, help } = TOOLS[$("retouch-tool").value];
+  $("retouch-ask").textContent = ask;
+  $("retouch-help").textContent = help;
+  $("retouch-amount").replaceChildren(...choices.map(([value, text]) => new Option(text, value, value === usual, value === usual)));
+}
+
+/** Abre el mismo modelo, retocado o como estaba antes. Lo que se sacó de él, como los contornos, hay que sacarlo otra vez. */
+function reopen(next, said) {
+  const lost = outlines || result;
+  stay = true;
+  open(next);
+  toast(said + (lost ? " Saca otra vez los contornos y la sombra." : ""));
+}
+
+async function applyTool() {
+  if (busy) return;
+  const [from, tool] = [file, $("retouch-tool").value];
+  setBusy("retouch", TOOLS[tool].name);
+  try {
+    const done = await retouch(from, tool, Number($("retouch-amount").value), (part) => setBusy("retouch", TOOLS[tool].name + " (" + Math.round(part * 100) + " %)"));
+    setBusy(null);
+    if (!done.blob) return toast(done.why || "No hay nada que cambiar con esa medida.");
+    const { made, again, origin, tops, whole } = from;
+    reopen(Object.assign(new File([done.blob], from.name, { type: "model/gltf-binary" }), { made, again, origin, tops, whole, facts: done.facts, before: from }), done.said);
+  } catch (error) {
+    console.error(error);
+    handlers.error({ during: "retouch", message: error.message });
+  }
 }
 
 const handlers = {
@@ -150,8 +202,9 @@ const handlers = {
     try {
       view ??= createModelView($("stage"), { onPick: pick, onMove: placeLabels });
       view.resize();
-      await view.show(data);
-      setView("top");
+      await view.show(data, stay);
+      if (!stay) setView("top");
+      stay = false;
     } catch (error) {
       console.error(error);
       return handlers.error({ during: "open", message: "Este navegador no pudo dibujar el modelo en 3D." });
@@ -159,6 +212,7 @@ const handlers = {
     chosen = new Set(data.suggested);
     setBusy(null);
     showRoofs();
+    showFacts();
   },
   calculated(data) {
     result = data;
@@ -275,7 +329,7 @@ async function making3d(start) {
 /** Hace el modelo con `photos` o, si ya están alineadas, con `again`. `area` y `faces`: ver modelFromPhotos. Dice si salió. */
 async function make3d({ photos = null, again = null, area, faces, name, whole = null }) {
   if (busy) return false;
-  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261227g");
+  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261227h");
   if (photos && !enough(photos, LEAST_PHOTOS)) return false;
   const started = performance.now();
   const out = await making3d((onProgress) => modelFromPhotos(photos, { onProgress, again, area, faces }));
@@ -285,6 +339,7 @@ async function make3d({ photos = null, again = null, area, faces, name, whole = 
   next.made = "Hecho con " + out.used + " de " + out.total + " fotos en " + (time < 90 ? number(time, 0) + " s." : number(time / 60) + " min.") + (area ? " Solo el área escogida: para la sombra de lo que hay alrededor hace falta el modelo entero." : "") + " La escala es la del GPS del dron.";
   next.again = out.again;
   next.origin = out.origin;
+  next.tops = out.tops;
   next.whole = whole;
   $("latitude").value = out.latitude.toFixed(1);
   if (!whole) setBasket([]);
@@ -527,7 +582,7 @@ function roofNote() {
   if (mode === "relief") return "Más oscuro es más bajo, en cada área por separado. Una curva cada " + deep(contours.step) + ". Los desniveles de menos de 1 cm pueden ser del modelo.";
   const supposed = water.drains.filter((d) => d.supposed).length;
   const found = water.ponds.length ? "Se quedan unos " + waterText(water.litres) + " en " + size(water.size) + ". " : "No se queda agua de más de 1 cm de hondo. ";
-  return found + "Toca el techo donde hay un desagüe para ponerlo, o tócalo otra vez para quitarlo." + (supposed ? " Un círculo partido es un desagüe supuesto donde más se junta el agua, porque en esa área no has marcado ninguno." : "");
+  return found + "Toca el techo donde hay un desagüe para ponerlo, o tócalo otra vez para quitarlo." + (supposed ? " Un círculo partido es un desagüe supuesto, porque en esa área no has marcado ninguno: si ahí no hay, se queda más agua." : "");
 }
 
 function showOutlines() {
@@ -802,6 +857,7 @@ function measure(kind) {
 // ---------- Archivos ----------
 
 const baseName = () => (file?.name ?? "modelo").replace(/\.glb$/i, "");
+const wholeName = () => baseName() + (file.before ? "-retocado" : "") + ".glb";
 
 function download(blob, name) {
   const a = document.createElement("a");
@@ -959,7 +1015,7 @@ $("make-button").addEventListener("click", () => {
 });
 $("area-first").addEventListener("click", async () => {
   const photos = basket.map((p) => p.file);
-  const { ALIGNING, LEAST_PHOTOS, placePhotos } = await import("./photos-model.js?v=20261227g");
+  const { ALIGNING, LEAST_PHOTOS, placePhotos } = await import("./photos-model.js?v=20261227h");
   if (busy || !enough(photos, LEAST_PHOTOS)) return;
   const placed = await making3d((onProgress) => placePhotos(photos, { onProgress: (text, part) => onProgress(text, part / ALIGNING) }));
   if (placed) openZone({ placed, area: houseIn(placed), name: nameFor(photos), whole: null });
@@ -971,11 +1027,18 @@ $("make-cancel").addEventListener("click", () => {
 });
 $("keep-model").addEventListener("click", () => {
   const limit = Number($("keep-limit").value);
-  if (!limit || limit >= opened.triangles) return download(file, file.name);
+  if (!limit || limit >= opened.triangles) return download(file, wholeName());
   setBusy("save", "Aligerando el modelo");
   worker.postMessage({ type: "lighten", limit });
 });
 $("whole-button").addEventListener("click", () => open(file.whole));
+$("retouch-tool").replaceChildren(...Object.entries(TOOLS).map(([key, { name }]) => new Option(name, key)));
+chooseTool();
+$("retouch-tool").addEventListener("change", chooseTool);
+$("retouch").addEventListener("toggle", () => file && showFacts());
+$("retouch-go").addEventListener("click", applyTool);
+$("retouch-undo").addEventListener("click", () => !busy && reopen(file.before, "Se deshizo el último retoque."));
+$("retouch-save").addEventListener("click", () => download(file, wholeName()));
 $("splat-button").addEventListener("click", () => {
   const { job } = file.again;
   const page = window.open("splat.html#modelo");

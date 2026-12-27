@@ -212,13 +212,29 @@ export function roofsOf(field, blocks, { w, h }, voxel, least = 1) {
   return out;
 }
 
+/** Cuántas celdas macizas se midieron en cada columna, de lo más alto hacia abajo: un cable tiene unas pocas; una verja, casi todas. */
+export function standing(field, blocks) {
+  const [nx, ny] = field.size;
+  const w = nx * N;
+  const out = new Uint16Array(w * ny * N);
+  field.list.forEach(([i, j], b) => {
+    const block = blocks[b];
+    for (let e = 0; e < block.length; e += N * N) {
+      for (let y = 0, c = e; y < N; y += 1) {
+        for (let x = 0, cell = (j * N + y) * w + i * N; x < N; x += 1, c += 1, cell += 1) if (block[c] <= 0 && block[c] !== UNSEEN) out[cell] += 1;
+      }
+    }
+  });
+  return out;
+}
+
 /**
  * Rellena lo que ninguna foto vio: pegado a una pared se queda al nivel de lo más bajo del borde. En celdas. `floors` y `roofs`, lo
  * de `floorsOf` y `roofsOf`: con ellos, una palma encima del techo no cuenta como techo. Da {fill, holes, bare}; de cada hueco del
  * techo, {c, level, open}: la celda, a qué altura va el techo y si por debajo se puede pasar, como en una marquesina. `bare` es como
- * `fill`, sin las copas.
+ * `fill`, sin las copas. `stand`, lo de `standing`: sin eso, una verja angosta se toma por un cable y le quedan huecos.
  */
-export function fillTop({ top, w, h }, voxel, floors = null, roofs = null) {
+export function fillTop({ top, w, h }, voxel, floors = null, roofs = null, stand = null) {
   const cells = (m) => Math.max(1, Math.round(m / voxel));
   const out = Float32Array.from(top);
   // Lo que se vería sin las copas de los árboles.
@@ -285,6 +301,28 @@ export function fillTop({ top, w, h }, voxel, floors = null, roofs = null) {
     if (Math.max(x1 - x0, y1 - y0) * voxel > 1) for (const c of group) cable[c] = 1;
   }
   const base = nearest(dilate(cable, w, h, 1).map((v, c) => v & (1 - cable[c])), w, h, cable);
+  if (stand) {
+    // Una verja también es larga y angosta, pero cerca de cada punto se midió buena parte de su altura.
+    const tall = maximumDisk(Float32Array.from(stand), w, h, cells(0.15));
+    const [reach, step] = [cells(0.5), cells(0.06)];
+    const wall = [];
+    for (let c = 0; c < out.length; c += 1) {
+      if (!cable[c] || base[c] < 0) continue;
+      const [x, y] = [c % w, Math.floor(c / w)];
+      let [seen, all] = [0, 0];
+      for (let v = Math.max(0, y - reach); v <= Math.min(h - 1, y + reach); v += step) {
+        for (let u = Math.max(0, x - reach); u <= Math.min(w - 1, x + reach); u += step) {
+          const o = v * w + u;
+          if (!cable[o] || base[o] < 0) continue;
+          const drop = out[o] - out[base[o]];
+          seen += Math.min(tall[o], drop);
+          all += drop;
+        }
+      }
+      if (seen > 0.5 * all) wall.push(c);
+    }
+    for (const c of wall) cable[c] = 0;
+  }
   for (let c = 0; c < out.length; c += 1) if (cable[c] && base[c] >= 0) out[c] = out[base[c]];
   return { fill: out, holes, bare };
 }

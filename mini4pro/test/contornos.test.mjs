@@ -1,6 +1,7 @@
 // Los contornos del techo: una casa inventada con pretil, dos niveles, un tanque y una palma encima de la orilla.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { settle, sidesOf } from "../roof-lines.js";
 import { areaOf, heightGrid, outlinesDxf, rings, roofOutlines, straighten } from "../roof-outline.js";
 
 const TURN = 0.06;
@@ -162,4 +163,43 @@ test("el DXF trae cada contorno en su capa y las medidas de los lados", () => {
   assert.equal(dxf.split("POLYLINE\r\n8\r\nAREA_PLANA").length - 1, 2);
   assert.equal(dxf.split("POLYLINE\r\n8\r\nEQUIPOS").length - 1, 1);
   assert.match(dxf, /MEDIDAS_EXTERIOR(\r\n[^\r]*)*?\r\n1\r\n(17\.0|16\.9)\d/);
+});
+
+test('dos lados casi paralelos hacen un escalón en su esquina, nunca un pico lejos de la casa',()=>{
+  const line=(x,y,angle)=>({center:[x,y],angle});
+  // El lado de abajo son dos rectas a 1.5° una de la otra; la segunda se ve 10 cm más afuera.
+  const [first,second]=[line(2.5,0,0),line(7.5,0,.026)],right=line(10,3,Math.PI/2),top=line(5,6,0),left=line(0,3,Math.PI/2);
+  const square=[[0,0],[5,0],[10,0],[10,6],[0,6]],lines=[first,second,right,top,left];
+  const sides=lines.map((l,i)=>({line:l,a:square[i],b:square[(i+1)%5]}));
+  const found=settle(sides,([x,y])=>y<1&&x>5.1&&x<9.9?.1:0);
+  assert.equal(found.length,6);
+  for(const {a,b} of found)for(const [x,y] of [a,b])assert.ok(x>-.3&&x<10.3&&y>-.5&&y<6.3,`${x}, ${y}`);
+  found.forEach((s,i)=>assert.deepEqual(s.b,found[(i+1)%found.length].a));
+  assert.equal(found.filter(s=>!s.seen).length,1);
+});
+
+test('un lado largo no se pierde cuando junto a su esquina hay un pedacito de otra recta',()=>{
+  // El borde de abajo va por la primera recta; a 8 cm de la esquina, una celda queda sobre la segunda, que va 2 cm más arriba.
+  const cell=.02,[wide,high]=[300,200],line=(x,y,angle)=>({center:[x,y],angle});
+  const lines=[line(3,0,0),line(3,.02,0),line(6,2,Math.PI/2),line(3,4,0),line(0,2,Math.PI/2)],ring=[];
+  for(let x=0;x<wide;x++)ring.push([x,x===4||x===5?1:0]);
+  for(let y=0;y<high;y++)ring.push([wide,y]);
+  for(let x=wide;x>0;x--)ring.push([x,high]);
+  for(let y=high;y>0;y--)ring.push([0,y]);
+  const sides=sidesOf(ring,{cell,x0:0,y0:0},lines);
+  assert.deepEqual(sides.map(s=>lines.indexOf(s.line)).sort(),[0,2,3,4]);
+  const {a,b}=sides.find(s=>s.line===lines[0]);assert.ok(Math.abs(Math.hypot(b[0]-a[0],b[1]-a[1])-6)<.05);
+});
+
+test("si a la vuelta le falta la recta de un lado entero, no se cierra con las otras", () => {
+  const cell = 0.02;
+  const line = (x, y, angle) => ({ center: [x, y], angle });
+  const ring = [];
+  for (let x = 0; x < 300; x += 1) ring.push([x, 0]);
+  for (let y = 0; y < 200; y += 1) ring.push([300, y]);
+  for (let x = 300; x > 0; x -= 1) ring.push([x, 200]);
+  for (let y = 200; y > 0; y -= 1) ring.push([0, y]);
+  const lines = [line(3, 0, 0), line(6, 2, Math.PI / 2), line(3, 4, 0), line(0, 2, Math.PI / 2)];
+  assert.equal(sidesOf(ring, { cell, x0: 0, y0: 0 }, lines).length, 4);
+  assert.deepEqual(sidesOf(ring, { cell, x0: 0, y0: 0 }, lines.slice(0, 3)), []);
 });

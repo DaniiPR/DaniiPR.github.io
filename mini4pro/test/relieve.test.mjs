@@ -57,6 +57,28 @@ test("un desagüe en el bajío lo vacía, y uno solo lejos deja el resto lleno h
   assert.ok(waterOf(relief, areas, { drains: [[30, 30]] }).drains[0].supposed);
 });
 
+test("un techo que baja hacia dos lados lleva dos desagües supuestos, uno en cada bajo", () => {
+  const { grid, areas, buildings } = roof({ dip: [40, 0] });
+  // Una loma en el medio: a cada lado se juntarían 7 cm, aunque el otro se vacíe.
+  grid.z = grid.z.map((v, i) => (v < 3.3 ? 3.07 - 0.014 * Math.abs(grid.x0 + ((i % grid.w) + 0.5) * grid.cell) : v));
+  areas[0].plane = { a: 0, b: 0, c: 3.035 };
+  const { drains, ponds } = waterOf(reliefOf(grid, { areas, buildings }), areas);
+  assert.equal(drains.length, 2, JSON.stringify(drains));
+  assert.ok(drains.every((d) => d.supposed && Math.abs(d.at[0]) > 4.7) && drains[0].at[0] * drains[1].at[0] < 0, JSON.stringify(drains));
+  assert.equal(ponds.length, 0, JSON.stringify(ponds));
+});
+
+test("el relieve sale del mapa completo, menos donde encima hay otra cosa", () => {
+  const { grid, areas, buildings } = roof({ dip: [40, 0] });
+  const plain = reliefOf(grid, { areas, buildings });
+  // El completo: 1 cm más alto en todas partes, y una copa encima de una esquina.
+  const full = { ...grid, z: grid.z.map((v, i) => v + (grid.x0 + (i % grid.w) * grid.cell > 3 && Math.floor(i / grid.w) * grid.cell > 5 ? 2 : 0.01)) };
+  const fine = reliefOf(grid, { areas, buildings }, { full });
+  const at = (r, x, y) => r.z[Math.floor((y - r.y0) / r.cell) * r.w + Math.floor((x - r.x0) / r.cell)];
+  near(at(fine, -2, 0) - at(plain, -2, 0), 0.01, 1e-3, "sin nada encima");
+  near(at(fine, 4, 2) - at(plain, 4, 2), 0, 1e-3, "debajo de la copa");
+});
+
 test("por una orilla sin pretil el agua cae y no hace falta desagüe", () => {
   const { grid, areas, buildings } = roof({ open: true, dip: [40, 0] });
   const water = waterOf(reliefOf(grid, { areas, buildings }), areas);

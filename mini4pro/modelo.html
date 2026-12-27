@@ -22,7 +22,7 @@
     <link rel="stylesheet" href="styles.css?v=20261226a" />
     <link rel="stylesheet" href="ppk.css?v=20261226a" />
     <link rel="stylesheet" href="gcp.css?v=20261226d" />
-    <link rel="stylesheet" href="modelo.css?v=20261227g" />
+    <link rel="stylesheet" href="modelo.css?v=20261227h" />
   </head>
   <body class="ppk-page gcp-page modelo-page">
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -107,6 +107,24 @@
                   <button id="heights-save" class="button outline small" type="button">Bajar alturas (DEM)</button>
                 </div>
               </div>
+              <details id="retouch" class="modelo-retouch" hidden>
+                <summary>Retocar la malla</summary>
+                <p class="ppk-step-status" id="retouch-facts" role="status"></p>
+                <label class="field">
+                  <span>Herramienta</span>
+                  <div class="select-box gcp-select"><select id="retouch-tool"></select></div>
+                </label>
+                <label class="field">
+                  <span id="retouch-ask"></span>
+                  <div class="select-box gcp-select"><select id="retouch-amount"></select></div>
+                </label>
+                <p class="ppk-step-status" id="retouch-help"></p>
+                <div class="gcp-step-buttons">
+                  <button id="retouch-go" class="button primary small" type="button">Aplicar</button>
+                  <button id="retouch-undo" class="button outline small" type="button">Deshacer</button>
+                  <button id="retouch-save" class="button outline small" type="button">Bajar el GLB</button>
+                </div>
+              </details>
             </div>
             <input id="model-file" type="file" accept=".glb,model/gltf-binary" hidden />
             <input id="photos-file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" multiple hidden />
@@ -237,6 +255,6 @@
     <div id="toast" class="toast gcp-toast" role="status" hidden><span id="toast-text"></span></div>
     <div id="drop-veil" class="gcp-veil" hidden>Suelta el modelo o las fotos</div>
 
-    <script type="module" src="modelo-app.js?v=20261227g"></script>
+    <script type="module" src="modelo-app.js?v=20261227h"></script>
   </body>
 </html>

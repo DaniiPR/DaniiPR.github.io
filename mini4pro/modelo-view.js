@@ -167,7 +167,8 @@ export function createModelView(box, { onPick, onMove }) {
     return Math.min(most, own && !(navigator.deviceMemory < 8) ? 16384 : 8192);
   }
 
-  async function show(next) {
+  /** Enseña un modelo. `stay`: desde donde ya se estaba mirando, para comparar. */
+  async function show(next, stay = false) {
     clear();
     for (const t of textures) t?.dispose();
     overTexture?.dispose();
@@ -197,7 +198,7 @@ export function createModelView(box, { onPick, onMove }) {
     const uv = new BufferAttribute(next.uv, 2);
     shared = next.parts.map((p) => ({ position, uv, part: p }));
     paint(null, []);
-    fromAbove();
+    if (!stay) fromAbove();
   }
 
   /** Reparte los triángulos por objeto. `label` por triángulo, `colors[id]` = color de cada objeto. */

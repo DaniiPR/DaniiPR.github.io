@@ -92,8 +92,10 @@ una mata lo mira por debajo y, si no se ve, lo dice. Da un DXF en metros con las
 De ahí salen tres vistas del techo (`roof-relief.js`, sin DOM). «Contornos» enseña lo que mide cada lado. «Relieve» pinta cada área de
 lo más bajo a lo más alto, con curvas de nivel desde cada centímetro. «Agua» llena el techo hasta donde el agua encuentra salida y
 dice de cada charco lo hondo, los metros cuadrados y los litros. Los desagües se marcan tocando el techo; si un área con pretil no
-tiene ninguno, supone uno donde más se junta el agua y lo dice. Un charco sale como dudoso si desaparece con el modelo inclinado 2 mm
-por metro. Lo que tapa una mata se supone parejo.
+tiene ninguno, supone uno en la orilla, donde deje menos agua, y otro en cada sitio que siga con más de 3 cm, y lo dice. Un charco sale como dudoso si desaparece con el modelo inclinado 2 mm
+por metro. Lo que tapa una mata se supone parejo. Con un modelo hecho en la página, las alturas salen de la superficie antes de aligerarla:
+los triángulos grandes de la malla final suben o bajan un techo plano hasta medio centímetro. Hecho dos veces, cada vez con la mitad de
+las fotos, el mismo techo se repite a unos 3 mm: los charcos caen en el mismo sitio, pero los litros son aproximados.
 
 «Plano en PDF» (`roof-plan.js`, `pdf.js`) da dos hojas a escala, en carta o tabloide, en metros o en pies y pulgadas: los contornos con
 sus medidas sobre la ortofoto, y el relieve con el agua. El DXF lleva lo mismo en capas: `BORDE_EXTERIOR`, `AREA_PLANA`, `EQUIPOS`,
@@ -101,6 +103,11 @@ sus medidas sobre la ortofoto, y el relieve con el agua. El DXF lleva lo mismo e
 (`geotiff.js`). Hecho con las fotos del dron trae su sitio en el mapa, pero con el error del GPS: en tres trabajos quedó corrido entre
 0.6 y 3 m. «Medir» da distancias, áreas y volúmenes entre los puntos que se tocan (`roof-measure.js`); cerca de una esquina del
 contorno, el punto cae en ella.
+
+«Retocar la malla» (`retouch.js`, `mesh-tools.js` y `mesh-tools-worker.js`, en su propio hilo) cuenta triángulos, huecos y pedazos
+sueltos, y con cualquier GLB cierra huecos, suaviza sin mover ningún punto más de lo que se le diga, quita pedazos sueltos y reduce
+triángulos o textura. «Quitar sombras» (`unshade.js`, `unshade-gpu.js`, necesita WebGPU) busca dónde estaba el sol con las sombras que hay
+en la textura y las aclara, para que la ortofoto y el plano salgan parejos. Cada retoque se puede deshacer.
 
 Si no hay modelo, la página lo hace con las fotos del vuelo (`photos-model.js`), sin subirlas: se escogen fotos o carpetas, las
 que hagan falta (`photo-folders.js`), y se quita la que no sea de la casa antes de empezar. Si hay capturas de un video dándole la

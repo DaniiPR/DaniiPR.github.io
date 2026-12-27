@@ -76,7 +76,7 @@ export function placePhotos(files, { onProgress = () => {} } = {}) {
 }
 
 /**
- * {promise, stop()}. La promesa da {blob (GLB), info, origin ([lat, lon] de su punto 0, 0), latitude, used, total, again}, o null si se
+ * {promise, stop()}. La promesa da {blob (GLB), tops (sus alturas desde arriba, antes de aligerarlo: el mapa de roof-outline.js), info, origin ([lat, lon] de su punto 0, 0), latitude, used, total, again}, o null si se
  * detuvo. Con `again` (el de otra pasada) no hacen falta los archivos ni se alinea otra vez. `area`: el polígono [[x, y], ...] de lo único que se quiere, en los metros
  * del GLB; `faces`: cuántos triángulos.
  */
@@ -94,7 +94,7 @@ export function modelFromPhotos(files, { onProgress = () => {}, again = null, ar
     if (!placed || stopped) return null;
     const before = again ? 0 : ALIGNING;
     const made = new Promise((ok, no) => {
-      worker = new Worker(new URL("./dense-worker.js?v=20261227f", import.meta.url), { type: "module" });
+      worker = new Worker(new URL("./dense-worker.js?v=20261227h", import.meta.url), { type: "module" });
       worker.onmessage = ({ data }) => {
         if (data.type === "progress") onProgress(data.text, before + (1 - before) * data.part);
         else if (data.type === "error") no(new Error(data.message));
