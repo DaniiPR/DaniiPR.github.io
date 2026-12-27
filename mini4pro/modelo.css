@@ -61,6 +61,67 @@
   padding: 0 14px;
 }
 
+/* Lo que mide cada lado: más chico, para que no tape el plano. */
+.modelo-labels .modelo-size {
+  padding: 1px 5px;
+  border-width: 0 0 0 3px;
+  border-radius: 4px;
+  font-size: 11px;
+}
+
+.modelo-measure-button,
+.modelo-measure {
+  position: absolute;
+  z-index: 3;
+  top: 16px;
+  left: 16px;
+  border: none;
+  background: var(--panel-solid);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+
+.modelo-measure-button {
+  height: 38px;
+  padding: 0 18px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.modelo-measure {
+  width: 290px;
+  max-width: calc(100% - 32px);
+  padding: 10px 12px 12px;
+  border-radius: 16px;
+}
+
+.modelo-measured {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 12px;
+  margin: 10px 2px;
+  font-size: 13px;
+}
+
+.modelo-measured b {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.modelo-measured small {
+  grid-column: 1 / -1;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.modelo-units {
+  margin-top: 12px;
+}
+
 .modelo-tint {
   position: absolute;
   z-index: 3;
@@ -250,6 +311,19 @@
   .modelo-tools {
     top: 10px;
     right: 10px;
+  }
+
+  .modelo-measure-button,
+  .modelo-measure {
+    top: 10px;
+    left: 10px;
+  }
+
+  .modelo-measure {
+    top: 58px;
+    width: auto;
+    right: 10px;
+    max-width: none;
   }
 
   .modelo-tint {

@@ -3,7 +3,7 @@
 import { landmarksOf, PITCHES } from "./align-locate.js?v=20261227e";
 import { alike, anglesOf, firstLens, intersect, pairsOf, poseOf, probesOf, project, reachOf, trusted } from "./align.js?v=20261227e";
 import { levelOf, turned, uprightTurn } from "./level.js?v=20261227f";
-import { metresPerDegree } from "./geodesy.js?v=20261227f";
+import { metresPerDegree } from "./geodesy.js?v=20261227g";
 import { cardOver } from "./card-port.js?v=20261227e";
 
 /** Las fotos se alinean a este ancho o un poco más: con más píxeles se tarda mucho más y se gana poco. */
@@ -31,7 +31,7 @@ function createCrew(size, card = null) {
   const workers = [];
   let stopped = false;
   const start = async () => {
-    const worker = new Worker(new URL("./align-worker.js?v=20261227f", import.meta.url), { type: "module" });
+    const worker = new Worker(new URL("./align-worker.js?v=20261227g", import.meta.url), { type: "module" });
     workers.push(worker);
     if (await card?.ready) {
       const port = card.plug();

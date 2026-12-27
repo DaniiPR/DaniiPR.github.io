@@ -1,7 +1,11 @@
 // La página de la sombra del techo: abre un GLB o lo hace con las fotos (photos-model.js), entero o solo la casa; deja escoger los techos, calcula qué les da sombra en el año y da el modelo
 // partido en objetos. El trabajo pesado está en modelo-worker.js y el dibujo en modelo-view.js.
 import { EVERYTHING, firstBox, outlineOf, squareMetres } from "./cloud-area.js?v=20261227f";
-import { createModelView } from "./modelo-view.js?v=20261227f";
+import { metresPerDegree } from "./geodesy.js?v=20261227g";
+import { areaOf3d, crossed, lineOf } from "./roof-measure.js?v=20261227g";
+import { areaText, depthText, lengthText, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261227g";
+import { fallOf, spans } from "./roof-relief.js?v=20261227g";
+import { createModelView } from "./modelo-view.js?v=20261227g";
 import { droppedFiles } from "./dropped.js?v=20261226j";
 import { folderOf, foldersOf, inOrder } from "./photo-folders.js?v=20261226j";
 import { MONTHS } from "./shade.js?v=20261227f";
@@ -16,6 +20,13 @@ const EDGE = "#ff3b30";
 const HIDDEN = "#ffb3ae";
 const AREA = "#7fd4ff";
 const GEAR = "#ffb020";
+const CURVE = "#ffd9a0";
+const SHORE = "#0a4fd0";
+const DRAIN = "#00e5ff";
+const RULER = "#ffe600";
+/** De lo más bajo a lo más alto de un área, y de lo menos a lo más hondo de un charco. */
+const HEIGHTS = [[6, 38, 99], [33, 113, 181], [130, 188, 224], [240, 248, 255]];
+const DEPTHS = [[96, 178, 255], [20, 92, 224], [8, 32, 128]];
 const number = (v, d = 1) => v.toLocaleString("es-PR", { minimumFractionDigits: d, maximumFractionDigits: d });
 const short = (v) => (v < 0.05 ? "0" : number(v)) + " %";
 const percent = (v) => (v < 0.1 ? "menos de 0.1" : number(v)) + " %";
@@ -25,8 +36,19 @@ let view = null;
 let opened = null;
 let chosen = new Set();
 let result = null;
-/** Los contornos de los techos marcados: {areas, buildings, dxf}. */
+/** Los contornos de los techos marcados, con su relieve y su agua: {areas, buildings, relief, contours, water, shores, under, dxf}. */
 let outlines = null;
+/** Lo que se ve de ellos: "edges", "relief" o "water". */
+let mode = "edges";
+/** Los desagües que se han marcado, [[x, y], ...], y el número del último cálculo que se pidió. */
+let drains = [];
+let turn = 0;
+/** Lo que se está midiendo: {kind ("line" o "area"), points, volume, turn}. */
+let measuring = null;
+/** Si las medidas se dan en pies y pulgadas. */
+let feet = false;
+/** Los letreros que van sobre el modelo: [{text, color, at: [x, y, z], quiet (no se mueve: si no cabe, no sale)}]. */
+let tags = [];
 let file = null;
 let busy = null;
 let toastTimer = 0;
@@ -80,8 +102,12 @@ function refresh() {
   $("zone-undo").hidden = zone?.area.kind !== "corners";
   $("zone-undo").disabled = !zone?.area.points?.length;
   $("calculate").disabled = $("outline-button").disabled = Boolean(busy) || !chosen.size || Boolean(zone);
-  $("outline-save").disabled = Boolean(busy);
-  $("outline-save").hidden = $("outlines").hidden = !outlines;
+  $("maps").hidden = !opened || away;
+  $("ortho-save").disabled = $("heights-save").disabled = $("outline-save").disabled = $("sheet-save").disabled = Boolean(busy);
+  $("roof-tools").hidden = !outlines;
+  $("measure-button").hidden = Boolean(measuring);
+  $("measure").hidden = !measuring;
+  $("measure-undo").disabled = $("measure-clear").disabled = !measuring?.points.length;
   $("save-model").disabled = Boolean(busy) || !result;
   $("save-plan").disabled = Boolean(busy) || !result;
   $("step-roof").classList.toggle("waiting", !opened);
@@ -92,7 +118,7 @@ function refresh() {
 }
 
 function start() {
-  worker = new Worker("modelo-worker.js?v=20261227f", { type: "module" });
+  worker = new Worker("modelo-worker.js?v=20261227g", { type: "module" });
   worker.addEventListener("message", ({ data }) => handlers[data.type](data));
   worker.addEventListener("error", (e) => handlers.error({ during: busy, message: e.message || "La página no pudo cargar su cálculo. Recárgala." }));
 }
@@ -101,7 +127,7 @@ function open(next) {
   if (busy) return;
   file = next;
   $("model-button").textContent = "Escoger GLB";
-  opened = result = outlines = null;
+  opened = result = outlines = measuring = null;
   chosen = new Set();
   $("results").hidden = true;
   $("step-model").classList.remove("error");
@@ -141,8 +167,26 @@ const handlers = {
   },
   outlined(data) {
     outlines = data;
+    drains = [];
+    mode = "edges";
     setBusy(null);
     showOutlines();
+    setView("top");
+  },
+  drained({ turn: of, ...data }) {
+    if (!outlines || of !== turn) return;
+    Object.assign(outlines, data);
+    showOutlines();
+  },
+  volume({ turn: of, ...data }) {
+    if (measuring?.turn !== of) return;
+    measuring.volume = data;
+    showMeasure();
+  },
+  file({ blob, name }) {
+    setBusy(null);
+    download(blob, name);
+    toast("Listo: " + name + ", " + number(blob.size / 1e6) + " MB." + (file.origin ? " Trae su sitio en el mapa, con el GPS del dron: puede quedar corrido hasta 3 m." : " Está a escala, pero sin sitio en el mapa: el modelo no lo trae."));
   },
   saved({ blob, triangles, whole }) {
     setBusy(null);
@@ -231,7 +275,7 @@ async function making3d(start) {
 /** Hace el modelo con `photos` o, si ya están alineadas, con `again`. `area` y `faces`: ver modelFromPhotos. Dice si salió. */
 async function make3d({ photos = null, again = null, area, faces, name, whole = null }) {
   if (busy) return false;
-  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261227f");
+  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261227g");
   if (photos && !enough(photos, LEAST_PHOTOS)) return false;
   const started = performance.now();
   const out = await making3d((onProgress) => modelFromPhotos(photos, { onProgress, again, area, faces }));
@@ -240,6 +284,7 @@ async function make3d({ photos = null, again = null, area, faces, name, whole = 
   const next = new File([out.blob], name + ".glb", { type: "model/gltf-binary" });
   next.made = "Hecho con " + out.used + " de " + out.total + " fotos en " + (time < 90 ? number(time, 0) + " s." : number(time / 60) + " min.") + (area ? " Solo el área escogida: para la sombra de lo que hay alrededor hace falta el modelo entero." : "") + " La escala es la del GPS del dron.";
   next.again = out.again;
+  next.origin = out.origin;
   next.whole = whole;
   $("latitude").value = out.latitude.toFixed(1);
   if (!whole) setBasket([]);
@@ -250,7 +295,7 @@ async function make3d({ photos = null, again = null, area, faces, name, whole = 
 /** Lo que se soltó o se escogió, [{file, folder}]: un modelo, o fotos que se suman a las que ya estaban. */
 async function take(items) {
   if (busy || zone) return;
-  const { isPhoto, withoutCopies } = await import("./gcp-photos.js?v=20261227f");
+  const { isPhoto, withoutCopies } = await import("./gcp-photos.js?v=20261227g");
   const photos = inOrder(items.filter(({ file: f }) => isPhoto(f.name)));
   // En la carpeta de un vuelo puede haber también un modelo viejo.
   const model = items.find(({ file: f }) => /\.glb$/i.test(f.name))?.file;
@@ -321,8 +366,7 @@ function showRoofs() {
   result = outlines = null;
   $("results").hidden = true;
   $("tint-box").hidden = true;
-  $("labels").replaceChildren();
-  view.clearLines();
+  drawLines();
   const label = opened.roofLabel;
   view.drape((c) => (label[c] ? (chosen.has(label[c]) ? [...ROOF, 120] : [255, 255, 255, 46]) : null));
   const area = opened.roofs.filter((r) => chosen.has(r.id)).reduce((s, r) => s + r.area, 0);
@@ -334,8 +378,11 @@ function showRoofs() {
   refresh();
 }
 
-function pick(cell) {
+function pick(cell, touch) {
   if (busy || !opened) return;
+  if (measuring) return measureAt(touch());
+  if (outlines && mode === "water") return drainAt(touch());
+  if (outlines && mode === "relief") return;
   const { w } = opened.grid;
   // Un poco de margen: el dedo no siempre cae justo en el techo.
   let id = 0;
@@ -366,42 +413,153 @@ function drawOutlines() {
   }
 }
 
-function showOutlines() {
+/** El relieve o el agua, de color, encima del techo. */
+function paintRelief() {
+  const { w, h, cell, x0, y0, z, area } = outlines.relief;
+  const { depth } = outlines.water;
+  const reach = spans(outlines.relief);
+  const deepest = Math.max(0.03, ...outlines.water.ponds.map((p) => p.deep));
+  const mix = (colors, t) => {
+    const at = Math.max(0, Math.min(1, t)) * (colors.length - 1);
+    const k = Math.min(colors.length - 2, Math.floor(at));
+    return colors[k].map((v, c) => v + (colors[k + 1][c] - v) * (at - k));
+  };
+  const picture = document.createElement("canvas");
+  [picture.width, picture.height] = [w, h];
+  const context = picture.getContext("2d");
+  const image = context.createImageData(w, h);
+  area.forEach((k, i) => {
+    if (!k) return;
+    const at = ((h - 1 - Math.floor(i / w)) * w + (i % w)) * 4;
+    if (mode === "relief") {
+      const [low, high] = reach[k - 1];
+      image.data.set([...mix(HEIGHTS, (z[i] - low) / Math.max(0.005, high - low)), 215], at);
+    } else if (depth[i] >= 0.005) image.data.set([...mix(DEPTHS, depth[i] / deepest), 190], at);
+  });
+  context.putImageData(image, 0, 0);
+  view.drape(() => null);
+  // Ni en las copas ni en lo que hay debajo del techo.
+  const [low, high] = [Math.min(...reach.map((r) => r[0])), Math.max(...reach.map((r) => r[1]))];
+  view.lay(picture, [x0, y0, x0 + w * cell, y0 + h * cell], low - 0.25, high + 0.25);
+}
+
+/** Las curvas de nivel, las orillas de los charcos y los desagües. */
+function drawRelief() {
+  const { areas, buildings, contours, water, shores } = outlines;
+  if (mode === "relief") {
+    const lift = (l) => ({ points: l.points.map(([x, y]) => [x, y, contours.base + l.level + 0.02]), closed: l.closed });
+    const fifth = (l) => Math.round(l.level / contours.step) % 5 === 0;
+    view.strokes(contours.lines.filter((l) => !fifth(l)).map(lift), CURVE, 1);
+    view.strokes(contours.lines.filter(fifth).map(lift), CURVE, 2.5);
+  } else {
+    const on = ({ plane: { a, b, c } }) => ([x, y]) => [x, y, a * x + b * y + c + 0.03];
+    view.strokes(shores.map((s) => ({ points: s.points.map(on(areas[s.area])), closed: s.closed })), SHORE, 1.5);
+    for (const { at: [x, y], z, supposed } of water.drains) {
+      const round = Array.from({ length: 24 }, (_, i) => [x + 0.2 * Math.cos((i * Math.PI) / 12), y + 0.2 * Math.sin((i * Math.PI) / 12), z + 0.05]);
+      view.loop(round, DRAIN, supposed ? 2.5 : 5, (i) => !supposed || i % 4 < 2);
+    }
+  }
+  for (const b of buildings) view.loop(b.outline.map(([x, y], i) => [x, y, b.up[i] + 0.03]), EDGE, 1.5);
+}
+
+/** Todas las líneas que van sobre el modelo ahora mismo. */
+function drawLines() {
   view.clearLines();
   if (result) for (const r of result.rings) view.ring(r, PERIMETER, 3);
-  // Más claro que al escogerlos, para que se vean las líneas.
-  else view.drape((c) => (chosen.has(opened.roofLabel[c]) ? [...ROOF, 45] : null));
-  drawOutlines();
+  if (outlines && mode === "edges") drawOutlines();
+  else if (outlines) drawRelief();
+  if (measuring) drawMeasure();
+  buildLabels();
+}
+
+const size = (m2) => (feet ? areaText(m2, true) : number(m2) + " m²");
+const long = (m) => lengthText(m, feet);
+const deep = (m) => depthText(m, feet);
+
+function edgeRows() {
   const { areas, buildings } = outlines;
   const rows = buildings.map((b, i) => {
     // Un lado tapado por una mata o por el borde del modelo sale de lo que se ve a sus lados.
     const hidden = b.sides.filter((s) => !seen(s)).reduce((s, q) => s + lengthOf(q), 0);
     const around = b.sides.reduce((s, q) => s + lengthOf(q), 0);
-    const row = outlineRow(EDGE, buildings.length > 1 ? "Borde exterior " + (i + 1) : "Borde exterior", b.size);
-    row.append(make("small", "", number(around) + " m alrededor." + (hidden > 0.5 ? " Unos " + number(hidden) + " m están tapados: ahí, en rosado, es aproximado." : "")));
+    const row = outlineRow(EDGE, buildings.length > 1 ? "Borde exterior " + (i + 1) : "Borde exterior", size(b.size));
+    row.append(make("small", "", long(around) + " alrededor." + (hidden > 0.5 ? " Unos " + long(hidden) + " están tapados: ahí, en rosado, es aproximado." : "")));
     return row;
   });
   const lowest = Math.min(...areas.map((a) => a.height));
-  areas.slice().sort((a, b) => b.size - a.size).forEach((a, i) => {
+  areas.forEach((a, i) => {
     const gear = a.holes.reduce((s, q) => s + q.size, 0);
+    const { percent: fall, way } = fallOf(a);
     const text = [
-      a.height - lowest > 0.05 ? number(a.height - lowest, 2) + " m más alta que la más baja" : "",
-      "pendiente " + number(a.slope) + "°",
-      a.lip ? "pretil de " + number(a.lip * 100, 0) + " cm" : "sin pretil",
-      gear > 0.05 ? number(gear) + " m² ocupados por equipos" : "",
+      a.height - lowest > 0.05 ? long(a.height - lowest) + " más alta que la más baja" : "",
+      "baja " + number(fall) + " % hacia el " + way,
+      a.lip ? "pretil de " + deep(a.lip) : "sin pretil",
+      gear > 0.05 ? size(gear) + " ocupados por equipos" : "",
     ].filter(Boolean).join(", ");
-    const row = outlineRow(AREA, "Área plana " + (i + 1), a.size);
+    const row = outlineRow(AREA, "Área plana " + (i + 1), size(a.size));
     row.append(make("small", "", text[0].toUpperCase() + text.slice(1) + "."));
     rows.push(row);
   });
-  $("outlines").replaceChildren(...rows);
+  return rows;
+}
+
+function reliefRows() {
+  const reach = spans(outlines.relief);
+  return outlines.areas.map((a, i) => {
+    const row = outlineRow("rgb(" + HEIGHTS[1].join(",") + ")", "Área plana " + (i + 1), deep(reach[i][1] - reach[i][0]));
+    const { percent: fall, way } = fallOf(a);
+    row.append(make("small", "", "De lo más bajo a lo más alto. En conjunto baja " + number(fall) + " % hacia el " + way + "."));
+    return row;
+  });
+}
+
+function waterRows() {
+  return outlines.water.ponds.map((p, i) => {
+    const row = outlineRow("rgb(" + DEPTHS[1].join(",") + ")", "Charco " + (i + 1), deep(p.deep));
+    row.append(make("small", "", size(p.size) + ", " + waterText(p.litres) + "." + (p.sure ? "" : " Dudoso: es tan llano que depende de 2 mm por metro.")));
+    return row;
+  });
+}
+
+function roofNote() {
+  const { contours, water } = outlines;
+  if (mode === "edges") return "En rojo el borde exterior, en celeste las áreas planas y en anaranjado lo que tienen encima.";
+  if (mode === "relief") return "Más oscuro es más bajo, en cada área por separado. Una curva cada " + deep(contours.step) + ". Los desniveles de menos de 1 cm pueden ser del modelo.";
+  const supposed = water.drains.filter((d) => d.supposed).length;
+  const found = water.ponds.length ? "Se quedan unos " + waterText(water.litres) + " en " + size(water.size) + ". " : "No se queda agua de más de 1 cm de hondo. ";
+  return found + "Toca el techo donde hay un desagüe para ponerlo, o tócalo otra vez para quitarlo." + (supposed ? " Un círculo partido es un desagüe supuesto donde más se junta el agua, porque en esa área no has marcado ninguno." : "");
+}
+
+function showOutlines() {
+  if (result && mode === "edges") paintResult();
+  else if (mode === "edges") view.drape((c) => (chosen.has(opened.roofLabel[c]) ? [...ROOF, 45] : null));
+  else paintRelief();
+  drawLines();
+  for (const b of $("roof-modes").children) b.classList.toggle("selected", b.dataset.mode === mode);
+  $("roof-note").textContent = roofNote();
+  $("outlines").replaceChildren(...{ edges: edgeRows, relief: reliefRows, water: waterRows }[mode]());
   refresh();
+}
+
+/** Pone un desagüe ahí, o quita el que haya. */
+function drainAt(point) {
+  if (!point) return;
+  const near = drains.findIndex(([x, y]) => Math.hypot(x - point[0], y - point[1]) < 0.4);
+  const { w, h, cell, x0, y0, area } = outlines.relief;
+  const [u, v] = [Math.floor((point[0] - x0) / cell), Math.floor((point[1] - y0) / cell)];
+  const reach = Math.ceil(0.5 / cell);
+  let roof = false;
+  for (let y = Math.max(0, v - reach); y <= Math.min(h - 1, v + reach) && !roof; y += 1) for (let x = Math.max(0, u - reach); x <= Math.min(w - 1, u + reach); x += 1) if (area[y * w + x]) roof = true;
+  if (near >= 0) drains.splice(near, 1);
+  else if (roof) drains.push([point[0], point[1]]);
+  else return toast("Ahí no hay techo plano. Toca el techo, junto al desagüe.");
+  worker.postMessage({ type: "drain", drains, turn: (turn += 1) });
 }
 
 function outlineRow(color, name, size) {
   const row = make("div", "modelo-object");
   row.style.setProperty("--c", color);
-  row.append(make("i"), make("span", "", name), make("b", "", number(size) + " m²"));
+  row.append(make("i"), make("span", "", name), make("b", "", size));
   return row;
 }
 
@@ -410,15 +568,16 @@ function outlineRow(color, name, size) {
 const colorOf = (o) => COLORS[result.objects.indexOf(o) % COLORS.length];
 
 function showResult() {
-  const { total, objects, label, inside, rings } = result;
+  const { total, objects, label } = result;
   const colors = {};
   for (const o of objects) colors[o.id] = colorOf(o);
   view.paint(label, colors);
-  const { w } = opened.grid;
-  const edge = (c) => inside[c] && [1, 2, w, 2 * w].some((d) => !inside[c - d] || !inside[c + d]);
-  view.drape((c) => (inside[c] ? [...ROOF, edge(c) ? 255 : 40] : null));
-  for (const r of rings) view.ring(r, PERIMETER, 3);
-  if (outlines) drawOutlines();
+  mode = "edges";
+  if (outlines) showOutlines();
+  else {
+    paintResult();
+    drawLines();
+  }
   $("tint-box").hidden = !objects.length;
   $("tint").checked = true;
 
@@ -440,9 +599,16 @@ function showResult() {
   $("warnings").replaceChildren(...warnings().map((t) => make("div", "ppk-warning", t)));
   const seconds = result.time < 950 ? "menos de un segundo" : number(result.time / 1000, 0) + " s";
   $("sun-status").textContent = result.rays.toLocaleString("en-US") + " rayos de sol en " + seconds + ", con " + (result.engine === "gpu" ? "la tarjeta gráfica." : "el procesador.");
-  buildLabels();
   refresh();
   $("results").scrollIntoView({ block: "start", behavior: "smooth" });
+}
+
+/** El techo de la propiedad, con su orilla. */
+function paintResult() {
+  const { inside } = result;
+  const { w } = opened.grid;
+  const edge = (c) => inside[c] && [1, 2, w, 2 * w].some((d) => !inside[c - d] || !inside[c + d]);
+  view.drape((c) => (inside[c] ? [...ROOF, edge(c) ? 255 : 40] : null));
 }
 
 function make(tag, name, text) {
@@ -483,32 +649,53 @@ function warnings() {
   return out;
 }
 
+/** Lo que mide cada lado: los del borde exterior y, donde quepan, los de las áreas. */
+function sideTags() {
+  const { areas, buildings } = outlines;
+  const middle = ({ a, b }, z) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, z];
+  const outside = buildings.flatMap((b) => b.sides.map((s, i) => ({ long: lengthOf(s), color: EDGE, at: middle(s, b.up[i]) })));
+  const inner = areas.flatMap(({ outline, plane: { a, b, c } }) =>
+    outline.map((p, i) => {
+      const side = { a: p, b: outline[(i + 1) % outline.length] };
+      const [x, y] = middle(side);
+      return { long: lengthOf(side), color: AREA, at: [x, y, a * x + b * y + c] };
+    }),
+  );
+  return [...outside, ...inner].filter((s) => s.long >= 0.6).sort((a, b) => b.long - a.long).map((s) => ({ ...s, text: long(s.long), quiet: true }));
+}
+
 function buildLabels() {
+  const { x0, y0, cell } = opened.grid;
+  const middle = (o) => [x0 + (o.center[0] + 0.5) * cell, y0 + (o.center[1] + 0.5) * cell];
+  tags = [
+    ...(measuring ? measureTags() : []),
+    ...(result?.objects ?? []).map((o) => ({ text: o.name + ": " + percent(o.year), color: colorOf(o), at: [...middle(o), view.heightAt(...middle(o))] })),
+    ...(outlines && mode === "edges" && !result && !measuring ? sideTags() : []),
+    ...(outlines && mode === "water" ? outlines.water.ponds.map((p, i) => ({ text: String(i + 1), color: SHORE, at: [...p.at, view.heightAt(...p.at)] })) : []),
+  ];
   $("labels").replaceChildren(
-    ...(result?.objects ?? []).map((o) => {
-      const e = make("span", "", o.name + ": " + percent(o.year));
-      e.style.setProperty("--c", colorOf(o));
+    ...tags.map(({ text, color, quiet }) => {
+      const e = make("span", quiet ? "modelo-size" : "", text);
+      e.style.setProperty("--c", color);
       return e;
     }),
   );
+  // Lo que ocupa cada uno, una sola vez: medirlo cada vez que se mueve el modelo lo haría lento.
+  tags.forEach((t, i) => (t.box = [$("labels").children[i].offsetWidth, $("labels").children[i].offsetHeight]));
   placeLabels();
 }
 
-/** Los letreros van sobre su objeto, sin encimarse. */
+/** Los letreros van sobre su sitio, sin encimarse. */
 function labelSpots() {
-  const { x0, y0, cell } = opened.grid;
   const placed = [];
-  return result.objects.map((o, i) => {
-    const e = $("labels").children[i];
-    const x = x0 + (o.center[0] + 0.5) * cell;
-    const y = y0 + (o.center[1] + 0.5) * cell;
-    const p = view.project(x, y, view.heightAt(x, y));
-    if (!p || !e) return null;
-    const [w, h] = [e.offsetWidth, e.offsetHeight];
+  return tags.map(({ at, quiet, box: [w, h] }) => {
+    const p = view.project(...at);
+    if (!p) return null;
     const spot = [p[0] - w / 2, p[1] - h / 2, w, h];
     for (let k = 0; k < 12; k += 1) {
       const over = placed.find((q) => spot[0] < q[0] + q[2] && spot[0] + w > q[0] && spot[1] < q[1] + q[3] && spot[1] + h > q[1]);
       if (!over) break;
+      if (quiet) return null;
       spot[1] = over[1] - h - 3;
     }
     placed.push(spot);
@@ -517,13 +704,99 @@ function labelSpots() {
 }
 
 function placeLabels() {
-  if (!result || !opened) return;
+  if (!opened) return;
   labelSpots().forEach((s, i) => {
     const e = $("labels").children[i];
     if (!e) return;
     e.hidden = !s;
     if (s) e.style.transform = "translate(" + Math.round(s[0]) + "px, " + Math.round(s[1]) + "px)";
   });
+}
+
+// ---------- Medir ----------
+
+/** El punto tocado, o la esquina de un contorno si queda a unos píxeles. */
+function snapped(point) {
+  const here = view.project(...point);
+  const corners = outlines ? [
+    ...outlines.buildings.flatMap((b) => b.outline.map(([x, y], i) => [x, y, b.up[i]])),
+    ...outlines.areas.flatMap(({ outline, plane: { a, b, c } }) => outline.map(([x, y]) => [x, y, a * x + b * y + c])),
+  ] : [];
+  let [best, far] = [point, 12];
+  for (const q of corners) {
+    const p = view.project(...q);
+    const d = p ? Math.hypot(p[0] - here[0], p[1] - here[1]) : Infinity;
+    if (d < far) [best, far] = [q, d];
+  }
+  return best;
+}
+
+function measureAt(point) {
+  if (!point) return;
+  measuring.points.push(snapped(point));
+  changedMeasure();
+}
+
+function changedMeasure() {
+  const { kind, points } = measuring;
+  measuring.volume = null;
+  measuring.turn = turn += 1;
+  if (kind === "area" && points.length > 2 && !crossed(points)) worker.postMessage({ type: "volume", points, turn });
+  drawLines();
+  showMeasure();
+}
+
+function drawMeasure() {
+  const { kind, points } = measuring;
+  const up = points.map(([x, y, z]) => [x, y, z + 0.03]);
+  view.strokes([{ points: up, closed: kind === "area" && points.length > 2 }], RULER, 3);
+  for (const [x, y, z] of up) view.strokes([{ points: Array.from({ length: 12 }, (_, i) => [x + 0.07 * Math.cos((i * Math.PI) / 6), y + 0.07 * Math.sin((i * Math.PI) / 6), z]), closed: true }], RULER, 3);
+}
+
+function measureTags() {
+  const { kind, points } = measuring;
+  const n = points.length;
+  const sides = points.map((a, i) => [a, points[(i + 1) % n]]).slice(0, kind === "area" && n > 2 ? n : Math.max(0, n - 1));
+  return sides.map(([a, b]) => ({ text: long(lineOf([a, b]).sloped), color: RULER, at: a.map((v, k) => (v + b[k]) / 2) }));
+}
+
+function showMeasure() {
+  const { kind, points, volume } = measuring;
+  const rows = [];
+  const say = (name, value) => rows.push(make("span", "", name), make("b", "", value));
+  let note = "";
+  if (kind === "line") {
+    if (points.length < 2) note = points.length ? "Toca el otro punto." : "Toca dos puntos o más en el modelo. Cerca de una esquina del contorno, el punto cae en ella.";
+    else {
+      const { flat, sloped, rise } = lineOf(points);
+      say("En planta", long(flat));
+      say("Por la superficie", long(sloped));
+      say(rise < 0 ? "Baja" : "Sube", long(Math.abs(rise)) + (flat > 0.3 ? " (" + number((100 * Math.abs(rise)) / flat) + " %)" : ""));
+    }
+  } else if (points.length < 3) note = "Toca las esquinas del área, en orden: por lo menos tres.";
+  else if (crossed(points)) note = "Los lados se cruzan. Toca las esquinas en orden.";
+  else {
+    const { flat, sloped, around } = areaOf3d(points);
+    say("Área en planta", size(flat));
+    say("Área inclinada", size(sloped));
+    say("Alrededor", long(around));
+    if (volume) {
+      const cubic = (m3) => (feet ? number(m3 / 0.3048 ** 3) + " p³" : number(m3, 2) + " m³");
+      say("Sobresale", cubic(volume.over));
+      say("Se hunde", cubic(volume.under));
+      note = "El volumen se cuenta desde el plano que pasa por las esquinas." + (volume.seen < 0.98 ? " Al modelo le falta una parte ahí adentro." : "");
+    }
+  }
+  $("measure-status").replaceChildren(...rows, ...(note ? [make("small", "", note)] : []));
+  for (const b of $("measure-kinds").children) b.classList.toggle("selected", b.dataset.kind === kind);
+  refresh();
+}
+
+function measure(kind) {
+  measuring = kind && { kind, points: [], volume: null, turn: 0 };
+  drawLines();
+  if (kind) showMeasure();
+  else refresh();
 }
 
 // ---------- Archivos ----------
@@ -555,16 +828,15 @@ function savePlan() {
   c.font = '600 12px "Inter", system-ui, sans-serif';
   labelSpots().forEach((s, i) => {
     if (!s) return;
-    const o = result.objects[i];
     c.fillStyle = "rgba(12, 16, 20, 0.86)";
-    c.strokeStyle = colorOf(o);
+    c.strokeStyle = tags[i].color;
     c.lineWidth = 2;
     c.beginPath();
     c.roundRect(s[0], s[1], s[2], s[3], 8);
     c.fill();
     c.stroke();
     c.fillStyle = "#ffffff";
-    c.fillText(o.name + ": " + percent(o.year), s[0] + 10, s[1] + s[3] / 2 + 0.5);
+    c.fillText(tags[i].text, s[0] + 10, s[1] + s[3] / 2 + 0.5);
   });
   const y = picture.height / k;
   c.fillStyle = "#14181c";
@@ -574,10 +846,88 @@ function savePlan() {
   out.toBlob((blob) => download(blob, baseName() + "-sombra.png"), "image/png");
 }
 
+/** Dónde queda en el mapa la esquina de arriba a la izquierda, [x, y], de una imagen con `cell` metros por píxel. Sin origen, en metros. */
+function placeOf([x, y], cell) {
+  if (!file.origin) return { west: x, north: y, across: cell, down: cell };
+  const [lat, lon] = file.origin;
+  const [east, north] = metresPerDegree(lat);
+  return { west: lon + (x + opened.origin[0]) / east, north: lat + (y + opened.origin[1]) / north, across: cell / east, down: cell / north, degrees: true };
+}
+
+/** El modelo entero en una imagen de `cell` metros por píxel, más gruesa si no cabe. */
+function wholeBox(cell, most) {
+  const [w, h] = opened.size;
+  const step = Math.max(cell, Math.sqrt((w * h) / most));
+  const [across, down] = [Math.ceil(w / step), Math.ceil(h / step)];
+  return { cell: step, box: [(-across * step) / 2, (-down * step) / 2, (across * step) / 2, (down * step) / 2] };
+}
+
+/** Deja que la página enseñe lo que está haciendo antes de trabarse un momento. */
+const shown = () => new Promise((ok) => requestAnimationFrame(() => setTimeout(ok)));
+
+async function saveOrtho() {
+  setBusy("maps", "Dibujando la ortofoto");
+  await shown();
+  try {
+    const { cell, box } = wholeBox(0.01, 6e7);
+    const picture = view.ortho({ box, cell });
+    const { data } = picture.getContext("2d").getImageData(0, 0, picture.width, picture.height);
+    const pixels = new Uint8Array(data.buffer);
+    worker.postMessage({ type: "photo", width: picture.width, height: picture.height, data: pixels, place: placeOf([box[0], box[3]], cell), name: baseName() + "-ortofoto.tif" }, [pixels.buffer]);
+  } catch (error) {
+    console.error(error);
+    handlers.error({ during: "maps", message: "No alcanzó la memoria para la ortofoto." });
+  }
+}
+
+function saveHeights() {
+  setBusy("maps", "Escribiendo las alturas");
+  const { cell, box } = wholeBox(0.03, 2e7);
+  worker.postMessage({ type: "heights", cell, box, place: placeOf([box[0], box[3]], cell), name: baseName() + "-alturas.tif" });
+}
+
+/** El plano del techo en PDF, a escala. */
+async function saveSheet() {
+  setBusy("sheet", "Haciendo el plano");
+  await shown();
+  try {
+    const { box } = sheetFor(outlines);
+    const cell = Math.max(0.01, Math.sqrt(((box[2] - box[0]) * (box[3] - box[1])) / 2.5e7));
+    const picture = view.ortho({ box, cell, under: outlines.under });
+    // Donde al quitar una copa no queda nada, la copa; y donde no hay modelo, blanco: un JPG no tiene transparencia.
+    const context = picture.getContext("2d");
+    context.globalCompositeOperation = "destination-over";
+    context.drawImage(view.ortho({ box, cell }), 0, 0);
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, picture.width, picture.height);
+    const jpeg = new Uint8Array(await (await new Promise((ok) => picture.toBlob(ok, "image/jpeg", 0.88))).arrayBuffer());
+    const { blob, scale } = roofPlan({
+      outlines,
+      photo: { jpeg, size: [picture.width, picture.height], box: [box[0], box[3] - picture.height * cell, box[0] + picture.width * cell, box[3]] },
+      relief: outlines,
+      title: $("sheet-title").value.trim() || "Plano del techo",
+      feet,
+      notes: [
+        file.made ? "La escala es la del GPS del dron: puede fallar hasta 1 %. Comprueba en el sitio una medida larga." : "La escala es la del modelo que se abrió.",
+        "Hecho el " + new Date().toLocaleDateString("es-PR", { day: "numeric", month: "long", year: "numeric" }) + ".",
+      ],
+    });
+    download(blob, baseName() + "-plano.pdf");
+    setBusy(null);
+    toast("Listo: dos hojas a escala 1:" + scale + ". Imprímelas al 100 %, sin ajustar a la página.");
+  } catch (error) {
+    console.error(error);
+    handlers.error({ during: "sheet", message: "No se pudo hacer el plano." });
+  }
+}
+
 // ---------- Botones ----------
 
 function setView(kind) {
-  view[kind === "top" ? "fromAbove" : "fromSide"]();
+  // Con los contornos, de cerca.
+  const all = outlines?.buildings.flatMap((b) => b.outline);
+  const [xs, ys] = [all?.map((p) => p[0]), all?.map((p) => p[1])];
+  view[kind === "top" ? "fromAbove" : "fromSide"](all && [Math.min(...xs) - 1, Math.min(...ys) - 1, Math.max(...xs) + 1, Math.max(...ys) + 1]);
   $("view-top").classList.toggle("selected", kind === "top");
   $("view-side").classList.toggle("selected", kind !== "top");
 }
@@ -609,7 +959,7 @@ $("make-button").addEventListener("click", () => {
 });
 $("area-first").addEventListener("click", async () => {
   const photos = basket.map((p) => p.file);
-  const { ALIGNING, LEAST_PHOTOS, placePhotos } = await import("./photos-model.js?v=20261227f");
+  const { ALIGNING, LEAST_PHOTOS, placePhotos } = await import("./photos-model.js?v=20261227g");
   if (busy || !enough(photos, LEAST_PHOTOS)) return;
   const placed = await making3d((onProgress) => placePhotos(photos, { onProgress: (text, part) => onProgress(text, part / ALIGNING) }));
   if (placed) openZone({ placed, area: houseIn(placed), name: nameFor(photos), whole: null });
@@ -668,6 +1018,30 @@ $("outline-button").addEventListener("click", () => {
   setBusy("outline", "Sacando los contornos");
   worker.postMessage({ type: "outline", chosen: [...chosen] });
 });
+$("roof-modes").addEventListener("click", ({ target: { dataset } }) => {
+  if (!dataset.mode || dataset.mode === mode) return;
+  mode = dataset.mode;
+  showOutlines();
+});
+$("units").addEventListener("change", (e) => {
+  feet = e.target.value === "ft";
+  try {
+    localStorage.setItem("mini4pro.feet", feet ? "1" : "");
+  } catch {}
+  showOutlines();
+  if (measuring) showMeasure();
+});
+$("ortho-save").addEventListener("click", saveOrtho);
+$("heights-save").addEventListener("click", saveHeights);
+$("sheet-save").addEventListener("click", saveSheet);
+$("measure-button").addEventListener("click", () => measure("line"));
+$("measure-kinds").addEventListener("click", ({ target: { dataset } }) => dataset.kind && dataset.kind !== measuring.kind && measure(dataset.kind));
+$("measure-undo").addEventListener("click", () => {
+  measuring.points.pop();
+  changedMeasure();
+});
+$("measure-clear").addEventListener("click", () => measure(measuring.kind));
+$("measure-close").addEventListener("click", () => measure(null));
 $("outline-save").addEventListener("click", () => download(new Blob([outlines.dxf], { type: "image/vnd.dxf" }), baseName() + "-contornos.dxf"));
 $("calculate").addEventListener("click", () => {
   const latitude = Number.parseFloat($("latitude").value);
@@ -699,5 +1073,9 @@ addEventListener("drop", (e) => {
   droppedFiles(e.dataTransfer).then((dropped) => dropped.length && take(dropped));
 });
 
+try {
+  feet = Boolean(localStorage.getItem("mini4pro.feet"));
+} catch {}
+$("units").value = feet ? "ft" : "m";
 start();
 refresh();

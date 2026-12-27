@@ -7,8 +7,8 @@
  * campos del panel.
  */
 import { Geo, compass, componentPoints, neverFlies, newControlPoint, nextControlName, num } from "./planner.js?v=20261226a";
-import { CoordinateFile, MAX_BYTES, MAX_TARGET, trimmed } from "./coordinate-file.js?v=20261227f";
-import { COORDINATE_SYSTEMS, Geodesy, coordinateSystem } from "./geodesy.js?v=20261227f";
+import { CoordinateFile, MAX_BYTES, MAX_TARGET, trimmed } from "./coordinate-file.js?v=20261227g";
+import { COORDINATE_SYSTEMS, Geodesy, coordinateSystem } from "./geodesy.js?v=20261227g";
 import { GroundControl } from "./ground-control.js?v=20261226a";
 
 /** Más lejos que esto, los nombres se encimarían: se quitan, y más lejos todavía el blanco se encoge. */

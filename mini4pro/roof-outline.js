@@ -784,13 +784,14 @@ function outerEdges(grid, every, { parapet, fall, world, weigh, owner, smooth })
 
 /**
  * Los contornos en un DXF (metros): una capa para el borde exterior, otra para las áreas planas y otra para lo que tienen encima, con la
- * medida de cada lado de 30 cm o más al lado de su línea.
+ * medida de cada lado de 30 cm o más al lado de su línea. Con el relieve (roof-relief.js) salen también las curvas de nivel, las orillas
+ * de los charcos y los desagües.
  */
-export function outlinesDxf({ areas, buildings }) {
+export function outlinesDxf({ areas, buildings }, { contours = null, shores = [], drains = [] } = {}) {
   const out = ["0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", "6", "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES"];
   const at = (v) => v.toFixed(4);
-  const draw = (layer, color, points, up, names) => {
-    out.push("0", "POLYLINE", "8", layer, "62", String(color), "66", "1", "70", "9", "10", "0", "20", "0", "30", "0");
+  const draw = (layer, color, points, up, names, closed = true) => {
+    out.push("0", "POLYLINE", "8", layer, "62", String(color), "66", "1", "70", closed ? "9" : "8", "10", "0", "20", "0", "30", "0");
     points.forEach(([x, y], i) => out.push("0", "VERTEX", "8", layer, "10", at(x), "20", at(y), "30", at(up(x, y, i)), "70", "32"));
     out.push("0", "SEQEND", "8", layer);
     if (!names) return;
@@ -808,5 +809,8 @@ export function outlinesDxf({ areas, buildings }) {
     draw("AREA_PLANA", 5, a.outline, (x, y) => heightOn(a.plane, x, y), "MEDIDAS_AREA");
     for (const q of a.holes) draw("EQUIPOS", 30, q.outline, (x, y) => heightOn(a.plane, x, y));
   }
+  for (const { level, points, closed } of contours?.lines ?? []) draw("CURVAS_DE_NIVEL", 34, points, () => contours.base + level, null, closed);
+  for (const { points, closed, area } of shores) draw("AGUA", 150, points, (x, y) => heightOn(areas[area].plane, x, y), null, closed);
+  for (const { at: [x, y], z } of drains) out.push("0", "CIRCLE", "8", "DESAGUES", "62", "4", "10", at(x), "20", at(y), "30", at(z), "40", "0.1");
   return [...out, "0", "ENDSEC", "0", "EOF", ""].join("\r\n");
 }
