@@ -1,20 +1,42 @@
 // Alinear las fotos del trabajo para saber dónde debería salir cada blanco en todas, como hace Metashape. Aquí se reparte el
 // trabajo entre los hilos (align-worker.js) y se saca el sitio de cada blanco. Las cuentas están en align.js.
-import { landmarksOf, PITCHES } from "./align-locate.js?v=20261226d";
-import { alike, anglesOf, firstLens, intersect, pairsOf, poseOf, probesOf, project, reachOf, trusted } from "./align.js?v=20261226d";
+import { landmarksOf, PITCHES } from "./align-locate.js?v=20261227e";
+import { alike, anglesOf, firstLens, intersect, pairsOf, poseOf, probesOf, project, reachOf, trusted } from "./align.js?v=20261227e";
+import { cardOver } from "./card-port.js?v=20261227e";
 
 /** Las fotos se alinean a este ancho o un poco más: con más píxeles se tarda mucho más y se gana poco. */
 const WORK_WIDTH = 1700;
 const RADIUS = 6371008.8;
 const rad = (d) => (d * Math.PI) / 180;
 
-/** Varios hilos que se reparten una lista de trabajos. `stop()` los apaga todos. */
-function createCrew(size) {
+/** Abre la tarjeta gráfica en un hilo suyo, para que la usen todos: {ready (si hay tarjeta), plug() (un puerto más), stop()}. */
+function openCard() {
+  const server = new Worker(new URL("./align-card.js?v=20261227e", import.meta.url), { type: "module" });
+  const broken = new Promise((ok) => {
+    server.onerror = (event) => {
+      event.preventDefault();
+      ok(false);
+    };
+  });
+  const plug = () => {
+    const { port1, port2 } = new MessageChannel();
+    server.postMessage({ port: port1 }, [port1]);
+    return port2;
+  };
+  return { ready: Promise.race([broken, cardOver(plug()).open().catch(() => false)]), plug, stop: () => server.terminate() };
+}
+
+/** Varios hilos que se reparten una lista de trabajos, con la tarjeta gráfica de openCard si la van a usar. `stop()` los apaga todos. */
+function createCrew(size, card = null) {
   const workers = [];
   let stopped = false;
-  const start = () => {
-    const worker = new Worker(new URL("./align-worker.js?v=20261226d", import.meta.url), { type: "module" });
+  const start = async () => {
+    const worker = new Worker(new URL("./align-worker.js?v=20261227e", import.meta.url), { type: "module" });
     workers.push(worker);
+    if (await card?.ready) {
+      const port = card.plug();
+      worker.postMessage({ task: "card", port }, [port]);
+    }
     return worker;
   };
   /** Hace un trabajo en un hilo. */
@@ -32,12 +54,13 @@ function createCrew(size) {
       worker.postMessage(job);
     });
   return {
+    size,
     /** `make(i)` da el trabajo i, `done(resultado, i)` lo recibe. Uno que falla se apunta con done(null, i). */
     async all(count, make, done) {
       let next = 0;
       await Promise.all(
         Array.from({ length: Math.min(size, count) }, async (_, n) => {
-          let worker = workers[n] ?? start();
+          let worker = workers[n] ?? (await start());
           while (next < count && !stopped) {
             const i = next++;
             let result = null;
@@ -47,16 +70,19 @@ function createCrew(size) {
               console.warn(error);
               worker.terminate();
               workers.splice(workers.indexOf(worker), 1);
-              worker = start();
+              worker = await start();
             }
             if (!stopped) done(result, i);
           }
         }),
       );
     },
-    one: (job, onProgress) => ask(workers[0] ?? start(), job, onProgress),
+    one: async (job, onProgress) => ask(workers[0] ?? (await start()), job, onProgress),
+    /** Si la tarjeta gráfica está atendiendo. */
+    card: card?.ready ?? false,
     stop() {
       stopped = true;
+      card?.stop();
       for (const w of workers) w.terminate();
     },
     get stopped() {
@@ -97,7 +123,9 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
   const onProgress = (text, part) => tell(text, part * share);
   const largest = Math.max(...photos.map((p) => (p.camera.width * p.camera.height) / 1e6));
   const memory = ((navigator.deviceMemory || 4) * 1000) / 2;
-  const crew = createCrew(threads ?? Math.max(1, Math.min((navigator.hardwareConcurrency || 4) - 2, 10, Math.floor(memory / (largest * 9.5 + 150)))));
+  const crew = createCrew(threads ?? Math.max(1, Math.min((navigator.hardwareConcurrency || 4) - 1, Math.floor(memory / (largest * 9.5 + 150)))), openCard());
+  // Más hilos que estos no lo hacen más rápido: juntar lo de todos lo hace uno solo.
+  const helping = Math.min(12, crew.size);
   const run = async () => {
     const origin = photos[0].camera.position;
     const list = photos.map((p) => {
@@ -124,7 +152,7 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
     let done = 0;
     await crew.all(
       list.length,
-      (i) => ({ task: "read", file: photos[i].file, by: list[i].by, width: photos[i].camera.width, height: photos[i].camera.height, pose: poses[i], lens }),
+      (i) => ({ task: "read", file: photos[i].file, by: list[i].by, width: photos[i].camera.width, height: photos[i].camera.height, pose: poses[i], lens, key: `foto ${i}` }),
       (result, i) => {
         seen[i] = result;
         done += 1;
@@ -136,6 +164,9 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
     if (good.length < 3) throw new Error("No se pudieron leer suficientes fotos.");
     const [some, places, found] = [good.map((i) => list[i]), good.map((i) => poses[i]), good.map((i) => seen[i])];
     const slim = (f, other) => ({ ...f, color: null, down: alike(f.plain.pose, other.plain.pose) ? null : f.down });
+    // Las firmas ya están en la tarjeta: mandarlas otra vez a cada hilo tarda más que compararlas.
+    const bare = (f) => f && { ...f, code: null, size: null, angle: null };
+    const light = (f) => ({ ...f, plain: bare(f.plain), down: bare(f.down) });
     const compare = async (found, pairs, reach, take) => {
       // Los pares de una misma foto van juntos, para no copiar sus puntos en cada uno.
       const groups = [];
@@ -144,14 +175,26 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
         for (let k = 0; k < mine.length; k += 6) groups.push({ a, others: mine.slice(k, k + 6) });
       }
       let ready = 0;
-      await crew.all(
-        groups.length,
-        (g) => ({ task: "compare", focal: lens[0], reach, a: { ...found[groups[g].a], color: null }, others: groups[g].others.map((b) => ({ b, seen: slim(found[b], found[groups[g].a]) })) }),
-        (result, g) => {
-          ready += 1;
-          for (const r of result ?? []) take({ a: groups[g].a, ...r }, ready / groups.length);
-        },
-      );
+      const send = (groups, onCard, failed) =>
+        crew.all(
+          groups.length,
+          (g) => {
+            const a = found[groups[g].a];
+            const pack = onCard ? light : (f) => f;
+            return { task: "compare", focal: lens[0], reach, onCard, a: pack({ ...a, color: null }), others: groups[g].others.map((b) => ({ b, seen: pack(slim(found[b], a)) })) };
+          },
+          (result, g) => {
+            if (!result && failed) return failed.push(groups[g]);
+            ready += 1;
+            for (const r of result ?? []) take({ a: groups[g].a, ...r }, ready / all);
+          },
+        );
+      const all = groups.length;
+      const failed = [];
+      const onCard = await crew.card;
+      await send(groups, onCard, onCard && failed);
+      // Lo que la tarjeta no pudo, con el procesador.
+      if (failed.length && !crew.stopped) await send(failed, false, null);
     };
     const heights = [];
     await compare(found, probesOf(some, places), undefined, (r) => heights.push(...r.heights));
@@ -164,7 +207,7 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
     });
     if (crew.stopped) return null;
     if (matches.length < good.length / 2) throw new Error("Las fotos casi no se repiten entre sí: hace falta que una cubra buena parte de la otra.");
-    const out = await crew.one({ task: "arrange", photos: some, seen: found.map(({ count, x, y }) => ({ count, x, y })), pairs: matches, model }, (part) => onProgress("Ajustando todas a la vez", 0.75 + 0.25 * part));
+    const out = await crew.one({ task: "arrange", threads: helping, photos: some, seen: found.map(({ count, x, y }) => ({ count, x, y })), pairs: matches, model }, (part) => onProgress("Ajustando todas a la vez", 0.75 + 0.25 * part));
     if (crew.stopped) return null;
     const alone = { out, seen: found, owners: good.map((i) => ({ id: photos[i].id, by: list[i].by })) };
     const { out: end, seen: all, owners } = (loose.length && (await addLoose(alone, { some, matches, model, compare }))) || alone;
@@ -191,7 +234,7 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
     const look = (which, pitches) =>
       crew.all(
         which.length,
-        (k) => ({ task: "locate", file: loose[which[k]].file, by, width, height, landmarks, pitches: pitches(which[k]) }),
+        (k) => ({ task: "locate", file: loose[which[k]].file, by, width, height, landmarks, pitches: pitches(which[k]), key: `captura ${which[k]}` }),
         (result, k) => {
           spots[which[k]] = result;
           done += 1;
@@ -224,7 +267,7 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
       say("Comparando las capturas con las fotos", 0.55 + 0.25 * part);
     });
     if (crew.stopped) return null;
-    const job = { task: "arrange", photos: photosNow, seen: all.map(({ count, x, y }) => ({ count, x, y })), pairs: [...matches, ...more], model, lenses: [out.lenses[0], lens] };
+    const job = { task: "arrange", threads: helping, photos: photosNow, seen: all.map(({ count, x, y }) => ({ count, x, y })), pairs: [...matches, ...more], model, lenses: [out.lenses[0], lens] };
     const end = await crew.one(job, (part) => say("Ajustando todas a la vez", 0.8 + 0.2 * part));
     if (crew.stopped) return null;
     // Las capturas no pueden dañar lo que ya estaba bien.

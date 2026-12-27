@@ -159,8 +159,13 @@
   color: var(--text);
 }
 
-.modelo-stage.marking canvas {
-  cursor: crosshair;
+.modelo-cloud {
+  z-index: 5;
+  background: #14262e;
+}
+
+#zone .ppk-step-status {
+  margin-top: 10px;
 }
 
 .modelo-objects {

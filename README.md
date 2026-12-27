@@ -51,13 +51,14 @@ cuenta (`judgeWork`): si las coordenadas o parte de las fotos son de otro trabaj
 El sitio pesa poco: con el GPS y la brújula del dron, sin alinear las fotos, se equivoca por cientos de píxeles. Por eso no
 aprueba ni descarta solo, y sin alinear las fotos la página no dice dónde «debería» verse un blanco que no encontró.
 
-Para eso está el paso «Blancos que faltan», que alinea las fotos en el navegador, con todos los núcleos del procesador
-(`gcp-align.js` reparte el trabajo entre hilos). Busca los detalles de cada foto (`align-features.js`), mide a qué altura está lo
-que se ve, compara cada foto con sus vecinas y ajusta todas a la vez (`align.js`). Las inclinadas se comparan como si miraran
-hacia abajo. Con eso sabe a un par de píxeles dónde cae cada blanco: lo busca en las fotos donde no se leyó, pasa a revisión
-las lecturas que quedan en otro sitio y dice dónde hay uno que no se ve claro. El lente del Mini 4 Pro ya está medido
-(`LENSES`), porque en un vuelo que solo mira hacia abajo el foco no se puede medir. La nube ligera de puntos se ve en 3D y se
-descarga en PLY.
+Para eso está el paso «Blancos que faltan», que alinea las fotos en el navegador, con la tarjeta gráfica y casi todos los núcleos
+del procesador (`gcp-align.js` reparte el trabajo entre hilos). Busca los detalles de cada foto (`align-features.js`), mide a qué
+altura está lo que se ve, compara cada foto con sus vecinas y ajusta todas a la vez (`align.js`). Las inclinadas se comparan como
+si miraran hacia abajo. Buscar y comparar los detalles lo hace la tarjeta (`align-gpu.js`), abierta una sola vez para todos los
+hilos (`align-card.js`); sin WebGPU, o si falla, sigue el procesador. El ajuste final se reparte entre hilos. Con eso sabe a un
+par de píxeles dónde cae cada blanco: lo busca en las fotos donde no se leyó, pasa a revisión las lecturas que quedan en otro
+sitio y dice dónde hay uno que no se ve claro. El lente del Mini 4 Pro ya está medido (`LENSES`), porque en un vuelo que solo mira
+hacia abajo el foco no se puede medir. La nube ligera de puntos se ve en 3D y se descarga en PLY.
 
 También ubica las que no traen GPS, como los cuadros PNG sacados de un video en órbita (`align-locate.js`). Cada una se endereza como
 si mirara hacia abajo, se compara con los puntos de las fotos ya alineadas y de ahí sale de dónde se tomó; después se ajustan todas
@@ -98,10 +99,13 @@ sueltos y la aspereza sin redondear las orillas (`dense-smooth.js`). Al final es
 que ahí ve otra cosa que las demás, empareja los tonos entre una foto y otra (`paint-gpu.js`, `dense-paint.js`) y escribe un GLB
 de unos 600,000 triángulos.
 
-Con «Solo la casa, con más detalle» se tocan las esquinas del terreno en el modelo ya hecho y sale otra vez solo esa parte, hasta con
-1,500,000 triángulos y las fotos a todo su detalle, sin alinearlas de nuevo. El modelo se baja completo o aligerado a unos 600,000 o
-300,000 triángulos; si para llegar ahí hubiera que mover algo más de 6 cm, se queda con unos pocos más. La escala es la del GPS del dron: en tres trabajos falló entre 0.1 y 0.8 % (en área, el doble). Para medir más
-fino hacen falta blancos. Pide WebGPU: Chrome o Edge en una computadora.
+Con «Escoger el área primero» solo se alinean las fotos y se ve la nube de puntos en 3D (`cloud-pick.js`). Encima se escoge qué
+parte se hace: todo, una caja que empieza alrededor de la casa y se ajusta arrastrándola, o un contorno esquina por esquina
+(`cloud-area.js`, sin DOM). «Solo la casa, con más detalle» abre lo mismo cuando el modelo ya está hecho. Esa parte sale hasta con
+1,500,000 triángulos y las fotos a todo su detalle, sin alinearlas de nuevo. El modelo se baja completo o aligerado a unos 600,000
+o 300,000 triángulos; si para llegar ahí hubiera que mover algo más de 6 cm, se queda con unos pocos más. La escala es la del GPS
+del dron: en tres trabajos falló entre 0.1 y 0.8 % (en área, el doble). Para medir más fino hacen falta blancos. Pide WebGPU:
+Chrome o Edge en una computadora.
 
 `mini4pro/splat.html` muestra la propiedad como un splat: millones de gotas de color en vez de una malla. Los carros, los cables, las
 matas y los postes se ven casi como en las fotos, pero la superficie no sirve para medir: para techos y sombra está el modelo. Se hace

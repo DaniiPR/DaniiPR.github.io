@@ -1,7 +1,7 @@
 // Dónde estaba el dron en una foto que no lo dice, como un cuadro sacado de un video. Se compara con los puntos de las fotos ya
 // alineadas: vista desde arriba, la foto calza sobre el plano de esos puntos con un giro, un tamaño y un corrimiento, y de ahí salen
 // el sitio, la altura y hacia dónde miraba. Las cuentas de alinear están en align.js. Sin DOM.
-import { lookDown, poseOf, project, solve, turned, unproject } from "./align.js?v=20261226d";
+import { lookDown, poseOf, project, solve, turned, unproject } from "./align.js?v=20261227e";
 
 /** Inclinaciones que se prueban (grados): con acertar a unos 15 basta. */
 export const PITCHES = [-30, -45, -60, -85];
@@ -60,7 +60,7 @@ function likeness(p, m, q, size, out) {
 const CLOSEST = 16;
 
 /** El punto que más se le parece a cada detalle, si el segundo queda lejos: [[detalle, punto]]. */
-function lookAlikes(a, b, ratio = 0.85) {
+export function lookAlikes(a, b, ratio = 0.85) {
   const [p, q] = [brief(a), brief(b)];
   const like = new Float64Array(b.count);
   const who = new Int32Array(CLOSEST);
@@ -156,16 +156,17 @@ export function resect({ R, C }, lens, pairs) {
 }
 
 /**
- * Busca de dónde se tomó la foto (en gris), probando cada inclinación de `pitches`. `find`: findFeatures. Da {pose, lens, inside,
+ * Busca de dónde se tomó la foto (en gris), probando cada inclinación de `pitches`. `find` y `alike`: findFeatures
+ * y lookAlikes, o las de align-gpu.js. Da {pose, lens, inside,
  * pitch} con la mejor, o null si ninguna llega a ENOUGH.
  */
-export function locate(gray, width, height, landmarks, find, { pitches = PITCHES, lens = videoLens(width, height) } = {}) {
+export async function locate(gray, width, height, landmarks, find, { pitches = PITCHES, alike = lookAlikes, lens = videoLens(width, height) } = {}) {
   let best = null;
   for (const pitch of pitches) {
     const tilted = poseOf({ center: [0, 0, 0], pitch });
     const view = lookDown(gray, width, height, tilted, lens) ?? { gray, width, height, lens, back: (x, y) => [x, y] };
-    const seen = find(view.gray, view.width, view.height, { limit: 3000 });
-    const pairs = lookAlikes(seen, landmarks).map(([i, j]) => {
+    const seen = await (view.warp && find.warped ? find.warped(gray, width, height, view.warp, { limit: 3000 }) : find(view.gray, view.width, view.height, { limit: 3000 }));
+    const pairs = (await alike(seen, landmarks)).map(([i, j]) => {
       const [x, y] = unproject(view.lens, seen.x[i], seen.y[i]);
       return [x, -y, landmarks.at[j * 3], landmarks.at[j * 3 + 1], i, j];
     });

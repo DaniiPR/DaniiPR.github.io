@@ -1,5 +1,6 @@
 // La página de la sombra del techo: abre un GLB o lo hace con las fotos (photos-model.js), entero o solo la casa; deja escoger los techos, calcula qué les da sombra en el año y da el modelo
 // partido en objetos. El trabajo pesado está en modelo-worker.js y el dibujo en modelo-view.js.
+import { EVERYTHING, firstBox, outlineOf, squareMetres } from "./cloud-area.js?v=20261227e";
 import { createModelView } from "./modelo-view.js?v=20261226i";
 import { droppedFiles } from "./dropped.js?v=20261226j";
 import { folderOf, foldersOf, inOrder } from "./photo-folders.js?v=20261226j";
@@ -34,8 +35,10 @@ let making = null;
 /** Las fotos escogidas para el próximo modelo, [{file, folder}], y lo que decía la página antes de escogerlas. */
 let basket = [];
 let saidBefore = "";
-/** Las esquinas que se han tocado de la parte que se quiere hacer aparte, [[x, y], ...], o null si no se está marcando. */
-let lot = null;
+/** La parte del vuelo que se está escogiendo en la nube: {placed (la alineación), area, name, whole (el modelo entero, si ya se hizo)}. */
+let zone = null;
+/** El dibujo de esa nube. */
+let picker = null;
 /** Triángulos de la casa sola: los que deja Metashape en alta. */
 const LOT_FACES = 1500000;
 
@@ -56,26 +59,27 @@ function setBusy(kind, text = "", part = 0) {
 }
 
 function refresh() {
+  const away = Boolean(making || zone);
   $("model-button").disabled = $("photos-button").disabled = $("folder-button").disabled = Boolean(busy);
-  $("make-button").disabled = $("basket-clear").disabled = Boolean(busy);
-  $("photos-button").hidden = Boolean(making);
-  $("model-button").hidden = Boolean(making) || basket.length > 0;
-  $("basket").hidden = $("make-button").hidden = $("basket-clear").hidden = Boolean(making) || !basket.length;
+  $("make-button").disabled = $("area-first").disabled = $("basket-clear").disabled = Boolean(busy);
+  $("photos-button").hidden = away;
+  $("model-button").hidden = away || basket.length > 0;
+  $("basket").hidden = $("make-button").hidden = $("area-first").hidden = $("basket-clear").hidden = away || !basket.length;
   $("folder-button").textContent = basket.length ? "Añadir carpeta" : opened ? "Otra carpeta" : "Escoger carpeta";
   $("photos-button").textContent = basket.length ? "Añadir fotos" : opened ? "Otras fotos" : "Escoger fotos";
   $("folder-button").classList.toggle("primary", !basket.length);
   $("folder-button").classList.toggle("outline", basket.length > 0);
-  $("folder-button").hidden = Boolean(making) || !("webkitdirectory" in $("folder-file"));
+  $("folder-button").hidden = away || !("webkitdirectory" in $("folder-file"));
   $("make-cancel").hidden = $("make-bar").hidden = !making;
-  $("made").hidden = !file?.made || !opened || Boolean(making);
-  $("made-tools").hidden = Boolean(lot);
-  $("lot").hidden = !lot;
+  $("made").hidden = !file?.made || !opened || away;
+  $("zone").hidden = $("cloud").hidden = !zone || Boolean(making);
+  $("model-status").hidden = Boolean(zone);
   $("whole-button").hidden = !file?.whole;
-  $("keep-model").disabled = $("lot-button").disabled = $("whole-button").disabled = Boolean(busy);
-  $("lot-make").disabled = Boolean(busy) || (lot?.length ?? 0) < 3;
-  $("lot-undo").disabled = !lot?.length;
-  $("stage").classList.toggle("marking", Boolean(lot));
-  $("calculate").disabled = $("outline-button").disabled = Boolean(busy) || !chosen.size || Boolean(lot);
+  $("keep-model").disabled = $("zone-button").disabled = $("whole-button").disabled = Boolean(busy);
+  $("zone-make").disabled = Boolean(busy) || (zone?.area.kind === "corners" && zone.area.points.length < 3);
+  $("zone-undo").hidden = zone?.area.kind !== "corners";
+  $("zone-undo").disabled = !zone?.area.points?.length;
+  $("calculate").disabled = $("outline-button").disabled = Boolean(busy) || !chosen.size || Boolean(zone);
   $("outline-save").disabled = Boolean(busy);
   $("outline-save").hidden = $("outlines").hidden = !outlines;
   $("save-model").disabled = Boolean(busy) || !result;
@@ -97,7 +101,7 @@ function open(next) {
   if (busy) return;
   file = next;
   $("model-button").textContent = "Escoger GLB";
-  opened = result = lot = outlines = null;
+  opened = result = outlines = null;
   chosen = new Set();
   $("results").hidden = true;
   $("step-model").classList.remove("error");
@@ -196,49 +200,56 @@ function setBasket(items) {
   refresh();
 }
 
-/** Hace el modelo con `photos`, o con `part` ({again, area}) solo una parte del que ya se hizo. */
-async function make3d(photos, part = null) {
-  if (busy) return;
-  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261227d");
-  if (!part && photos.length < LEAST_PHOTOS) return toast("Escoge todas las fotos del vuelo: con menos de " + LEAST_PHOTOS + " no sale un modelo.");
-  const name = part ? baseName().replace(/-casa$/, "") + "-casa" : "modelo-" + photos[0].name.replace(/\.[^.]*$/, "");
+const enough = (photos, least) => photos.length >= least || toast("Escoge todas las fotos del vuelo: con menos de " + least + " no sale un modelo.");
+const nameFor = (photos) => "modelo-" + photos[0].name.replace(/\.[^.]*$/, "");
+
+/** Espera por `start(onProgress)`, que da {promise, stop}, enseñando cómo va. Da lo que salga, o null si se canceló o falló. */
+async function making3d(start) {
   const before = $("model-status").textContent;
-  const show = (text, part) => {
+  $("step-model").classList.remove("error");
+  making = start((text, part) => {
     if (!making) return;
     $("model-status").textContent = text + "…";
     $("make-bar").firstElementChild.style.width = Math.round(100 * part) + "%";
-  };
-  const started = performance.now();
-  $("step-model").classList.remove("error");
-  making = modelFromPhotos(photos, { onProgress: show, ...part });
+  });
   busy = "make";
   refresh();
   try {
     const out = await making.promise;
-    making = null;
-    busy = null;
-    if (!out) {
-      $("model-status").textContent = before;
-      return refresh();
-    }
-    const time = (performance.now() - started) / 1000;
-    const next = new File([out.blob], name + ".glb", { type: "model/gltf-binary" });
-    next.made = "Hecho con " + out.used + " de " + out.total + " fotos en " + (time < 90 ? number(time, 0) + " s." : number(time / 60) + " min.") + (part ? " Solo lo marcado: para la sombra de lo que hay alrededor hace falta el modelo entero." : "") + " La escala es la del GPS del dron.";
-    next.again = out.again;
-    next.whole = part && (file.whole ?? file);
-    $("latitude").value = out.latitude.toFixed(1);
-    if (!part) setBasket([]);
-    open(next);
+    making = busy = null;
+    $("model-status").textContent = before;
+    refresh();
+    return out;
   } catch (error) {
     console.error(error);
     making = null;
     handlers.error({ during: "open", message: error.message || "No se pudo hacer el modelo." });
+    return null;
   }
+}
+
+/** Hace el modelo con `photos` o, si ya están alineadas, con `again`. `area` y `faces`: ver modelFromPhotos. Dice si salió. */
+async function make3d({ photos = null, again = null, area, faces, name, whole = null }) {
+  if (busy) return false;
+  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261227e");
+  if (photos && !enough(photos, LEAST_PHOTOS)) return false;
+  const started = performance.now();
+  const out = await making3d((onProgress) => modelFromPhotos(photos, { onProgress, again, area, faces }));
+  if (!out) return false;
+  const time = (performance.now() - started) / 1000;
+  const next = new File([out.blob], name + ".glb", { type: "model/gltf-binary" });
+  next.made = "Hecho con " + out.used + " de " + out.total + " fotos en " + (time < 90 ? number(time, 0) + " s." : number(time / 60) + " min.") + (area ? " Solo el área escogida: para la sombra de lo que hay alrededor hace falta el modelo entero." : "") + " La escala es la del GPS del dron.";
+  next.again = out.again;
+  next.whole = whole;
+  $("latitude").value = out.latitude.toFixed(1);
+  if (!whole) setBasket([]);
+  open(next);
+  return true;
 }
 
 /** Lo que se soltó o se escogió, [{file, folder}]: un modelo, o fotos que se suman a las que ya estaban. */
 async function take(items) {
-  if (busy) return;
+  if (busy || zone) return;
   const { isPhoto, withoutCopies } = await import("./gcp-photos.js?v=20261226b");
   const photos = inOrder(items.filter(({ file: f }) => isPhoto(f.name)));
   // En la carpeta de un vuelo puede haber también un modelo viejo.
@@ -253,18 +264,54 @@ async function take(items) {
   setBasket(inOrder([...basket, ...fresh]));
 }
 
-// ---------- Solo la casa ----------
+// ---------- La parte del vuelo que se hace, escogida en la nube ----------
 
-function markLot(corners) {
-  lot = corners;
-  view.clearLines();
-  if (lot?.length) view.ring(lot, PERIMETER, 3);
-  const area = lot ? Math.abs(lot.reduce((s, [x, y], i) => s + x * lot[(i + 1) % lot.length][1] - y * lot[(i + 1) % lot.length][0], 0)) / 2 : 0;
-  $("lot-status").textContent = !lot?.length
-    ? "Toca en el modelo las esquinas del terreno, una por una y en orden."
-    : lot.length < 3
-      ? "Van " + lot.length + ". Hacen falta por lo menos 3 esquinas."
-      : "Van " + lot.length + " esquinas, unos " + number(area, 0) + " m². Sale hasta con " + LOT_FACES.toLocaleString("en-US") + " triángulos y las fotos a todo su detalle.";
+/** Una caja alrededor de la casa que voló el dron. */
+const houseIn = ({ job: { cloud, poses, cameras } }) => firstBox(cloud.points, poses.filter((_, i) => !cameras[i].loose).map((p) => p.C));
+
+function showZone() {
+  const { area, placed } = zone;
+  const size = number(squareMetres(outlineOf(area)), 0) + " m²";
+  $("zone-status").textContent =
+    area.kind === "box"
+      ? "Caja de " + number(area.wide) + " × " + number(area.long) + " m (" + size + "). Arrastra los puntos amarillos para ajustarla; el blanco la mueve y el azul la gira. Incluye lo que pueda darle sombra al techo."
+      : area.kind === "corners"
+        ? (area.points.length < 3 ? "" : area.points.length + " esquinas, " + size + ". ") + "Toca el techo o el suelo para marcar cada esquina, en orden. Arrastra una para corregirla."
+        : "Se hace todo lo que voló el dron, con " + placed.used + " fotos.";
+  for (const b of $("zone-kinds").children) {
+    b.classList.toggle("selected", b.dataset.kind === area.kind);
+    b.setAttribute("aria-pressed", String(b.dataset.kind === area.kind));
+    b.hidden = b.dataset.kind === "all" && Boolean(zone.whole);
+  }
+  refresh();
+}
+
+async function openZone(next) {
+  try {
+    const { createCloudPicker } = await import("./cloud-pick.js?v=20261227e");
+    if (busy || zone) return;
+    zone = next;
+    // Primero se enseña, para que tenga tamaño.
+    refresh();
+    picker = createCloudPicker($("cloud"), {
+      onArea(area) {
+        zone.area = area;
+        showZone();
+      },
+    });
+    picker.show(zone.placed.job, zone.area);
+    setCloudView("side");
+    showZone();
+  } catch (error) {
+    console.error(error);
+    closeZone();
+    toast("Este navegador no pudo dibujar la nube en 3D.");
+  }
+}
+
+function closeZone() {
+  picker?.dispose();
+  picker = zone = null;
   refresh();
 }
 
@@ -289,8 +336,7 @@ function showRoofs() {
 
 function pick(cell) {
   if (busy || !opened) return;
-  const { w, x0, y0, cell: size } = opened.grid;
-  if (lot) return markLot([...lot, [x0 + ((cell % w) + 0.5) * size, y0 + (Math.floor(cell / w) + 0.5) * size]]);
+  const { w } = opened.grid;
   // Un poco de margen: el dedo no siempre cae justo en el techo.
   let id = 0;
   for (let r = 0; r <= 3 && !id; r += 1) for (let dy = -r; dy <= r && !id; dy += 1) for (let dx = -r; dx <= r && !id; dx += 1) id = opened.roofLabel[cell + dy * w + dx] || 0;
@@ -536,6 +582,12 @@ function setView(kind) {
   $("view-side").classList.toggle("selected", kind !== "top");
 }
 
+function setCloudView(kind) {
+  picker[kind === "top" ? "fromAbove" : "fromSide"]();
+  $("cloud-top").classList.toggle("selected", kind === "top");
+  $("cloud-side").classList.toggle("selected", kind !== "top");
+}
+
 $("model-button").addEventListener("click", () => $("model-file").click());
 $("drop").addEventListener("click", () => $($("folder-button").hidden ? "photos-file" : "folder-file").click());
 $("model-file").addEventListener("change", (e) => {
@@ -551,7 +603,17 @@ for (const id of ["photos-file", "folder-file"]) {
     if (picked.length) take(picked);
   });
 }
-$("make-button").addEventListener("click", () => make3d(basket.map((p) => p.file)));
+$("make-button").addEventListener("click", () => {
+  const photos = basket.map((p) => p.file);
+  make3d({ photos, name: nameFor(photos) });
+});
+$("area-first").addEventListener("click", async () => {
+  const photos = basket.map((p) => p.file);
+  const { ALIGNING, LEAST_PHOTOS, placePhotos } = await import("./photos-model.js?v=20261227e");
+  if (busy || !enough(photos, LEAST_PHOTOS)) return;
+  const placed = await making3d((onProgress) => placePhotos(photos, { onProgress: (text, part) => onProgress(text, part / ALIGNING) }));
+  if (placed) openZone({ placed, area: houseIn(placed), name: nameFor(photos), whole: null });
+});
 $("basket-clear").addEventListener("click", () => setBasket([]));
 $("make-cancel").addEventListener("click", () => {
   making?.stop();
@@ -576,22 +638,29 @@ $("splat-button").addEventListener("click", () => {
   };
   addEventListener("message", give);
 });
-$("lot-button").addEventListener("click", () => {
-  setView("top");
-  markLot([]);
+$("zone-button").addEventListener("click", () => openZone({ placed: file.again, area: houseIn(file.again), name: baseName().replace(/-casa$/, ""), whole: file.whole ?? file }));
+$("zone-kinds").addEventListener("click", ({ target: { dataset } }) => {
+  if (!dataset.kind || dataset.kind === zone.area.kind) return;
+  zone.area = dataset.kind === "all" ? EVERYTHING : dataset.kind === "box" ? houseIn(zone.placed) : { kind: "corners", points: [] };
+  picker.set(zone.area);
+  showZone();
 });
-$("lot-undo").addEventListener("click", () => markLot(lot.slice(0, -1)));
-$("lot-cancel").addEventListener("click", () => {
-  markLot(null);
-  if (result) showResult();
-  else if (outlines) showOutlines();
+$("zone-undo").addEventListener("click", () => {
+  zone.area = { ...zone.area, points: zone.area.points.slice(0, -1) };
+  picker.set(zone.area);
+  showZone();
 });
-$("lot-make").addEventListener("click", () => {
-  const { origin } = opened;
-  const area = lot.map(([x, y]) => [x + origin[0], y + origin[1]]);
-  markLot(null);
-  make3d(null, { again: file.again, area, faces: LOT_FACES });
+$("zone-cancel").addEventListener("click", closeZone);
+$("zone-make").addEventListener("click", async () => {
+  const given = zone;
+  const some = given.area.kind !== "all";
+  // La nube suelta la tarjeta gráfica, que hace falta para el modelo. Si no sale, se vuelve a ella.
+  closeZone();
+  const part = some ? { area: outlineOf(given.area), faces: LOT_FACES, name: given.name + "-casa" } : { name: given.name };
+  if (!(await make3d({ again: given.placed, whole: given.whole, ...part }))) openZone(given);
 });
+$("cloud-top").addEventListener("click", () => setCloudView("top"));
+$("cloud-side").addEventListener("click", () => setCloudView("side"));
 $("view-top").addEventListener("click", () => setView("top"));
 $("view-side").addEventListener("click", () => setView("side"));
 $("tint").addEventListener("change", (e) => view.tint(e.target.checked));
