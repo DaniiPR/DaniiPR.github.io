@@ -2,9 +2,9 @@
 // deja mirar por todos lados. El entrenamiento y el dibujo están en splat-worker.js.
 import { OrbitControls, PerspectiveCamera } from "./vendor/three-lite.js?v=188";
 import { droppedFiles } from "./dropped.js?v=20261226j";
-import { isPhoto, withoutCopies } from "./gcp-photos.js?v=20261226b";
+import { isPhoto, withoutCopies } from "./gcp-photos.js?v=20261227f";
 import { folderOf, inOrder } from "./photo-folders.js?v=20261226j";
-import { ALIGNING, placePhotos } from "./photos-model.js?v=20261227e";
+import { ALIGNING, placePhotos } from "./photos-model.js?v=20261227f";
 import { screenCamera } from "./splat-job.js?v=20261226g";
 
 const $ = (id) => document.getElementById(id);

@@ -18,6 +18,52 @@ export function neighbours(index) {
   return out;
 }
 
+/**
+ * Parte los lados que `long(a, b)` diga ([x, y, z] de cada punta) hasta que no quede ninguno, sin abrir rendijas: el de al lado se parte
+ * igual. En un techo liso los triángulos son grandes, y cada uno lleva una sola foto: debajo de una palma no hay foto que lo vea
+ * entero sin hojas.
+ */
+export function finer({ position, index }, long, rounds = 5) {
+  const place = Array.from(position);
+  let now = index;
+  const at = (v) => [place[v * 3], place[v * 3 + 1], place[v * 3 + 2]];
+  for (let r = 0; r < rounds; r += 1) {
+    const cut = new Map();
+    const middle = (a, b) => {
+      const key = a < b ? a * 4294967296 + b : b * 4294967296 + a;
+      let v = cut.get(key);
+      if (v === undefined) {
+        const [p, q] = a < b ? [at(a), at(b)] : [at(b), at(a)];
+        v = -1;
+        if (long(p, q)) {
+          v = place.length / 3;
+          place.push((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2);
+        }
+        cut.set(key, v);
+      }
+      return v;
+    };
+    const next = [];
+    const before = place.length;
+    for (let e = 0; e < now.length; e += 3) {
+      let [a, b, c] = [now[e], now[e + 1], now[e + 2]];
+      let [ab, bc, ca] = [middle(a, b), middle(b, c), middle(c, a)];
+      const cuts = (ab >= 0) + (bc >= 0) + (ca >= 0);
+      if (!cuts) next.push(a, b, c);
+      else if (cuts === 3) next.push(a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca);
+      else {
+        // Se gira hasta que el lado partido (o el entero, si son dos) quede entre a y b.
+        while (cuts === 1 ? ab < 0 : ab >= 0) [a, b, c, ab, bc, ca] = [b, c, a, bc, ca, ab];
+        if (cuts === 1) next.push(a, ab, c, ab, b, c);
+        else next.push(a, b, bc, a, bc, ca, ca, bc, c);
+      }
+    }
+    now = next;
+    if (place.length === before) break;
+  }
+  return { position: Float32Array.from(place), index: Uint32Array.from(now) };
+}
+
 /** La dirección de cada triángulo sin los bultitos (promedio de sus vecinos), para escoger la foto. xyz_, de a 4. */
 export function smoothNormals(position, index, near, rounds = 3) {
   const n = index.length / 3;
@@ -215,6 +261,33 @@ export function gainsOf(rated, best, photos) {
 }
 
 /**
+ * El brillo del modelo: el de las fotos (`still`, las que no son de un video), y si aun así lo más claro se quema, un poco menos. Lo que
+ * se saca de un video suele venir quemado; si el modelo tomara el brillo de en medio de todas, un techo blanco quedaría sin detalle.
+ * `size`: lo que mide cada triángulo, que un techo liso tiene pocos y grandes.
+ */
+export function exposed(gains, rated, best, still, size) {
+  const sound = still.some(Boolean) ? still : still.map(() => true);
+  const sorted = (list) => Float64Array.from(list).sort();
+  const own = sorted(gains.filter((_, i) => sound[i]));
+  const base = own[own.length >> 1];
+  // Cuánta superficie hay de cada tono, de a centésimas.
+  const area = new Float64Array(400);
+  for (let t = 0; t < size.length; t += 1) {
+    for (let k = t * best * 2; k < (t + 1) * best * 2 && rated[k]; k += 2) {
+      const photo = (rated[k] & 65535) - 1;
+      const tone = rated[k + 1] / 65535;
+      if (!sound[photo] || tone > 0.98) continue;
+      area[Math.min(399, Math.floor(((tone * gains[photo]) / base) * 100))] += size[t];
+      break;
+    }
+  }
+  let [high, over] = [399, area.reduce((a, b) => a + b, 0) * 0.02];
+  for (; high > 0 && over >= area[high]; high -= 1) over -= area[high];
+  const less = Math.max(0.8, Math.min(1, 0.95 / Math.max((high + 1) / 100, 1e-6)));
+  return gains.map((g) => (g / base) * less);
+}
+
+/**
  * El color parejo de los triángulos que ninguna foto vio (`label` -1): sigue suave desde lo que tienen al lado. `colors`: [r, g, b,
  * peso] por vértice, sumados. Da por triángulo 0xRRGGBB, en pasos de 4 para que muchos compartan el mismo.
  */
@@ -265,15 +338,15 @@ export function hiddenColors(colors, index, label, rounds = 80) {
   return out;
 }
 
-/** Pone rectángulos [ancho, alto] en filas dentro de un cuadrado. Da las esquinas, o null si no caben. */
-export function shelves(sizes, side) {
+/** Pone rectángulos [ancho, alto] en filas dentro de una imagen de `side` × `most`. Da las esquinas, o null si no caben. */
+export function shelves(sizes, side, most = side) {
   const order = sizes.map((_, i) => i).sort((a, b) => sizes[b][1] - sizes[a][1]);
   const out = new Array(sizes.length);
   let [x, y, tall] = [0, 0, 0];
   for (const i of order) {
     const [w, h] = sizes[i];
     if (x + w > side) [x, y, tall] = [0, y + tall, 0];
-    if (w > side || y + h > side) return null;
+    if (w > side || y + h > most) return null;
     out[i] = [x, y];
     x += w;
     tall = Math.max(tall, h);
@@ -282,12 +355,13 @@ export function shelves(sizes, side) {
 }
 
 /**
- * Reparte la malla en pedazos de una sola foto y los acomoda en el atlas. `project(foto, vértice)` da [u, v] en la foto derecha.
+ * Reparte la malla en pedazos de una sola foto y los acomoda en el atlas, de `side` de ancho y hasta `high` de alto: `size` es lo que
+ * midió. `most`: por cuánto se agranda la foto derecha si hay sitio. `project(foto, vértice)` da [u, v] en la foto derecha.
  * Devuelve la malla con sus coordenadas de textura {vertex: vértice original, uv, index}, y para pegar las fotos: `photo` (la de cada
  * vértice, más uno), `spots` (dónde va en el atlas y dónde está en la foto) y `lists` (foto → sus triángulos). Lo que ninguna foto vio
  * lleva su color de `colors` (el de `hiddenColors`), de una paleta que va en una esquina: `palette`, para `atlas.dab`.
  */
-export function layout({ index, near, label, project, colors = null }, side, most = 2) {
+export function layout({ index, near, label, project, colors = null }, side, most = 2, high = side) {
   const n = label.length;
   const chart = new Int32Array(n).fill(-1);
   const boxes = [];
@@ -332,10 +406,13 @@ export function layout({ index, near, label, project, colors = null }, side, mos
   while (!spots) {
     sizes = boxes.map((b) => [Math.ceil((b.x1 - b.x0) * scale) + 2 * PAD, Math.ceil((b.y1 - b.y0) * scale) + 2 * PAD]);
     if (across) sizes.push([across * DAB, across * DAB]);
-    spots = shelves(sizes, side);
-    if (!spots) scale *= 0.95;
+    spots = shelves(sizes, side, high);
+    if (!spots) scale *= 0.97;
     if (scale < 0.02) throw new Error("La textura no cabe.");
   }
+  // El alto, justo: en pasos de 512, que se pueden ir partiendo a la mitad para las copias chicas.
+  const step = Math.min(512, high);
+  const tall = Math.min(high, Math.ceil(spots.reduce((m, [, y], i) => Math.max(m, y + sizes[i][1]), 1) / step) * step);
   const uv = [];
   const vertex = [];
   const photo = [];
@@ -350,7 +427,7 @@ export function layout({ index, near, label, project, colors = null }, side, mos
       vertex.push(v);
       uv.push(a, b);
       photo.push(from);
-      spot.push(a * side, b * side, x, y);
+      spot.push(a * side, b * tall, x, y);
       made.set(key, i);
     }
     return i;
@@ -360,7 +437,7 @@ export function layout({ index, near, label, project, colors = null }, side, mos
     const c = chart[Math.floor(e / 3)];
     if (c < 0) continue;
     const b = boxes[c];
-    out[e] = put(index[e], (spots[c][0] + PAD + (at[e * 2] - b.x0) * scale) / side, (spots[c][1] + PAD + (at[e * 2 + 1] - b.y0) * scale) / side, index[e] * total + c, b.photo + 1, at[e * 2], at[e * 2 + 1]);
+    out[e] = put(index[e], (spots[c][0] + PAD + (at[e * 2] - b.x0) * scale) / side, (spots[c][1] + PAD + (at[e * 2 + 1] - b.y0) * scale) / tall, index[e] * total + c, b.photo + 1, at[e * 2], at[e * 2 + 1]);
     if (!lists.has(b.photo)) lists.set(b.photo, []);
     lists.get(b.photo).push(out[e]);
   }
@@ -377,8 +454,8 @@ export function layout({ index, near, label, project, colors = null }, side, mos
   for (let t = 0; t < n; t += 1) {
     if (chart[t] >= 0) continue;
     const i = shades.get(colors ? colors[t] : 0x808080);
-    const [a, b] = [(px + ((i % across) + 0.5) * DAB) / side, (py + (Math.floor(i / across) + 0.5) * DAB) / side];
+    const [a, b] = [(px + ((i % across) + 0.5) * DAB) / side, (py + (Math.floor(i / across) + 0.5) * DAB) / tall];
     for (let e = t * 3; e < t * 3 + 3; e += 1) out[e] = put(index[e], a, b, index[e] * shades.size + i);
   }
-  return { vertex: Uint32Array.from(vertex), uv: Float32Array.from(uv), index: out, photo: Uint32Array.from(photo), spots: Float32Array.from(spot), lists, palette, scale, charts: boxes.length };
+  return { vertex: Uint32Array.from(vertex), uv: Float32Array.from(uv), index: out, photo: Uint32Array.from(photo), spots: Float32Array.from(spot), lists, palette, scale, size: [side, tall], charts: boxes.length };
 }

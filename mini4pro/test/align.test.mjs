@@ -308,7 +308,8 @@ test("la lista de cámaras dice dónde estaba el dron y hacia dónde miraba", ()
   assert.equal(cameras.length, photos.length);
   const { lat, lon, altitude, yaw, pitch } = cameras[24];
   const [x, y, z] = result.out.poses[24].C;
-  assert.ok(Math.abs((lat - 10) * 111195 - y) < 0.01 && Math.abs((lon - 20) * 111195 * Math.cos((10 * Math.PI) / 180) - x) < 0.01);
+  // Un grado cerca de los 10 de latitud, según el elipsoide: 110,608 m hacia el norte y 109,639 m hacia el este.
+  assert.ok(Math.abs((lat - 10) * 110608 - y) < 0.01 && Math.abs((lon - 20) * 109639 - x) < 0.01);
   assert.ok(altitude === z && Math.abs(pitch + 90) < 2 && Math.abs(yaw) < 3, `${yaw} ${pitch}`);
   const lines = toCamerasCsv(cameras).trim().split("\n");
   assert.equal(lines[0], "photo,folder,lat,lon,altitude,yaw,pitch,roll,gps");

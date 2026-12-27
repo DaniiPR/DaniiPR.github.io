@@ -5,7 +5,7 @@
 export const BEST = 6;
 
 const VIEW = /* wgsl */ `
-struct View { size: vec2f, focal: f32, photo: u32, a: vec4f, b: vec4f, c: vec4f, half: vec4f }
+struct View { size: vec2f, focal: f32, photo: u32, a: vec4f, b: vec4f, c: vec4f, half: vec4f, span: vec4f }
 @group(0) @binding(0) var<uniform> view: View;
 fn inside(X: vec3f) -> vec3f {
   return vec3f(dot(view.a.xyz, X) + view.a.w, dot(view.b.xyz, X) + view.b.w, dot(view.c.xyz, X) + view.c.w);
@@ -27,8 +27,49 @@ const SCORE = VIEW + /* wgsl */ `
 @group(0) @binding(4) var<storage, read_write> best: array<vec2u>;
 @group(0) @binding(5) var depth: texture_depth_2d;
 @group(0) @binding(6) var photo: texture_2d<f32>;
+@group(0) @binding(7) var ranges: texture_2d<u32>;
+
+/** Lo que esta foto midió en p, en metros, o 0 si no se supo. */
+fn measured(p: vec2f) -> f32 {
+  let v = f32(textureLoad(ranges, vec2i(p), 0).r);
+  return select(0.0, 1.0 / ((v - 1.0) / 65533.0 * (1.0 / view.span.x - 1.0 / view.span.y) + 1.0 / view.span.y), v > 0.0);
+}
+
+// Cuánto fiarse de lo que esta foto ve en q, a z metros de fondo: poco si pasa pegada a algo que queda delante. Las hojas se mueven y
+// la malla no las tiene completas, así que ahí la foto suele traer hoja y no lo que hay detrás. Lo que la foto misma midió dice dónde
+// estaba la hoja en ese momento.
+fn clear(q: vec2f, z: f32) -> f32 {
+  let mine = measured(q);
+  if (mine > 0.0 && mine < z - 0.15) { return 0.05; }
+  let r = 0.2 * view.focal / z;
+  for (var i = 0; i < 16; i++) {
+    let a = f32(i) * 0.785398;
+    let p = q + vec2f(cos(a), sin(a)) * r * select(0.5, 1.0, i < 8);
+    if (any(p < vec2f(0.0)) || any(p >= view.size)) { continue; }
+    if (0.3 / max(textureLoad(depth, vec2i(p), 0), 1e-6) < z - 0.6) { return 0.15; }
+    let there = measured(p);
+    if (there > 0.0 && there < z - 0.6) { return 0.15; }
+  }
+  return select(0.7, 1.0, mine > 0.0);
+}
 
 fn corner(i: u32) -> vec3f { return vec3f(position[i * 3u], position[i * 3u + 1u], position[i * 3u + 2u]); }
+
+/** Qué parte de un triángulo grande tiene algo delante, mirando 15 puntos: en un techo liso cabe una hoja entre las esquinas. */
+fn behind(p: array<vec3f, 3>, mid: vec3f) -> f32 {
+  var bad = 0.0;
+  for (var a = 0; a < 5; a++) {
+    for (var b = 0; b < 5 - a; b++) {
+      let X = mix(p[0] + (p[1] - p[0]) * f32(a) * 0.25 + (p[2] - p[0]) * f32(b) * 0.25, mid, 0.05);
+      let Y = inside(X);
+      let q = Y.xy / Y.z * view.focal + 0.5 * view.size;
+      let mine = measured(q);
+      let near = 0.3 / max(textureLoad(depth, vec2i(q), 0), 1e-6);
+      if ((mine > 0.0 && mine < Y.z - 0.15) || Y.z > near * 1.003 + 0.05) { bad += 1.0; } else if (mine == 0.0) { bad += 0.3; }
+    }
+  }
+  return bad / 15.0;
+}
 
 @compute @workgroup_size(64)
 fn score(@builtin(global_invocation_id) id: vec3u) {
@@ -54,11 +95,13 @@ fn score(@builtin(global_invocation_id) id: vec3u) {
     if (Y.z > near * 1.003 + 0.05) { return; }
     if (i == 0) { at = q; }
   }
+  var free = 1.0;
+  if (max(length(p[1] - p[0]), max(length(p[2] - p[1]), length(p[0] - p[2]))) > 0.1) { free = max(0.02, pow(1.0 - behind(p, mid), 4.0)); }
   let off = length((at - 0.5 * view.size) / (0.5 * view.size));
   let tone = textureLoad(photo, vec2i(at) / 4, 2).r;
   // Donde la foto salió quemada no hay detalle que copiar.
-  let burnt = 1.0 - 0.6 * smoothstep(0.93, 1.0, tone);
-  let s = u32(clamp(view.focal / far * pow(slant, 1.3) * (1.0 - 0.25 * off) * burnt * 64.0, 1.0, 65535.0));
+  let burnt = 1.0 - 0.75 * smoothstep(0.93, 0.99, tone);
+  let s = u32(clamp(view.focal / far * pow(slant, 1.3) * (1.0 - 0.25 * off) * burnt * view.span.z * free * clear(at, inside(mid).z) * 64.0, 1.0, 65535.0));
   var mine = vec2u((s << 16u) | (view.photo + 1u), u32(tone * 65535.0));
   for (var k = 0u; k < ${BEST}u; k++) {
     let old = best[t * ${BEST}u + k];
@@ -83,6 +126,31 @@ const TONES = VIEW + /* wgsl */ `
 @group(0) @binding(6) var smooth_: sampler;
 @group(0) @binding(7) var<storage, read> corners: array<vec2u>;
 @group(0) @binding(8) var<storage, read_write> own: array<vec4f>;
+@group(0) @binding(9) var ranges: texture_2d<u32>;
+
+/** Lo que esta foto midió en p, en metros, o 0 si no se supo. */
+fn measured(p: vec2f) -> f32 {
+  let v = f32(textureLoad(ranges, vec2i(p), 0).r);
+  return select(0.0, 1.0 / ((v - 1.0) / 65533.0 * (1.0 / view.span.x - 1.0 / view.span.y) + 1.0 / view.span.y), v > 0.0);
+}
+
+// Cuánto fiarse de lo que esta foto ve en q, a z metros de fondo: poco si pasa pegada a algo que queda delante. Las hojas se mueven y
+// la malla no las tiene completas, así que ahí la foto suele traer hoja y no lo que hay detrás. Lo que la foto misma midió dice dónde
+// estaba la hoja en ese momento.
+fn clear(q: vec2f, z: f32) -> f32 {
+  let mine = measured(q);
+  if (mine > 0.0 && mine < z - 0.15) { return 0.05; }
+  let r = 0.2 * view.focal / z;
+  for (var i = 0; i < 16; i++) {
+    let a = f32(i) * 0.785398;
+    let p = q + vec2f(cos(a), sin(a)) * r * select(0.5, 1.0, i < 8);
+    if (any(p < vec2f(0.0)) || any(p >= view.size)) { continue; }
+    if (0.3 / max(textureLoad(depth, vec2i(p), 0), 1e-6) < z - 0.6) { return 0.15; }
+    let there = measured(p);
+    if (there > 0.0 && there < z - 0.6) { return 0.15; }
+  }
+  return select(0.7, 1.0, mine > 0.0);
+}
 
 fn vertexAt(v: u32) -> vec3f { return vec3f(position[v * 3u], position[v * 3u + 1u], position[v * 3u + 2u]); }
 
@@ -107,7 +175,7 @@ fn gather(@builtin(global_invocation_id) id: vec3u) {
   let color = c.rgb / c.a;
   let rim = min(vec2f(1.0), (1.0 - abs(off) / view.half.xy) * 4.0);
   let burnt = smoothstep(0.85, 0.99, max(color.r, max(color.g, color.b)));
-  let w = pow(view.focal / far * 0.02 * slant, 2.0) * rim.x * rim.y * (1.0 - 0.9 * burnt);
+  let w = pow(view.focal / far * 0.02 * slant, 2.0) * rim.x * rim.y * (1.0 - 0.9 * burnt) * view.span.z * clear(q, Y.z);
   sums[v] += vec4f(color * view.half.z, 1.0) * w;
 }
 
@@ -144,7 +212,7 @@ fn ratio(@builtin(global_invocation_id) id: vec3u) {
 
 /** Copia cada triángulo de la foto original (con la curva del lente) a su lugar en el atlas. */
 const COPY = /* wgsl */ `
-struct Lens { size: vec2f, focal: f32, k1: f32, f: f32, cx: f32, cy: f32, k2: f32, p1: f32, p2: f32, w: f32, h: f32, atlas: f32, a: f32, b: f32, c: f32 }
+struct Lens { size: vec2f, focal: f32, k1: f32, f: f32, cx: f32, cy: f32, k2: f32, p1: f32, p2: f32, w: f32, h: f32, atlas: vec2f, a: f32, b: f32 }
 @group(0) @binding(0) var<uniform> lens: Lens;
 @group(0) @binding(1) var photo: texture_2d<f32>;
 @group(0) @binding(2) var smooth_: sampler;
@@ -218,8 +286,8 @@ const FILL = /* wgsl */ `
 }
 `;
 
-/** `size`: [ancho, alto] y `focal` de las fotos derechas (las de dense-gpu.js). */
-export async function createPainter({ device }, { width, height, focal }) {
+/** `width`, `height`, `focal`, `lo` y `hi`: los de las fotos derechas (createStereo de dense-gpu.js). */
+export async function createPainter({ device }, { width, height, focal, lo, hi }) {
   const T = GPUTextureUsage;
   const B = GPUBufferUsage;
   const module = (code) => device.createShaderModule({ code });
@@ -250,12 +318,12 @@ export async function createPainter({ device }, { width, height, focal }) {
   };
 
   const bind = (pipeline, resources) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: resources.map(([binding, resource]) => ({ binding, resource })) });
-  const viewOf = ({ pose: { R, C }, half }, photo, gain = 1) => {
-    const raw = new ArrayBuffer(80);
+  const viewOf = ({ pose: { R, C }, half, trust = 1 }, photo, gain = 1) => {
+    const raw = new ArrayBuffer(96);
     new Float32Array(raw).set([width, height, focal]);
     new Uint32Array(raw)[3] = photo;
     for (let r = 0; r < 3; r += 1) new Float32Array(raw).set([R[r * 3], R[r * 3 + 1], R[r * 3 + 2], -(R[r * 3] * C[0] + R[r * 3 + 1] * C[1] + R[r * 3 + 2] * C[2])], 4 + r * 4);
-    new Float32Array(raw).set([half[0] - 8, half[1] - 8, gain], 16);
+    new Float32Array(raw).set([half[0] - 8, half[1] - 8, gain, 0, lo, hi, trust], 16);
     return filled(raw, B.UNIFORM);
   };
   /** Lo que tapa a lo demás desde una foto. */
@@ -275,8 +343,9 @@ export async function createPainter({ device }, { width, height, focal }) {
   };
 
   /**
-   * Las mejores fotos de cada triángulo: Uint32Array con BEST parejas [nota << 16 | foto + 1, tono]. `views`: [{pose, gray, half}],
-   * con la foto gris ya derecha y [medio ancho, medio alto] de lo que en ella es foto.
+   * Las mejores fotos de cada triángulo: Uint32Array con BEST parejas [nota << 16 | foto + 1, tono]. `views`: [{pose, gray, half,
+   * ranges, trust}], con la foto gris ya derecha, lo que midió (`checked` de createStereo), cuánto fiarse de ella (de 0 a 1) y [medio
+   * ancho, medio alto] de lo que en ella es foto.
    */
   async function rate({ position, index, normal }, views) {
     const triangles = index.length / 3;
@@ -285,11 +354,11 @@ export async function createPainter({ device }, { width, height, focal }) {
     const back = device.createBuffer({ size: best.size, usage: B.MAP_READ | B.COPY_DST });
     const depth = device.createTexture({ size: [width, height], format: "depth32float", usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING });
     const uniforms = views.map((v, photo) => viewOf(v, photo));
-    views.forEach(({ gray }, photo) => {
+    views.forEach(({ gray, ranges }, photo) => {
       const encoder = device.createCommandEncoder();
       cover(encoder, uniforms[photo], depth, buffers[0], buffers[1], index.length);
       const pass = encoder.beginComputePass();
-      each(pass, scoring, [{ buffer: uniforms[photo] }, ...buffers.map((buffer) => ({ buffer })), { buffer: best }, depth.createView(), gray.createView()].map((r, i) => [i, r]), triangles);
+      each(pass, scoring, [{ buffer: uniforms[photo] }, ...buffers.map((buffer) => ({ buffer })), { buffer: best }, depth.createView(), gray.createView(), ranges.createView()].map((r, i) => [i, r]), triangles);
       pass.end();
       device.queue.submit([encoder.finish()]);
     });
@@ -303,7 +372,8 @@ export async function createPainter({ device }, { width, height, focal }) {
   }
 
   /**
-   * El tono de cada vértice según todas las fotos que lo ven. `normal`: el de cada vértice (xyz_); `views`: [{pose, half, tone, gain}].
+   * El tono de cada vértice según todas las fotos que lo ven. `normal`: el de cada vértice (xyz_); `views`: [{pose, half, tone, gain, ranges,
+   * trust}].
    * Da {colors: [r, g, b, peso] por vértice, sumados; y lo que usa `match`}.
    */
   async function gather({ position, index, normal }, views) {
@@ -317,7 +387,7 @@ export async function createPainter({ device }, { width, height, focal }) {
       const encoder = device.createCommandEncoder();
       cover(encoder, uniforms[photo], depth, place, list, index.length);
       const pass = encoder.beginComputePass();
-      each(pass, gathering, [[0, { buffer: uniforms[photo] }], [1, { buffer: place }], [2, { buffer: facing }], [3, { buffer: sums }], [4, depth.createView()], [5, v.tone.createView()], [6, smooth]], vertices);
+      each(pass, gathering, [[0, { buffer: uniforms[photo] }], [1, { buffer: place }], [2, { buffer: facing }], [3, { buffer: sums }], [4, depth.createView()], [5, v.tone.createView()], [6, smooth], [9, v.ranges.createView()]], vertices);
       pass.end();
       device.queue.submit([encoder.finish()]);
     });
@@ -349,12 +419,12 @@ export async function createPainter({ device }, { width, height, focal }) {
   }
 
   /**
-   * El atlas, de `side` × `side`. `spots`: por vértice, [x, y] en el atlas y [x, y] en su foto derecha (px); `tints`: de `match`.
+   * El atlas, de `side` × `tall`. `spots`: por vértice, [x, y] en el atlas y [x, y] en su foto derecha (px); `tints`: de `match`.
    * `add(bitmap, lente, [w, h], triángulos)` pega los triángulos (índices de vértices) de una foto.
    */
-  function atlas(side, spots, tints) {
+  function atlas([side, tall], spots, tints) {
     const levels = 9;
-    const texture = device.createTexture({ size: [side, side], mipLevelCount: levels, format: "rgba8unorm", usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING | T.COPY_DST });
+    const texture = device.createTexture({ size: [side, tall], mipLevelCount: levels, format: "rgba8unorm", usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING | T.COPY_DST });
     const level = (baseMipLevel) => texture.createView({ baseMipLevel, mipLevelCount: 1 });
     const where = filled(spots, B.STORAGE);
     let fresh = true;
@@ -362,7 +432,7 @@ export async function createPainter({ device }, { width, height, focal }) {
       add(bitmap, lens, [w, h], triangles) {
         const photo = device.createTexture({ size: [bitmap.width, bitmap.height], format: "rgba8unorm", usage: T.TEXTURE_BINDING | T.COPY_DST | T.RENDER_ATTACHMENT });
         device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: photo }, [bitmap.width, bitmap.height]);
-        const uniform = filled(new Float32Array([width, height, focal, lens[3], lens[0], lens[1], lens[2], lens[4], lens[5], lens[6], w, h, side, 0, 0, 0]), B.UNIFORM);
+        const uniform = filled(new Float32Array([width, height, focal, lens[3], lens[0], lens[1], lens[2], lens[4], lens[5], lens[6], w, h, side, tall, 0, 0]), B.UNIFORM);
         const list = filled(triangles, B.STORAGE);
         const encoder = device.createCommandEncoder();
         const pass = encoder.beginRenderPass({ colorAttachments: [{ view: level(0), loadOp: fresh ? "clear" : "load", clearValue: [0, 0, 0, 0], storeOp: "store" }] });
@@ -381,10 +451,10 @@ export async function createPainter({ device }, { width, height, focal }) {
         if (n) device.queue.writeTexture({ texture, origin: [x, y] }, data, { bytesPerRow: n * 4 }, [n, n]);
       },
       /** Como imagen JPEG. */
-      async save(quality = 0.88) {
-        const canvas = new OffscreenCanvas(side, side);
+      async save(quality = 0.93) {
+        const canvas = new OffscreenCanvas(side, tall);
         const context = canvas.getContext("2d");
-        const rows = 1024;
+        const rows = 512;
         const back = device.createBuffer({ size: side * 4 * rows, usage: B.MAP_READ | B.COPY_DST });
         const strip = device.createTexture({ size: [side, rows], format: "rgba8unorm", usage: T.RENDER_ATTACHMENT | T.COPY_SRC });
         const top = filled(new Uint32Array(4), B.UNIFORM);
@@ -398,7 +468,7 @@ export async function createPainter({ device }, { width, height, focal }) {
         const smaller = device.createCommandEncoder();
         for (let l = 1; l < levels; l += 1) pass(smaller, halve, level(l), [[0, level(l - 1)]]);
         device.queue.submit([smaller.finish()]);
-        for (let y = 0; y < side; y += rows) {
+        for (let y = 0; y < tall; y += rows) {
           device.queue.writeBuffer(top, 0, new Uint32Array([0, y, 0, 0]));
           const encoder = device.createCommandEncoder();
           pass(encoder, fill, strip.createView(), [[0, texture.createView()], [1, { buffer: top }]]);

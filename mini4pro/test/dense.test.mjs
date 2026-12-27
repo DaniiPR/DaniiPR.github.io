@@ -3,8 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, within } from "../dense.js";
-import { bricksOf, closeBlocks, evened, fillTop, floorsOf, padded, siteOf, surfaceOf, topOf } from "../dense-mesh.js";
-import { choose, gainsOf, hiddenColors, joined, layout, neighbours, shelves, smoothNormals, vertexNormals, withoutGhosts } from "../dense-paint.js";
+import { bricksOf, closeBlocks, evened, evenRoofs, fillTop, floorsOf, padded, press, roofsOf, shaded, siteOf, surfaceOf, topOf } from "../dense-mesh.js";
+import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, shelves, smoothNormals, vertexNormals, withoutGhosts } from "../dense-paint.js";
 import { smoothMesh, withoutCrumbs } from "../dense-smooth.js";
 import { addThin } from "../dense-thin.js";
 import { denseJob } from "../photos-model.js";
@@ -479,6 +479,60 @@ test("una foto más oscura se aclara hasta igualar a la otra", () => {
   near((0.48 * b) / (0.6 * a), 1, 0.03, "claridad");
 });
 
+test("el modelo toma el brillo de las fotos y no el del video, y lo más claro no se quema", () => {
+  // La foto 1 es de un video: el mismo techo sale una cuarta parte más claro.
+  const rated = Uint32Array.from(Array.from({ length: 1000 }, () => [...note(1, 0.9, 0.9), ...note(0, 0.8, 0.72)]).flat());
+  const size = new Float32Array(1000).fill(1);
+  const raw = gainsOf(rated, 2, 2);
+  const [photo, video] = exposed(raw, rated, 2, [true, false], size);
+  near(photo, 1, 0.001, "la foto se queda como es");
+  near(video, 0.8, 0.03, "el video se oscurece");
+  // Si la foto de en medio es oscura, las claras subirían hasta quemarse: se baja todo.
+  const bright = Uint32Array.from(Array.from({ length: 1000 }, () => [...note(0, 0.9, 0.9), ...note(1, 0.8, 0.9)]).flat());
+  const less = exposed(Float32Array.of(1.2, 1, 1), bright, 2, [true, true, true], size);
+  near(less[0] * 0.9, 0.95, 0.02, "lo más claro");
+  near(less[0] / less[1], 1.2, 0.001, "entre ellas siguen igual");
+});
+
+test("los triángulos grandes se parten sin abrir rendijas", () => {
+  const [n, position, index] = [12, [], []];
+  for (let y = 0; y <= n; y += 1) for (let x = 0; x <= n; x += 1) position.push(x, y, 0);
+  for (let y = 0; y < n; y += 1) for (let x = 0; x < n; x += 1) {
+    const a = y * (n + 1) + x;
+    index.push(a, a + 1, a + n + 2, a, a + n + 2, a + n + 1);
+  }
+  const out = finer({ position: Float32Array.from(position), index: Uint32Array.from(index) }, (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) > 0.4 && Math.hypot(a[0] - 6, a[1] - 6) < 2);
+  let area = 0;
+  const p = out.position;
+  for (let e = 0; e < out.index.length; e += 3) {
+    const [a, b, c] = [out.index[e] * 3, out.index[e + 1] * 3, out.index[e + 2] * 3];
+    const one = ((p[b] - p[a]) * (p[c + 1] - p[a + 1]) - (p[b + 1] - p[a + 1]) * (p[c] - p[a])) / 2;
+    assert.ok(one > 0, "ninguno queda al revés ni vacío");
+    area += one;
+  }
+  near(area, n * n, 1e-6, "área");
+  assert.ok(out.index.length > index.length * 1.3);
+  // Los únicos lados sin vecino son los de la orilla.
+  const side = neighbours(out.index);
+  side.forEach((o, e) => {
+    if (o >= 0) return;
+    const [a, b] = [out.index[e] * 3, out.index[e % 3 === 2 ? e - 2 : e + 1] * 3];
+    assert.ok([0, 1].some((c) => p[a + c] === p[b + c] && (p[a + c] === 0 || p[a + c] === n)), "una rendija");
+  });
+});
+
+test("si no cabe a la definición de las fotos, la textura crece a lo alto", () => {
+  const index = Uint32Array.from({ length: 90 }, (_, i) => i);
+  const label = new Int32Array(30);
+  const project = (_, v) => [(v % 3 === 1 ? 100 : 0) + 1000 * Math.floor(v / 3), v % 3 === 2 ? 100 : 0];
+  const make = (high) => layout({ index, near: neighbours(index), label, project }, 1024, 2, high);
+  const [low, tall] = [make(1024), make(2048)];
+  assert.deepEqual([low.size, tall.size], [[1024, 1024], [1024, 1536]]);
+  assert.ok(low.scale < 1.8 && tall.scale === 2);
+  for (const { uv } of [low, tall]) assert.ok(uv.every((v) => v >= 0 && v <= 1));
+  near(tall.uv[5] * 1536 - tall.uv[1] * 1536, 200, 0.01, "alto de un pedazo");
+});
+
 test("los pedazos caben en el atlas sin encimarse y cada esquina cae en su sitio", () => {
   const sizes = Array.from({ length: 60 }, (_, i) => [5 + ((i * 7) % 23), 4 + ((i * 11) % 19)]);
   const spots = shelves(sizes, 128);
@@ -495,6 +549,7 @@ test("los pedazos caben en el atlas sin encimarse y cada esquina cae en su sitio
   const colors = new Uint32Array(12).fill(0x204060);
   colors[11] = 0xff8800;
   const out = layout({ index, near: near3, label, project, colors }, 256);
+  assert.deepEqual(out.size, [256, 256]);
   assert.equal(out.charts, 2);
   // Cada esquina sabe de qué foto sale y de dónde, y en el atlas guarda las mismas distancias.
   for (let t = 0; t < 10; t += 1) {
@@ -535,4 +590,188 @@ test("de la alineación pasan solo las fotos alineadas, cada una con su lente, y
   assert.deepEqual(job.files, ["f7", "f9"]);
   assert.deepEqual(job.cameras, [{ lens: [1, 2, 3], size: [2016, 1512], loose: false }, { lens: [4, 5, 6], size: [1920, 1080], loose: true }]);
   assert.deepEqual([job.cloud.start, job.cloud.photo], [[0, 2, 4], [0, 1, 1, 0]]);
+});
+
+test("un techo con una hoja encima queda cerrado y a su altura, aunque abajo haya marquesina", () => {
+  // Una losa de 8 × 6 m a 3 m, sobre una marquesina abierta con el piso medido. Encima, una hoja de 1.5 × 1.5 m que no dejó ver un
+  // pedazo de la losa; al lado, el patio, con otra hoja pegada a la esquina.
+  const slab = (x, y) => x > 2 && x < 10 && y > 2 && y < 8;
+  const leaf = (x, y) => (x > 5 && x < 6.5 && y > 4 && y < 5.5) || (x > 10 && x < 11.5 && y > 4 && y < 5.5);
+  const rough = (x, y) => 5 + 0.3 * Math.sin(9 * x) * Math.cos(9 * y);
+  const unseen = (x, y) => x > 5.5 && x < 6.2 && y > 4.5 && y < 5.2;
+  const field = bricksOf((add) => {
+    for (let x = 0.05; x < 15; x += VOXEL) for (let y = 0.05; y < 10; y += VOXEL) add(x, y, 0), slab(x, y) && add(x, y, 3), leaf(x, y) && add(x, y, 5);
+  }, VOXEL, 6);
+  const blocks = field.list.map(([i, j, k]) => {
+    const block = new Int8Array(N ** 3).fill(-128);
+    for (let z = 0; z < N; z += 1) for (let y = 0; y < N; y += 1) for (let x = 0; x < N; x += 1) {
+      const [X, Y, Z] = [i, j, k].map((b, c) => field.origin[c] + (b * N + [x, y, z][c]) * VOXEL);
+      if (X < 0 || Y < 0 || X > 15 || Y > 10) continue;
+      const put = (d) => (block[x + N * (y + N * z)] = Math.max(-127, Math.min(127, (d / VOXEL / 3) * 127)));
+      if (leaf(X, Y) && Z > rough(X, Y) - 0.3) put(Z - rough(X, Y));
+      else if (leaf(X, Y) && Z > 4.2) continue;
+      else if (slab(X, Y) && Z > 2.7) (unseen(X, Y) && Z < 3.3) || put(Z - 3);
+      else if (slab(X, Y) && Z > 2.4) continue;
+      else if (Z > -0.3) put(Z);
+    }
+    return block;
+  });
+  const top = topOf(field, blocks);
+  const roofs = roofsOf(field, blocks, top, VOXEL);
+  const floors = floorsOf(field, blocks, top, VOXEL, roofs);
+  const cell = (x, y) => Math.round((y - field.origin[1]) / VOXEL) * top.w + Math.round((x - field.origin[0]) / VOXEL);
+  const tall = (v) => v * VOXEL + field.origin[2];
+  near(tall(roofs[cell(8, 5)]), 3, 0.06, "el techo a cielo abierto");
+  near(tall(roofs[cell(5.2, 4.3)]), 3, 0.06, "el techo debajo de la hoja, donde sí se vio");
+  assert.ok(!(tall(roofs[cell(5.8, 4.8)]) > 1), "donde no se vio no se inventa todavía");
+  const filled = fillTop(top, VOXEL, floors, roofs);
+  const patch = filled.holes.find(({ c }) => c === cell(5.8, 4.8));
+  assert.ok(patch?.open, "el hueco es del techo de la marquesina");
+  near(tall(patch.level), 3, 0.06, "altura del remiendo");
+  near(tall(filled.fill[cell(5.8, 4.8)]), 5, 0.4, "la hoja sigue arriba");
+  assert.equal(filled.holes.filter(({ c }) => c % top.w > cell(10.3, 0) % top.w).length, 0, "en el patio no se pone techo");
+  const under = shaded(filled, top.w, top.h, VOXEL);
+  near(tall(under[cell(5.8, 4.8)]), 3, 0.06, "lo que hay debajo de la hoja");
+  near(tall(under[cell(10.8, 4.8)]), 0, 0.06, "lo que hay debajo de la otra");
+  assert.ok(Number.isNaN(under[cell(3, 3)]));
+  closeBlocks(field, blocks, filled, siteOf(top, VOXEL), top.w, floors, roofs);
+  const at = (x, y, z) => {
+    const c = [x, y, z].map((v, a) => Math.round((v - field.origin[a]) / VOXEL));
+    const b = field.at[(c[0] >> 6) + field.size[0] * ((c[1] >> 6) + field.size[1] * (c[2] >> 6))];
+    return blocks[b][(c[0] & 63) + N * ((c[1] & 63) + N * (c[2] & 63))];
+  };
+  assert.ok(at(5.8, 4.8, 2.9) < 0, "el techo queda cerrado");
+  assert.ok(at(5.8, 4.8, 3.3) > 0 && at(5.8, 4.8, 4) > 0, "aire entre el techo y la hoja");
+  assert.ok(at(5.8, 4.8, 1.5) > 0, "y por la marquesina se sigue pasando");
+  assert.ok(at(10.8, 4.8, 2.9) > 0 && at(10.8, 4.8, 1.5) > 0, "en el patio, debajo de la otra hoja, no queda una losa");
+});
+
+/** Una casa de 6 × 6 m con el techo a 3 m y un pretil de 20 × 50 cm en el lado del patio; encima del pretil, una palma. */
+function palm() {
+  const voxel = 0.05;
+  const leaf = (x, y) => x > 4.4 && x < 7.4 && y > 1.6 && y < 4.4;
+  const surface = (x, y) => (x > 6 ? 0 : x > 5.8 ? 3.5 : 3);
+  // Lo que ninguna foto vio debajo de la palma: el pie del pretil y un pedazo de su cima.
+  const unseen = (x, y, z) => y > 2.4 && y < 3.6 && ((x > 5.5 && x < 5.85 && z < 3.45) || (x > 5.78 && x < 6.1 && y > 2.8 && y < 3.2));
+  const trunk = (x, y) => Math.hypot(x - 4.8, y - 2.2) < 0.15;
+  const field = bricksOf((add) => {
+    for (let x = 0.02; x < 10; x += voxel) for (let y = 0.02; y < 6; y += voxel) add(x, y, 0), add(x, y, surface(x, y)), leaf(x, y) && add(x, y, 5);
+  }, voxel, 6);
+  const blocks = field.list.map(([i, j, k]) => {
+    const block = new Int8Array(N ** 3).fill(-128);
+    for (let z = 0; z < N; z += 1) for (let y = 0; y < N; y += 1) for (let x = 0; x < N; x += 1) {
+      const [X, Y, Z] = [i, j, k].map((b, c) => field.origin[c] + (b * N + [x, y, z][c]) * voxel);
+      if (X < 0 || Y < 0 || X > 10 || Y > 6) continue;
+      const put = (d) => (block[x + N * (y + N * z)] = Math.max(-127, Math.min(127, (d / voxel / 3) * 127)));
+      const rough = 5 + 0.3 * Math.sin(9 * X) * Math.cos(9 * Y);
+      // Las hojas que se mueven dejan el techo con bultos.
+      const ground = surface(X, Y) + (leaf(X, Y) && X < 5.5 ? 0.04 * Math.sin(23 * X) * Math.sin(19 * Y) : 0);
+      if (trunk(X, Y) && Z < 5) Z > 2.9 && put(-0.1);
+      else if (leaf(X, Y) && Z > rough - 0.3) put(Z - rough);
+      else if (leaf(X, Y) && Z > 4.4) continue;
+      else if (!unseen(X, Y, Z) && Z > ground - 0.12) put(Z - ground);
+    }
+    return block;
+  });
+  const cell = (x, y, w) => Math.round((y - field.origin[1]) / voxel) * w + Math.round((x - field.origin[0]) / voxel);
+  const at = (x, y, z) => {
+    const c = [x, y, z].map((v, a) => Math.round((v - field.origin[a]) / voxel));
+    const b = field.at[(c[0] >> 6) + field.size[0] * ((c[1] >> 6) + field.size[1] * (c[2] >> 6))];
+    return b < 0 ? 0 : blocks[b][(c[0] & 63) + N * ((c[1] & 63) + N * (c[2] & 63))];
+  };
+  return { field, blocks, voxel, cell, at, trunk };
+}
+
+test("debajo de una palma el pretil queda macizo hasta el techo, y el techo, sin bultos", () => {
+  const { field, blocks, voxel, cell, at } = palm();
+  const top = topOf(field, blocks);
+  const site = siteOf(top, voxel);
+  const roofs = roofsOf(field, blocks, top, voxel);
+  const floors = floorsOf(field, blocks, top, voxel, roofs);
+  const filled = fillTop(top, voxel, floors, roofs);
+  const shade = shaded(filled, top.w, top.h, voxel, 0.8, 1.5);
+  const list = evenRoofs({ roofs, floors, fill: filled.fill, shade }, top.w, top.h, voxel);
+  closeBlocks(field, blocks, filled, site, top.w, floors, roofs);
+  press(field, blocks, list, roofs, top.w);
+  // Por el pie del pretil no se ve el patio.
+  for (let y = 1.8; y < 4.2; y += 0.1) for (const z of [2.9, 2.5, 1.5]) assert.ok(at(5.7, y, z) < 0 && at(5.9, y, z) < 0, `un túnel en y ${y.toFixed(1)}, z ${z}`);
+  for (let y = 1.8; y < 4.2; y += 0.1) assert.ok(at(5.9, y, 3.4) < 0, `el pretil, en y ${y.toFixed(1)}`);
+  assert.ok(at(5.3, 3, 3.3) > 0 && at(5.3, 3, 4) > 0, "aire entre el techo y la palma");
+  assert.ok(at(6.6, 3, 1) > 0 && at(6.6, 3, 3) > 0, "y sobre el patio");
+  let most = 0;
+  for (let x = 4.6; x < 5.4; x += 0.05) for (let y = 2.5; y < 4; y += 0.05) most = Math.max(most, Math.abs(roofs[cell(x, y, top.w)] * voxel + field.origin[2] - 3));
+  assert.ok(most < 0.02, `bultos de ${(most * 100).toFixed(1)} cm`);
+  assert.ok(at(4.8, 2.2, 3.05) < 0 && at(4.8, 2.2, 3.2) < 0, "el tronco sigue pegado al techo");
+  // Una antena también está más alta que el techo, pero no es una copa.
+  const alone = { fill: Float32Array.from(filled.bare), bare: filled.bare };
+  alone.fill[cell(2, 2, top.w)] += 40;
+  assert.ok(!Number.isNaN(shaded(alone, top.w, top.h, voxel)[cell(2, 2, top.w)]));
+  assert.ok(shaded(alone, top.w, top.h, voxel, 0.8, 1.5).every((v) => Number.isNaN(v)));
+});
+
+test("la punta de una hoja que cuelga no baja hasta el techo como un poste; el pie de una antena, sí", () => {
+  const W = 64;
+  const field = { size: [1, 1, 1], list: [[0, 0, 0]], at: [0], origin: [0, 0, 0] };
+  const voxel = 0.05;
+  const make = () => {
+    const block = new Int8Array(N ** 3).fill(127);
+    for (let c = 0; c < N * N * 5; c += 1) block[c] = -127;
+    // Algo macizo encima: una hoja, o los platos de la antena.
+    for (let z = 32; z < 38; z += 1) for (let y = 24; y < 40; y += 1) for (let x = 24; x < 40; x += 1) block[x + N * (y + N * z)] = -127;
+    return block;
+  };
+  const seen = [[]];
+  for (let z = 14; z < 28; z += 1) seen[0].push(((30 + N * (30 + N * z)) << 8) | 128 | 100);
+  const level = new Float32Array(W * W).fill(5);
+  const run = (shade) => {
+    const block = make();
+    const { joined: down } = addThin(field, [block], seen, voxel, level, shade);
+    return [down, block[30 + N * (30 + N * 8)] < 0];
+  };
+  assert.deepEqual(run(null), [1, true]);
+  assert.deepEqual(run(new Float32Array(W * W).fill(NaN)), [1, true]);
+  assert.deepEqual(run(level), [0, false]);
+});
+
+test("las puntas de las hojas pegadas al techo no se ponen; un poste debajo de la copa, sí", () => {
+  const W = 128;
+  const field = { size: [2, 2, 1], list: [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], at: [0, 1, 2, 3], origin: [0, 0, 0] };
+  const voxel = 0.05;
+  const scene = () => field.list.map(() => {
+    const block = new Int8Array(N ** 3).fill(127);
+    for (let c = 0; c < N * N * 5; c += 1) block[c] = -127;
+    return block;
+  });
+  const seen = () => field.list.map(() => []);
+  const vote = (all, x, y, z) => all[(x >> 6) + 2 * (y >> 6)].push((((x & 63) + N * ((y & 63) + N * z)) << 8) | 128 | 100);
+  const tip = seen();
+  // Un pedazo ancho de hoja, de 30 a 80 cm del techo, y otro igual a 2 m.
+  for (const z0 of [10, 44]) for (let x = 20; x < 34; x += 1) for (let y = 20; y < 26; y += 1) for (let z = z0; z < z0 + 10; z += 1) vote(tip, x, y, z);
+  const pole = seen();
+  for (let z = 9; z < 40; z += 1) vote(pole, 90, 90, z);
+  const under = new Float32Array(W * W).fill(5);
+  const put = (all, level) => {
+    const blocks = scene();
+    return { ...addThin(field, blocks, all, voxel, level), blocks };
+  };
+  assert.equal(put(tip, null).pieces, 2);
+  const kept = put(tip, under);
+  assert.equal(kept.pieces, 1);
+  assert.ok(!kept.has(26, 22, 14) && kept.has(26, 22, 48));
+  assert.equal(put(tip, new Float32Array(W * W).fill(NaN)).pieces, 2, "lejos de una copa todo se queda");
+  assert.equal(put(pole, under).pieces, 1);
+});
+
+test("junto a un pretil no sale un doble de su orilla", () => {
+  const field = { size: [1, 1, 1], list: [[0, 0, 0]], at: [0], origin: [0, 0, 0] };
+  const voxel = 0.05;
+  const block = new Int8Array(N ** 3).fill(127);
+  for (let z = 0; z < 14; z += 1) for (let y = 0; y < N; y += 1) for (let x = 0; x < N; x += 1) if (z < 5 || x < 6) block[x + N * (y + N * z)] = -127;
+  const line = (x) => {
+    const cells = [];
+    for (let y = 10; y < 40; y += 1) for (let u = 0; u < 2; u += 1) cells.push(((x + u + N * (y + N * 10)) << 8) | 128 | 100);
+    return [cells];
+  };
+  assert.equal(addThin(field, [block.slice()], line(9), voxel).pieces, 0, "a 20 cm del pretil y del techo");
+  assert.equal(addThin(field, [block.slice()], line(30), voxel).pieces, 1, "en medio del techo");
 });

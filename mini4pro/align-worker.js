@@ -5,7 +5,7 @@ import { locate, lookAlikes } from "./align-locate.js?v=20261227e";
 import { arrange, comparePhotos, comparePhotosWith, createShare, heightsOf, readFeatures, trusted } from "./align.js?v=20261227e";
 import { centerNear, detectTargets } from "./cct.js?v=20261226a";
 import { cardOver } from "./card-port.js?v=20261227e";
-import { cropAround, openPhoto } from "./photo-pixels.js?v=20261226b";
+import { cropAround, openPhoto } from "./photo-pixels.js?v=20261227f";
 
 /** La foto reducida `by` veces, promediando: así el píxel (x, y) de la grande es exactamente (x / by, y / by) de esta. */
 function shrink(gray, width, height, by) {
@@ -74,7 +74,7 @@ async function features(gray, width, height, pose, lens, key) {
 let share = null;
 /** Otro hilo como este, para el ajuste. */
 function helper() {
-  const worker = new Worker(new URL("./align-worker.js?v=20261227e", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./align-worker.js?v=20261227f", import.meta.url), { type: "module" });
   const ask = (job) =>
     new Promise((ok, no) => {
       worker.onmessage = ({ data }) => ("error" in data ? no(new Error(data.error)) : ok(data.result));

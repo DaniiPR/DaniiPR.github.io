@@ -2,12 +2,12 @@
 // trabajo entre los hilos (align-worker.js) y se saca el sitio de cada blanco. Las cuentas están en align.js.
 import { landmarksOf, PITCHES } from "./align-locate.js?v=20261227e";
 import { alike, anglesOf, firstLens, intersect, pairsOf, poseOf, probesOf, project, reachOf, trusted } from "./align.js?v=20261227e";
+import { levelOf, turned, uprightTurn } from "./level.js?v=20261227f";
+import { metresPerDegree } from "./geodesy.js?v=20261227f";
 import { cardOver } from "./card-port.js?v=20261227e";
 
 /** Las fotos se alinean a este ancho o un poco más: con más píxeles se tarda mucho más y se gana poco. */
 const WORK_WIDTH = 1700;
-const RADIUS = 6371008.8;
-const rad = (d) => (d * Math.PI) / 180;
 
 /** Abre la tarjeta gráfica en un hilo suyo, para que la usen todos: {ready (si hay tarjeta), plug() (un puerto más), stop()}. */
 function openCard() {
@@ -31,7 +31,7 @@ function createCrew(size, card = null) {
   const workers = [];
   let stopped = false;
   const start = async () => {
-    const worker = new Worker(new URL("./align-worker.js?v=20261227e", import.meta.url), { type: "module" });
+    const worker = new Worker(new URL("./align-worker.js?v=20261227f", import.meta.url), { type: "module" });
     workers.push(worker);
     if (await card?.ready) {
       const port = card.plug();
@@ -114,7 +114,7 @@ export function unplaced(photos) {
 /**
  * Alinea las fotos. `photos`: [{id, file, info, camera}]; `loose`: las de `unplaced`, que se ubican después comparándolas con las
  * demás. Devuelve {promise, stop()}; la promesa da {photos: Map de id a {pose, by, lens, views, loose}, lens (el de las fotos con
- * GPS), origin ([lat, lon] del punto 0, 0), error (px de la foto original), cloud: {points, color, start, seenBy (las fotos que ven
+ * GPS), origin ([lat, lon] del punto 0, 0), error (px de la foto original), level (de levelOf: cuánto se enderezó), cloud: {points, color, start, seenBy (las fotos que ven
  * el punto p van de start[p] a start[p + 1])}}. Si se detuvo, da null o no termina.
  */
 export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, threads = null } = {}) {
@@ -128,12 +128,13 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
   const helping = Math.min(12, crew.size);
   const run = async () => {
     const origin = photos[0].camera.position;
+    const [east, north] = metresPerDegree(origin[0]);
     const list = photos.map((p) => {
       const { position, altitude, yaw, pitch, width, height, focal } = p.camera;
       const by = Math.max(1, Math.floor(width / WORK_WIDTH));
       return {
         by,
-        center: [rad(position[1] - origin[1]) * RADIUS * Math.cos(rad(origin[0])), rad(position[0] - origin[0]) * RADIUS, altitude],
+        center: [(position[1] - origin[1]) * east, (position[0] - origin[0]) * north, altitude],
         yaw,
         pitch,
         width: Math.floor(width / by),
@@ -210,8 +211,9 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
     const out = await crew.one({ task: "arrange", threads: helping, photos: some, seen: found.map(({ count, x, y }) => ({ count, x, y })), pairs: matches, model }, (part) => onProgress("Ajustando todas a la vez", 0.75 + 0.25 * part));
     if (crew.stopped) return null;
     const alone = { out, seen: found, owners: good.map((i) => ({ id: photos[i].id, by: list[i].by })) };
-    const { out: end, seen: all, owners } = (loose.length && (await addLoose(alone, { some, matches, model, compare }))) || alone;
+    const { out: made, seen: all, owners } = (loose.length && (await addLoose(alone, { some, matches, model, compare }))) || alone;
     if (crew.stopped) return null;
+    const { end, level } = upright(made, owners);
     const placed = new Map();
     owners.forEach(({ id, by }, k) => {
       if (end.joined[k] && end.views[k] >= 40) placed.set(id, { pose: end.poses[k], by, lens: end.lenses[end.camera[k]], views: end.views[k], loose: end.camera[k] === 1 });
@@ -219,8 +221,18 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
     // El color de cada punto es el de la primera foto que lo ve.
     const color = new Uint8Array(end.points.length);
     for (let p = 0; p + 1 < end.start.length; p += 1) color.set(all[end.photo[end.start[p]]].color.subarray(end.feature[end.start[p]] * 3, end.feature[end.start[p]] * 3 + 3), p * 3);
-    return { photos: placed, lens: end.lenses[0], origin, error: end.error * main.by, cloud: { points: end.points, color, start: end.start, seenBy: Array.from(end.photo, (k) => owners[k].id) } };
+    return { photos: placed, lens: end.lenses[0], origin, level, error: end.error * main.by, cloud: { points: end.points, color, start: end.start, seenBy: Array.from(end.photo, (k) => owners[k].id) } };
   };
+
+  /** Pone a nivel cámaras y puntos con los ángulos del gimbal; el sitio y el tamaño siguen siendo los del GPS. */
+  function upright(out, owners) {
+    const byId = new Map(photos.map((p, i) => [p.id, { camera: p.camera, time: p.info?.taken ?? i * 3, model: p.info?.model }]));
+    const known = owners.map(({ id }, k) => ({ pose: out.poses[k], ...byId.get(id), ok: out.joined[k] && byId.has(id) })).filter((p) => p.ok);
+    const level = levelOf(known.map(({ pose, camera, time }) => ({ pose, time, yaw: camera.yaw, pitch: camera.pitch })), known[0]?.model);
+    if (!level) return { end: out, level };
+    const center = [0, 1, 2].map((k) => known.reduce((s, p) => s + p.pose.C[k], 0) / known.length);
+    return { end: { ...out, ...turned(out, uprightTurn(level.up), center) }, level };
+  }
 
   /** Ubica las fotos sin GPS y ajusta todas juntas otra vez. Da null si ninguna se pudo ubicar. */
   async function addLoose({ out, seen, owners }, { some, matches, model, compare }) {
@@ -406,12 +418,13 @@ export function possibleTargets(aligned, photos, targets, has) {
  */
 export function camerasOf(aligned, photos) {
   const [lat, lon] = aligned.origin;
+  const [east, north] = metresPerDegree(lat);
   return photos
     .filter((p) => aligned.photos.has(p.id))
     .map((photo) => {
       const { pose, loose } = aligned.photos.get(photo.id);
       const [x, y, altitude] = pose.C;
-      return { photo, lat: lat + ((y / RADIUS) * 180) / Math.PI, lon: lon + ((x / RADIUS / Math.cos(rad(lat))) * 180) / Math.PI, altitude, ...anglesOf(pose), loose };
+      return { photo, lat: lat + y / north, lon: lon + x / east, altitude, ...anglesOf(pose), loose };
     });
 }
 

@@ -60,6 +60,10 @@ par de píxeles dónde cae cada blanco: lo busca en las fotos donde no se leyó,
 sitio y dice dónde hay uno que no se ve claro. El lente del Mini 4 Pro ya está medido (`LENSES`), porque en un vuelo que solo mira
 hacia abajo el foco no se puede medir. La nube ligera de puntos se ve en 3D y se descarga en PLY.
 
+Alineado solo con el GPS del dron, un modelo sale inclinado hasta 2 cm por metro, porque la altura del GPS se corre durante el
+vuelo. `level.js` lo pone a nivel con los ángulos que midió el gimbal: usa las fotos que miran hacia abajo cuando el gimbal ya se
+asentó después de cada vuelta, y descuenta el error fijo de la cámara. Contra blancos medidos con RTK quedan unos 2 mm por metro.
+
 También ubica las que no traen GPS, como los cuadros PNG sacados de un video en órbita (`align-locate.js`). Cada una se endereza como
 si mirara hacia abajo, se compara con los puntos de las fotos ya alineadas y de ahí sale de dónde se tomó; después se ajustan todas
 juntas, cada clase de cámara con su propio lente. Si dañan lo que ya estaba bien, se dejan fuera. En la vista 3D cada cámara es una
@@ -92,12 +96,12 @@ como en «Blancos» y sigue en otro hilo (`dense-worker.js`) con la tarjeta grá
 y busca a qué distancia está cada píxel; se queda con lo que confirman varias fotos y lo junta en celdas de 2 a 8 cm
 (`dense-gpu.js`). De ahí saca la malla (`dense-mesh.js`, `dense-surface.js`): lo que ninguna foto vio, como las paredes en un
 vuelo que solo mira hacia abajo, lo cierra con lo que tiene al lado, menos debajo de las copas de los árboles y de las
-marquesinas, donde alguna foto vio que hay aire. Lo fino, como antenas, postes y hojas, se borra al juntar todas las fotos, porque
+marquesinas, donde alguna foto vio que hay aire. El techo que tapa una hoja sale cerrado y a la altura del que se ve a su lado. Lo fino, como antenas, postes y hojas, se borra al juntar todas las fotos, porque
 muchas ven lo que queda detrás; por eso se cuenta aparte cuántas lo ven y se vuelve a poner lo que confirman por lo menos seis
 (`dense-thin.js`). Los postes salen algo más gruesos de lo que son, y los cables sueltos no salen. Después le quita los pedacitos
 sueltos y la aspereza sin redondear las orillas (`dense-smooth.js`). Al final escoge la mejor foto para cada parte, descarta la
-que ahí ve otra cosa que las demás, empareja los tonos entre una foto y otra (`paint-gpu.js`, `dense-paint.js`) y escribe un GLB
-de unos 600,000 triángulos.
+que ahí ve otra cosa que las demás, empareja los tonos entre una foto y otra con el brillo de las fotos, no el del video
+(`paint-gpu.js`, `dense-paint.js`), y escribe un GLB de unos 600,000 triángulos con una textura de hasta 8192 × 16384.
 
 Con «Escoger el área primero» solo se alinean las fotos y se ve la nube de puntos en 3D (`cloud-pick.js`). Encima se escoge qué
 parte se hace: todo, una caja que empieza alrededor de la casa y se ajusta arrastrándola, o un contorno esquina por esquina
