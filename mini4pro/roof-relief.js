@@ -1,6 +1,6 @@
 // El relieve de un techo: a qué altura está cada punto, sus curvas de nivel, hacia dónde baja y dónde se queda el agua. Parte del mapa de
 // alturas fino y de los contornos de roof-outline.js. Sin DOM: corre en el hilo de trabajo y en las pruebas.
-import { heightOn } from "./roof-outline.js?v=20261227i";
+import { heightOn } from "./roof-outline.js?v=20261227j";
 
 /** Lo que tiene que medir de hondo un charco para contarlo (m), y de grande (m²); y desde qué hondo se dibuja. */
 export const POND = 0.01;
@@ -14,6 +14,12 @@ const DEEP = 0.03;
 const TRIES = 8;
 const MOST = 6;
 const APART = 1;
+/** Lo más ancho que atraviesa un tubo de desagüe, lo que sobresale del techo para contar como pretil, y hasta dónde se mira detrás (m). */
+const THICK = 0.6;
+const STEEP = 0.06;
+const BEHIND = 0.8;
+/** Al pie de un pretil la malla sube en curva: la boca de un desagüe va a la altura del piso que tiene hasta esta distancia (m). */
+const MOUTH = 0.35;
 /** Al pie del pretil la malla sube en curva: a esta distancia de la orilla (m) vale más lo que dice el resto del techo. */
 const FOOT = 0.12;
 /** Hasta cuánto puede apartarse la malla aligerada de la completa (m): si es más, encima hay otra cosa, como una copa. */
@@ -133,8 +139,8 @@ export function reliefOf(grid, { areas, buildings }, { cell = 0.05, blur = 0.1, 
 }
 
 /**
- * Sube el agua hasta que encuentra por dónde salir: a qué altura se queda en cada celda (la del techo, si ahí no se queda). `from`: lo
- * que dio con otras salidas, para añadirle las de `seeds` sin empezar otra vez.
+ * Sube el agua hasta que encuentra por dónde salir: a qué altura se queda en cada celda (la del techo, si ahí no se queda). `seeds`: las
+ * salidas, [{ cell, at (su altura) }]. `from`: lo que dio con otras, para añadirle estas sin empezar otra vez.
  */
 function flood({ w, h, z }, seeds, from = null) {
   const level = from ? from.slice() : new Float32Array(w * h).fill(Infinity);
@@ -167,7 +173,8 @@ function flood({ w, h, z }, seeds, from = null) {
     heap[k] = last;
     return first;
   };
-  for (const i of seeds) push(i, z[i]);
+  // Con la precisión de `level`: si no, la misma altura parecería siempre más baja que la guardada.
+  for (const { cell, at } of seeds) push(cell, Math.fround(Math.max(z[cell], at)));
   while (heap.length) {
     const [at, i] = pop();
     if (at > level[i]) continue;
@@ -194,10 +201,62 @@ function pools(on, w) {
   return out;
 }
 
+/** Desde qué celdas un tubo derecho puede atravesar un pretil y descargar afuera, sin otro techo del otro lado: una función de la celda. */
+function outward({ w, h, cell, z, area }) {
+  // Afuera es lo vacío que toca el borde del dibujo: un hueco en medio del techo no lo es.
+  const beyond = new Uint8Array(z.length);
+  const wave = [];
+  for (let i = 0; i < z.length; i += 1) if ((i % w === 0 || i % w === w - 1 || i < w || i >= z.length - w) && !Number.isFinite(z[i])) wave.push(i);
+  while (wave.length) {
+    const i = wave.pop();
+    if (beyond[i]) continue;
+    beyond[i] = 1;
+    for (const j of [i % w ? i - 1 : -1, (i % w) + 1 < w ? i + 1 : -1, i - w, i + w]) if (j >= 0 && j < z.length && !beyond[j] && !Number.isFinite(z[j])) wave.push(j);
+  }
+  const turns = Array.from({ length: 16 }, (_, k) => [Math.cos((k * Math.PI) / 8), Math.sin((k * Math.PI) / 8)]);
+  return (i) =>
+    turns.some(([dx, dy]) => {
+      let [wall, falls] = [0, false];
+      for (let k = 1; k * cell < THICK + BEHIND; k += 1) {
+        const [x, y] = [Math.floor((i % w) + 0.5 + dx * k), Math.floor(Math.floor(i / w) + 0.5 + dy * k)];
+        const j = y * w + x;
+        if (x < 0 || y < 0 || x >= w || y >= h) return falls;
+        if (j === i) continue;
+        if (area[j] || (!Number.isFinite(z[j]) && !beyond[j])) return false;
+        if (falls) continue;
+        if (z[j] > z[i] + STEEP) wall += 1;
+        else if (wall && (beyond[j] || z[j] < z[i] - STEEP)) falls = true;
+        if (wall * cell > THICK) return false;
+      }
+      return falls;
+    });
+}
+
 /**
- * Dónde se queda el agua después de llover: { depth (m, por celda), drains, ponds, size (m²), litres }. `drains`: los desagües marcados,
- * [[x, y], ...]. Si un área no tiene ninguno y su pretil aguanta el agua, se le supone uno en la orilla, donde deje menos agua (`supposed`),
- * y otro en cada sitio de la orilla que siga muy hondo. Por una orilla sin pretil el agua cae.
+ * La boca de un desagüe puesto en la celda `i`: { cell, at }, la celda más baja que tiene cerca y a qué altura entra el agua, que es la del
+ * piso y no la de la curva de la malla al pie del pretil. Si el techo baja alejándose de él, cuenta lo que ha bajado.
+ */
+function mouthOf(i, { w, h, cell, z, area }, { plane: { a, b } }) {
+  const reach = Math.round(MOUTH / cell);
+  const [x, y] = [i % w, Math.floor(i / w)];
+  let low = i;
+  let at = z[i];
+  for (let v = Math.max(0, y - reach); v <= Math.min(h - 1, y + reach); v += 1) {
+    for (let u = Math.max(0, x - reach); u <= Math.min(w - 1, x + reach); u += 1) {
+      const j = v * w + u;
+      if (area[j] !== area[i] || Math.hypot(u - x, v - y) > reach) continue;
+      if (z[j] < z[low]) low = j;
+      at = Math.min(at, z[j] + (a * (x - u) + b * (y - v)) * cell);
+    }
+  }
+  return { cell: low, at: Math.max(at, z[low]) };
+}
+
+/**
+ * Dónde se queda el agua después de llover: { depth (m, por celda), drains, unknown, ponds, size (m²), litres }. `drains`: los desagües
+ * marcados, [[x, y], ...]. Si un área no tiene ninguno y su pretil aguanta el agua, se le supone uno (`supposed`) donde deje menos agua, y
+ * otro en cada sitio que siga muy hondo, pero solo al pie de un pretil que dé afuera: en medio del techo o hacia otro techo vale solo el que
+ * se marque. Las áreas rodeadas de agua y sin ese pretil van en `unknown`, y se vacían por toda su orilla. Sin pretil el agua cae.
  * Cada charco trae `at`, `deep`, `size`, `litres`, `area`, y `sure`: si sigue ahí aunque el modelo esté inclinado `tilt`.
  */
 export function waterOf(relief, areas, { drains = [], tilt = TILT } = {}) {
@@ -214,7 +273,7 @@ export function waterOf(relief, areas, { drains = [], tilt = TILT } = {}) {
         if (area[i] && d < far) [best, far] = [i, d];
       }
     }
-    return best < 0 ? [] : [{ cell: best, area: area[best] - 1, supposed: false, mark: n }];
+    return best < 0 ? [] : [{ cell: best, area: area[best] - 1, supposed: false, mark: n, mouth: mouthOf(best, relief, areas[area[best] - 1]) }];
   });
   const edge = [];
   const sides = areas.map(() => []);
@@ -222,32 +281,48 @@ export function waterOf(relief, areas, { drains = [], tilt = TILT } = {}) {
     if (!Number.isFinite(z[i])) continue;
     const x = i % w;
     const near = [x ? i - 1 : -1, x + 1 < w ? i + 1 : -1, i - w, i + w].filter((j) => j >= 0 && j < z.length);
-    if (near.length < 4 || near.some((j) => !Number.isFinite(z[j]))) edge.push(i);
+    if (near.length < 4 || near.some((j) => !Number.isFinite(z[j]))) edge.push({ cell: i, at: z[i] });
     const k = area[i] - 1;
     if (k >= 0 && near.some((j) => area[j] !== area[i])) sides[k].push(i);
   }
+  const pierces = outward(relief);
+  const unknown = [];
   // De abajo hacia arriba: un área que baja a otra se vacía por el desagüe de esa.
   for (const k of areas.map((_, i) => i).filter((i) => sides[i].length).sort((a, b) => areas[a].height - areas[b].height)) {
     if (out.some((d) => d.area === k)) continue;
-    let level = flood({ w, h, z }, [...edge, ...out.map((d) => d.cell)]);
+    let level = flood({ w, h, z }, [...edge, ...out.map((d) => d.mouth)]);
+    const around = sides[k].map((i) => ({ cell: i, mouth: mouthOf(i, relief, areas[k]) }));
+    const held = ({ mouth }) => level[mouth.cell] - mouth.at;
+    // Si se queda agua junto a casi toda la orilla y no solo en un rincón, ese techo tiene que tener un desagüe.
+    const deep = around.map(held).sort((a, b) => a - b);
+    const tub = deep[deep.length >> 1] > HELD;
+    // De los que toman el agua del mismo sitio, el más cercano.
+    const off = ({ cell: i, mouth: { cell: j } }) => Math.hypot((i % w) - (j % w), Math.floor(i / w) - Math.floor(j / w));
+    const nearest = new Map();
+    for (const s of around) {
+      if (!(held(s) > HELD) || !pierces(s.cell)) continue;
+      const other = nearest.get(s.mouth.cell);
+      if (!other || off(s) < off(other)) nearest.set(s.mouth.cell, s);
+    }
+    const outer = [...nearest.values()];
+    if (!outer.length && tub) unknown.push(k), edge.push(...around.map((s) => s.mouth));
     for (let n = 0; n < MOST; n += 1) {
-      const held = (i) => level[i] - z[i];
       const tries = [];
-      for (const i of sides[k].filter((i) => held(i) > (n ? DEEP : HELD)).sort((a, b) => held(b) - held(a))) {
+      for (const s of outer.filter((s) => held(s) > (n ? DEEP : HELD)).sort((a, b) => held(b) - held(a))) {
         if (tries.length === TRIES) break;
-        if (tries.every((j) => Math.hypot((i % w) - (j % w), Math.floor(i / w) - Math.floor(j / w)) * cell > APART)) tries.push(i);
+        if (tries.every((t) => Math.hypot((s.cell % w) - (t.cell % w), Math.floor(s.cell / w) - Math.floor(t.cell / w)) * cell > APART)) tries.push(s);
       }
       if (!tries.length) break;
-      const then = tries.map((i) => flood({ w, h, z }, [i], level));
+      const then = tries.map((s) => flood({ w, h, z }, [s.mouth], level));
       const left = then.map((to) => to.reduce((s, v, j) => (area[j] === k + 1 ? s + v - z[j] : s), 0));
       const best = left.indexOf(Math.min(...left));
-      out.push({ cell: tries[best], area: k, supposed: true });
+      out.push({ ...tries[best], area: k, supposed: true });
       level = then[best];
     }
   }
-  const seeds = [...edge, ...out.map((d) => d.cell)];
+  const seeds = [...edge, ...out.map((d) => d.mouth)];
   const wet = (surface) => {
-    const level = flood({ w, h, z: surface }, seeds);
+    const level = flood({ w, h, z: surface }, seeds.map(({ cell, at }) => ({ cell, at: at + surface[cell] - z[cell] })));
     return level.map((v, i) => (area[i] && v > surface[i] && v < Infinity ? v - surface[i] : 0));
   };
   const depth = wet(z);
@@ -263,7 +338,8 @@ export function waterOf(relief, areas, { drains = [], tilt = TILT } = {}) {
     .sort((a, b) => b.litres - a.litres);
   return {
     depth,
-    drains: out.map((d) => ({ at: place(d.cell), z: z[d.cell], area: d.area, supposed: d.supposed, mark: d.mark })),
+    drains: out.map((d) => ({ at: place(d.cell), z: d.mouth.at, area: d.area, supposed: d.supposed, mark: d.mark })),
+    unknown,
     ponds,
     size: ponds.reduce((s, p) => s + p.size, 0),
     litres: ponds.reduce((s, p) => s + p.litres, 0),

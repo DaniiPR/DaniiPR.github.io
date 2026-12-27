@@ -3,8 +3,8 @@
 import { EVERYTHING, firstBox, outlineOf, squareMetres } from "./cloud-area.js?v=20261227f";
 import { metresPerDegree } from "./geodesy.js?v=20261227g";
 import { areaOf3d, crossed, lineOf } from "./roof-measure.js?v=20261227g";
-import { areaText, depthText, lengthText, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261227i";
-import { fallOf, spans } from "./roof-relief.js?v=20261227i";
+import { areaText, depthText, lengthText, noDrain, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261227j";
+import { fallOf, spans } from "./roof-relief.js?v=20261227j";
 import { createModelView } from "./modelo-view.js?v=20261227h";
 import { droppedFiles } from "./dropped.js?v=20261226j";
 import { folderOf, foldersOf, inOrder } from "./photo-folders.js?v=20261226j";
@@ -123,7 +123,7 @@ function refresh() {
 }
 
 function start() {
-  worker = new Worker("modelo-worker.js?v=20261227i", { type: "module" });
+  worker = new Worker("modelo-worker.js?v=20261227j", { type: "module" });
   worker.addEventListener("message", ({ data }) => handlers[data.type](data));
   worker.addEventListener("error", (e) => handlers.error({ during: busy, message: e.message || "La página no pudo cargar su cálculo. Recárgala." }));
 }
@@ -329,7 +329,7 @@ async function making3d(start) {
 /** Hace el modelo con `photos` o, si ya están alineadas, con `again`. `area` y `faces`: ver modelFromPhotos. Dice si salió. */
 async function make3d({ photos = null, again = null, area, faces, name, whole = null }) {
   if (busy) return false;
-  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261227i");
+  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261227j");
   if (photos && !enough(photos, LEAST_PHOTOS)) return false;
   const started = performance.now();
   const out = await making3d((onProgress) => modelFromPhotos(photos, { onProgress, again, area, faces }));
@@ -582,7 +582,7 @@ function roofNote() {
   if (mode === "relief") return "Más oscuro es más bajo, en cada área por separado. Una curva cada " + deep(contours.step) + ". Los desniveles de menos de 1 cm pueden ser del modelo.";
   const supposed = water.drains.filter((d) => d.supposed).length;
   const found = water.ponds.length ? "Se quedan unos " + waterText(water.litres) + " en " + size(water.size) + ". " : "No se queda agua de más de 1 cm de hondo. ";
-  return found + "Toca el techo donde hay un desagüe para ponerlo, o tócalo otra vez para quitarlo." + (supposed ? " Un círculo partido es un desagüe supuesto, porque en esa área no has marcado ninguno: si ahí no hay, se queda más agua." : "");
+  return found + "Marca los desagües que ya tiene el techo: toca donde están, o tócalos otra vez para quitarlos." + (supposed ? " Un círculo partido es un posible desagüe por el pretil, porque en esa área no has marcado ninguno. Confirma en la obra que se puede." : "") + (water.unknown.length ? " " + noDrain(water.unknown) : "");
 }
 
 function showOutlines() {
@@ -1015,7 +1015,7 @@ $("make-button").addEventListener("click", () => {
 });
 $("area-first").addEventListener("click", async () => {
   const photos = basket.map((p) => p.file);
-  const { ALIGNING, LEAST_PHOTOS, placePhotos } = await import("./photos-model.js?v=20261227i");
+  const { ALIGNING, LEAST_PHOTOS, placePhotos } = await import("./photos-model.js?v=20261227j");
   if (busy || !enough(photos, LEAST_PHOTOS)) return;
   const placed = await making3d((onProgress) => placePhotos(photos, { onProgress: (text, part) => onProgress(text, part / ALIGNING) }));
   if (placed) openZone({ placed, area: houseIn(placed), name: nameFor(photos), whole: null });

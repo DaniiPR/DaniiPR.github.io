@@ -68,6 +68,48 @@ test("un techo que baja hacia dos lados lleva dos desagües supuestos, uno en ca
   assert.equal(ponds.length, 0, JSON.stringify(ponds));
 });
 
+test("sin desagüe marcado se supone solo por un pretil que dé afuera", () => {
+  // Dos techos con un pretil entre ellos, y cada uno baja hacia ese pretil: por ahí no se puede sacar el agua.
+  const [cell, w, h, x0, y0] = [0.05, 460, 200, -11.5, -5];
+  const build = (thick) => {
+    const z = new Float32Array(w * h).fill(NaN);
+    for (let i = 0; i < z.length; i += 1) {
+      const [x, y] = [x0 + ((i % w) + 0.5) * cell, y0 + (Math.floor(i / w) + 0.5) * cell];
+      if (Math.abs(x) > 10 + thick || Math.abs(y) > 3 + thick) continue;
+      z[i] = Math.abs(x) > 10 || Math.abs(y) > 3 || Math.abs(x) < 0.1 ? 3.6 : 3 + 0.01 * Math.abs(x) + (x > 0 ? 0.1 : 0);
+    }
+    const area = (a, b, slope, c) => ({ outline: [[a, -3], [b, -3], [b, 3], [a, 3]], holes: [], plane: { a: slope, b: 0, c }, height: c, lip: 0.5 });
+    const areas = [area(-10, -0.1, -0.01, 3), area(0.1, 10, 0.01, 3.1)];
+    const buildings = [{ outline: [[-10 - thick, -3 - thick], [10 + thick, -3 - thick], [10 + thick, 3 + thick], [-10 - thick, 3 + thick]] }];
+    return waterOf(reliefOf({ w, h, cell, x0, y0, z }, { areas, buildings }), areas);
+  };
+  const thin = build(0.2);
+  assert.equal(thin.drains.length, 2);
+  assert.deepEqual(thin.unknown, []);
+  for (const d of thin.drains) assert.ok(d.supposed && Math.abs(d.at[1]) > 2.9 && Math.abs(d.at[0]) < 1, JSON.stringify(d));
+  // Con un pretil de 1 m no llega ningún tubo: no se supone nada, y se dice.
+  const wide = build(1);
+  assert.equal(wide.drains.length, 0);
+  assert.deepEqual([...wide.unknown].sort(), [0, 1]);
+  assert.equal(wide.ponds.length, 0);
+});
+
+test("un desagüe pegado al pretil recibe el agua, aunque ahí la malla suba en curva", () => {
+  const { grid, areas, buildings } = roof({ dip: [40, 0] });
+  // La curva: 3 cm al pie del pretil, que se acaban a unos 30 cm de él.
+  grid.z = grid.z.map((v, i) => {
+    const [x, y] = [grid.x0 + ((i % grid.w) + 0.5) * grid.cell, grid.y0 + (Math.floor(i / grid.w) + 0.5) * grid.cell];
+    return v < 3.3 ? v + 0.03 * Math.exp(-(Math.min(5 - Math.abs(x), 3 - Math.abs(y)) ** 2) / 0.02) : v;
+  });
+  const relief = reliefOf(grid, { areas, buildings });
+  const low = waterOf(relief, areas, { drains: [[-4.97, 0.5]] });
+  assert.equal(low.ponds.length, 0, JSON.stringify(low.ponds));
+  near(low.drains[0].z, 2.95, 0.006, "la boca");
+  // Puesto donde el techo está más alto, no baja con él: el resto se queda lleno hasta el piso que tiene al lado.
+  const [pond] = waterOf(relief, areas, { drains: [[4.97, 0.5]] }).ponds;
+  near(pond.deep, 0.095, 0.006, "hondo");
+});
+
 test("el relieve sale del mapa completo, menos donde encima hay otra cosa", () => {
   const { grid, areas, buildings } = roof({ dip: [40, 0] });
   const plain = reliefOf(grid, { areas, buildings });
@@ -134,9 +176,10 @@ test("el DXF trae las curvas a su altura, las orillas de los charcos y los desag
   const { grid, areas, buildings } = roof();
   const relief = reliefOf(grid, { areas, buildings });
   const water = waterOf(relief, areas);
+  const marked = waterOf(relief, areas, { drains: [[-4.9, 0]] }).drains;
   const contours = contoursOf(relief);
   const sides = buildings.map((b) => ({ ...b, up: b.outline.map(() => 3.4) }));
-  const lines = outlinesDxf({ areas, buildings: sides }, { contours, shores: shores(relief, water.depth), drains: water.drains }).trim().split("\r\n");
+  const lines = outlinesDxf({ areas, buildings: sides }, { contours, shores: shores(relief, water.depth), drains: [...water.drains, ...marked] }).trim().split("\r\n");
   assert.equal(lines.length % 2, 0);
   const layers = {};
   const heights = new Set();
@@ -150,6 +193,7 @@ test("el DXF trae las curvas a su altura, las orillas de los charcos y los desag
   }
   assert.equal(layers.CURVAS_DE_NIVEL, contours.lines.length);
   assert.equal(layers.DESAGUES, 1);
+  assert.equal(layers.DESAGUES_POSIBLES, 1);
   assert.ok(layers.AGUA >= 1);
   assert.ok([...heights].every((v) => v > 2.9 && v < 3.1) && heights.size > 5, [...heights].join(" "));
 });

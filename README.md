@@ -91,15 +91,19 @@ una mata lo mira por debajo y, si no se ve, lo dice. Da un DXF en metros con las
 
 De ahí salen tres vistas del techo (`roof-relief.js`, sin DOM). «Contornos» enseña lo que mide cada lado. «Relieve» pinta cada área de
 lo más bajo a lo más alto, con curvas de nivel desde cada centímetro. «Agua» llena el techo hasta donde el agua encuentra salida y
-dice de cada charco lo hondo, los metros cuadrados y los litros. Los desagües se marcan tocando el techo; si un área con pretil no
-tiene ninguno, supone uno en la orilla, donde deje menos agua, y otro en cada sitio que siga con más de 3 cm, y lo dice. Un charco sale como dudoso si desaparece con el modelo inclinado 2 mm
+dice de cada charco lo hondo, los metros cuadrados y los litros. Un charco sale como dudoso si desaparece con el modelo inclinado 2 mm
 por metro. Lo que tapa una mata se supone parejo. Con un modelo hecho en la página, las alturas salen de la superficie antes de aligerarla:
 los triángulos grandes de la malla final suben o bajan un techo plano hasta medio centímetro. Hecho dos veces, cada vez con la mitad de
 las fotos, el mismo techo se repite a unos 3 mm: los charcos caen en el mismo sitio, pero los litros son aproximados.
 
+Los desagües que ya existen se marcan tocando el techo. Si un área con pretil no tiene ninguno, la página supone uno donde deje menos
+agua, y otro en cada sitio que siga con más de 3 cm, pero solo al pie de un pretil de hasta 60 cm que dé afuera, por donde se puede sacar
+un tubo, y lo enseña como posible. En medio del techo o hacia otro techo no supone ninguno; si un área no tiene por dónde, pide marcar el
+que tenga. El agua entra a la altura del piso, no a la de la curva que hace la malla al pie del pretil.
+
 «Plano en PDF» (`roof-plan.js`, `pdf.js`) da dos hojas a escala, en carta o tabloide, en metros o en pies y pulgadas: los contornos con
 sus medidas sobre la ortofoto, y el relieve con el agua. El DXF lleva lo mismo en capas: `BORDE_EXTERIOR`, `AREA_PLANA`, `EQUIPOS`,
-`CURVAS_DE_NIVEL`, `AGUA` y `DESAGUES`. «Bajar ortofoto» y «Bajar alturas (DEM)» dan el modelo visto desde arriba en GeoTIFF
+`CURVAS_DE_NIVEL`, `AGUA`, `DESAGUES` y `DESAGUES_POSIBLES`. «Bajar ortofoto» y «Bajar alturas (DEM)» dan el modelo visto desde arriba en GeoTIFF
 (`geotiff.js`). Hecho con las fotos del dron trae su sitio en el mapa, pero con el error del GPS: en tres trabajos quedó corrido entre
 0.6 y 3 m. «Medir» da distancias, áreas y volúmenes entre los puntos que se tocan (`roof-measure.js`); cerca de una esquina del
 contorno, el punto cae en ella.
