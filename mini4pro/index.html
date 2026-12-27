@@ -20,7 +20,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <link rel="stylesheet" href="styles.css?v=20261226a" />
+    <link rel="stylesheet" href="styles.css?v=20261228a" />
   </head>
   <body>
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -77,6 +77,7 @@
       <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12,3c-4.97,0 -9,4.03 -9,9s4.03,9 9,9 9,-4.03 9,-9c0,-0.46 -0.04,-0.92 -0.1,-1.36 -0.98,1.37 -2.58,2.26 -4.4,2.26 -2.98,0 -5.4,-2.42 -5.4,-5.4 0,-1.81 0.89,-3.42 2.26,-4.4C12.92,3.04 12.46,3 12,3z" /></symbol>
       <symbol id="i-theme" viewBox="0 0 24 24"><path d="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM12,20V4c4.42,0 8,3.58 8,8s-3.58,8 -8,8z" /></symbol>
       <symbol id="i-ai" viewBox="0 0 24 24"><path d="M19,9l1.25,-2.75L23,5l-2.75,-1.25L19,1l-1.25,2.75L15,5l2.75,1.25L19,9zM11.5,9.5L9,4L6.5,9.5L1,12l5.5,2.5L9,20l2.5,-5.5L17,12L11.5,9.5zM19,15l-1.25,2.75L15,19l2.75,1.25L19,23l1.25,-2.75L23,19l-2.75,-1.25L19,15z" /></symbol>
+      <symbol id="i-roof" viewBox="0 0 24 24"><path d="M12,3L2,11.5h3V20h14v-8.500h3L12,3zM12,5.700L17,9.950V18H7V9.950L12,5.700zM9,12h6v2H9z" /></symbol>
       <symbol id="i-move" viewBox="0 0 24 24"><path d="M10,9h4V6h3l-5,-5 -5,5h3v3zM9,10H6V7l-5,5 5,5v-3h3v-4zM23,12l-5,-5v3h-3v4h3v3l5,-5zM14,15h-4v3H7l5,5 5,-5h-3v-3z" /></symbol>
     </svg>
 
@@ -99,12 +100,13 @@
           </button>
         </header>
 
+        <button id="new-roof" class="button primary wide new-roof" type="button" title="Toca la casa en el mapa y sale la misión completa: el mapa del techo y las vueltas para el modelo 3D"><svg><use href="#i-roof" /></svg>Levantar un techo</button>
         <div class="new-actions">
           <button id="new-map" class="button primary" type="button"><svg><use href="#i-grid" /></svg>Nuevo mapa</button>
           <button id="new-orbit" class="button primary" type="button"><svg><use href="#i-orbit" /></svg>Nueva órbita</button>
           <button id="new-more" class="button primary icon-only" type="button" title="Otra misión: corredor, waypoints, foto, panorámica, fachada o inspección" aria-label="Otra misión: corredor, waypoints, foto, panorámica, fachada o inspección"><svg><use href="#i-add" /></svg></button>
         </div>
-        <button id="import-kml" class="button outline wide" type="button"><svg><use href="#i-upload" /></svg>Importar KML, KMZ, Dronelink, GPX o Litchi</button>
+        <button id="import-kml" class="button outline wide" type="button" title="KML, KMZ, Dronelink, GPX o CSV de Litchi"><svg><use href="#i-upload" /></svg>Importar un archivo</button>
         <input id="kml-file" type="file" accept=".kml,.kmz,.dronelink,.gpx,.csv" hidden />
         <input id="flight-file" type="file" accept=".csv,.txt,.gpx" hidden />
         <input id="photo-file" type="file" accept=".csv,.txt,.jpg,.jpeg" multiple hidden />
@@ -113,6 +115,7 @@
           <a class="button text" href="gcp.html" title="Leer los blancos en las fotos o imprimirlos"><svg><use href="#i-cct" /></svg>Blancos</a>
           <a class="button text" href="hyperlapse.html" title="Armar un video hyperlapse con las fotos"><svg><use href="#i-video" /></svg>Hyperlapse</a>
           <a class="button text" href="modelo.html" title="Qué le da sombra al techo en el año, con el modelo 3D"><svg><use href="#i-cube" /></svg>Sombra del techo</a>
+          <a class="button text" href="ordenar.html" title="Copiar las fotos de la tarjeta a una carpeta por trabajo, con el nombre de la misión"><svg><use href="#i-folder" /></svg>Ordenar fotos</a>
         </div>
 
         <label class="list-search" hidden>
@@ -124,6 +127,51 @@
           Todavía no hay misiones. Crea un mapa, una órbita, unos waypoints, una foto o una panorámica, o importa un
           área desde un archivo KML de Google Earth o Dronelink.
         </p>
+      </section>
+
+      <!-- Levantar un techo: se toca la casa y sale la misión (roof-ui.js) -->
+      <section id="roof-view" class="view" hidden>
+        <header class="panel-header editor-header">
+          <button id="roof-back" class="icon-button" type="button" title="Volver a la lista (Esc)" aria-label="Volver a la lista"><svg><use href="#i-back" /></svg></button>
+          <svg class="type-icon"><use href="#i-roof" /></svg>
+          <input id="roof-name" class="name-input" type="text" maxlength="80" spellcheck="false" autocomplete="off" aria-label="Nombre de la misión" />
+        </header>
+        <p id="roof-summary" class="summary" role="status"></p>
+        <div id="roof-stats" class="stats"></div>
+        <div class="params">
+          <div class="param">
+            <div class="param-head">
+              <label for="roof-height">Altura del techo</label>
+              <div class="value-box"><input id="roof-height" inputmode="decimal" autocomplete="off" /><span class="unit">m</span></div>
+            </div>
+            <div id="roof-floors" class="segmented" role="group" aria-label="Pisos de la casa">
+              <button type="button" data-floors="1">1 piso</button>
+              <button type="button" data-floors="2">2 pisos</button>
+              <button type="button" data-floors="3">3 pisos</button>
+            </div>
+            <div class="help">Desde donde despegas: despega al nivel de la casa</div>
+          </div>
+          <div class="param">
+            <div class="param-head">
+              <label for="roof-above">Distancia al techo</label>
+              <div class="value-box"><input id="roof-above" inputmode="decimal" autocomplete="off" /><span class="unit">m</span></div>
+            </div>
+            <div id="roof-above-help" class="help"></div>
+          </div>
+          <label class="param toggle">
+            <span class="toggle-text"><span class="label">Dos vueltas mirando al techo</span><span class="help">Fotos inclinadas para el modelo 3D: así salen las paredes y el pretil</span></span>
+            <input id="roof-rings" type="checkbox" role="switch" />
+          </label>
+          <label class="param toggle">
+            <span class="toggle-text"><span class="label">Techo blanco o muy claro</span><span class="help">Baja un poco la exposición (−0.7) para que no salga quemado</span></span>
+            <input id="roof-white" type="checkbox" role="switch" />
+          </label>
+          <p class="fine">El traslape (80 % y 75 %) se cuenta en el techo y no en el suelo. Antes de volar, mira que las vueltas pasen por encima de postes, cables y palmas.</p>
+        </div>
+        <div class="roof-actions">
+          <button id="roof-clear" class="button text" type="button" hidden>Empezar de nuevo</button>
+          <button id="roof-create" class="button primary" type="button" disabled>Crear misión</button>
+        </div>
       </section>
 
       <!-- Plan: la misión con sus componentes -->
@@ -337,6 +385,6 @@
     </dialog>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script type="module" src="app.js?v=20261227g"></script>
+    <script type="module" src="app.js?v=20261228a"></script>
   </body>
 </html>

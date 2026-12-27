@@ -135,6 +135,8 @@ import { FaaCeiling, FaaTiles } from "./faa.js?v=20261226a";
 import { createFaaSource } from "./faa-source.js?v=20261226a";
 import { createFaaLayer } from "./faa-layer.js?v=20261226a";
 import { createControlPoints } from "./control-points.js?v=20261227g";
+import { createRoofJob } from "./roof-ui.js?v=20261228a";
+import { keepOffline } from "./keep.js?v=20261228a";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
@@ -665,6 +667,13 @@ function whenText(time) {
   return `Editada el ${new Date(time).toLocaleDateString(LOCALE, { day: "numeric", month: "short", year: "numeric" })}`;
 }
 
+/** El resumen para la lista: primero cuánto dura y las fotos, que es lo que se busca al ojear, y después de qué está hecha. */
+function cardText(plan) {
+  const parts = summary(plan).split(" · ");
+  const time = parts.findLastIndex((part) => /^[\d:]+ (min|h)$/.test(part));
+  return [...parts.slice(Math.max(0, time)), ...parts.slice(0, Math.max(0, time))].join(" · ");
+}
+
 function sortedPlans() {
   return Object.values(state.missions).sort((a, b) => editedAt(b) - editedAt(a));
 }
@@ -706,14 +715,18 @@ function renderList() {
     card.className = "mission-card";
     card.innerHTML = `
       <div class="type"><svg><use href="#i-${planIcon(plan)}" /></svg></div>
-      <div class="body"><div class="name"></div><div class="meta"></div><div class="when"></div></div>
+      <div class="body"><div class="name"></div><div class="facts"><span class="meta"></span><span class="when"></span></div></div>
       <div class="card-actions">
         <button class="icon-button card-action" type="button" title="Duplicar" aria-label="Duplicar"><svg><use href="#i-copy" /></svg></button>
         <button class="icon-button card-action move" type="button" title="Mover a carpeta" aria-label="Mover a carpeta"><svg><use href="#i-folder" /></svg></button>
       </div>`;
     card.querySelector(".name").textContent = plan.name;
-    card.querySelector(".meta").textContent = keepTogether(summary(plan));
-    card.querySelector(".when").textContent = whenText(editedAt(plan));
+    const meta = card.querySelector(".meta");
+    meta.textContent = meta.title = cardText(plan);
+    const when = card.querySelector(".when");
+    when.title = whenText(editedAt(plan));
+    // El año solo si no es este.
+    when.textContent = when.title.replace(/^Editada (el )?/, "").replace(new RegExp(` (de )?${new Date().getFullYear()}$`), "");
     card.addEventListener("click", () => openPlan(plan.id));
     card.querySelector(".card-action").addEventListener("click", (event) => {
       event.stopPropagation();
@@ -753,6 +766,7 @@ function fitAll() {
 function openPlan(id, plan = null, componentId = null) {
   const source = plan ?? state.missions[id];
   if (!source) return;
+  roofJob.close(false);
   current = clone(source);
   if (comparison && comparison.planId !== current.id) clearComparison();
   if (coverage && coverage.planId !== current.id) clearCoverage();
@@ -1838,6 +1852,7 @@ function buildPanel() {
   for (const key of Object.keys(fieldSetters)) delete fieldSetters[key];
   fillPanel($("plan-body"), current.id, () => {
     if (document.activeElement !== $("plan-name")) $("plan-name").value = current.name;
+    fitName();
     buildPlanBody($("plan-body"));
   });
   const component = selected();
@@ -4741,6 +4756,40 @@ $("new-more").addEventListener("click", (event) => {
   );
 });
 
+/** «Levantar un techo» (roof-ui.js): se toca la casa y sale la misión completa. */
+const roofJob = createRoofJob({
+  map,
+  storage,
+  toast,
+  drone: lastDrone,
+  nextName: () => `Techo ${Object.values(state.missions).filter((m) => /^techo\b/i.test(m.name)).length + 1}`,
+  drawPlan,
+  showStats,
+  fitTo,
+  opened() {
+    $("list-view").hidden = true;
+    map.removeLayer(listLayer);
+  },
+  closed(back) {
+    listLayer.addTo(map);
+    if (back) $("list-view").hidden = false;
+  },
+  create(plan) {
+    keepPlan(plan);
+    openPlan(plan.id);
+    toast("Misión creada. Arrastra la H hasta donde vas a despegar", false, 4500);
+  },
+});
+$("new-roof").addEventListener("click", () => roofJob.start());
+
+/** Guarda una misión recién hecha y la deja por subir. */
+function keepPlan(plan) {
+  state.missions[plan.id] = plan;
+  state.dirty[plan.id] = true;
+  persist();
+  scheduleSync();
+}
+
 /** Dónde va el área del próximo KML: una misión nueva ("plan") o un componente del plan abierto. */
 let kmlTarget = "plan";
 
@@ -4770,10 +4819,7 @@ $("kml-file").addEventListener("change", async (event) => {
       changePlan(() => current.components.push(...added), added.length === 1 ? added[0].id : null);
     } else {
       const plan = result.plan ? { ...result.plan, id: newPlan().id, updatedAt: Date.now(), folder: null } : newPlan(result.name || file.name.replace(/\.(km[lz]|dronelink|gpx|csv)$/i, ""), imported, lastDrone());
-      state.missions[plan.id] = plan;
-      state.dirty[plan.id] = true;
-      persist();
-      scheduleSync();
+      keepPlan(plan);
       openPlan(plan.id, null, plan.components.length === 1 ? plan.components[0].id : null);
     }
     const message = result.plan ? `Misión importada: ${imported.length} ${imported.length === 1 ? "componente" : "componentes"}` : `Importado: ${importedText(imported)}`;
@@ -5381,7 +5427,17 @@ $("plan-more").addEventListener("click", (event) => {
   if (current) toggleAddMenu($("plan-more"), planMenuItems(), $("plan-more").closest("header"));
 });
 
+/** Un nombre que no cabe al lado de los botones baja a su propia línea, para verlo entero. */
+function fitName() {
+  const input = $("plan-name");
+  input.title = input.value;
+  input.classList.remove("long");
+  input.classList.toggle("long", input.scrollWidth > input.clientWidth);
+}
+window.addEventListener("resize", fitName);
+
 $("plan-name").addEventListener("input", (event) => {
+  fitName();
   const name = event.target.value.trim();
   if (!current || !name) return;
   current.name = name;
@@ -5424,6 +5480,7 @@ $("tool-clear").addEventListener("click", () => {
   buildPanel();
 });
 $("tool-fit").addEventListener("click", () => {
+  if (roofJob.isOpen()) return roofJob.fit();
   if (!current) return fitAll();
   const component = selected();
   fitTo(component ? componentPoints(component) : planPoints(current));
@@ -5960,6 +6017,10 @@ function searchActions() {
     if (current) closeEditor();
     newMission(component());
   };
+  add("roof", "Levantar un techo", "casa edificio mision paneles modelo 3d mapa orbita crear nuevo", () => {
+    if (current) closeEditor();
+    roofJob.start();
+  });
   if (current) {
     if (planResult?.flown) add("play", "Ver el vuelo", "vista previa animacion reproducir simular", () => openPreview());
     for (const [icon, title, detail, action] of planMenuItems()) add(icon, title, detail, action);
@@ -6019,6 +6080,7 @@ function searchActions() {
   add("gps", "PPK: posición corregida de las fotos", "ppk rinex emlid", () => (location.href = "ppk.html"));
   add("video", "Armar hyperlapse con las fotos", "timelapse video acelerado mp4", () => (location.href = "hyperlapse.html"));
   add("cct", "Blancos: leerlos o imprimirlos", "gcp puntos de control marcadores metashape webodm 12 bits", () => (location.href = "gcp.html"));
+  add("folder", "Ordenar las fotos de la tarjeta por trabajo", "copiar carpetas sd descargar dcim computadora", () => (location.href = "ordenar.html"));
   add("cube", "Sombra del techo con el modelo 3D", "glb metashape solar designer paneles arbol perimetro sol año", () => (location.href = "modelo.html"));
   return actions;
 }
@@ -6515,3 +6577,4 @@ map.setView(DEFAULT_VIEW.center, DEFAULT_VIEW.zoom);
 if (!openFromHash() && Object.keys(state.missions).length) fitAll();
 if (token) runSync();
 else setChip("off", "Conectar teléfono");
+keepOffline();
