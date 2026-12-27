@@ -1,13 +1,20 @@
 // La página de la sombra del techo: abre un GLB o lo hace con las fotos (photos-model.js), entero o solo la casa; deja escoger los techos, calcula qué les da sombra en el año y da el modelo
 // partido en objetos. El trabajo pesado está en modelo-worker.js y el dibujo en modelo-view.js.
-import { createModelView } from "./modelo-view.js?v=20261226c";
-import { droppedFiles } from "./dropped.js?v=20261226f";
+import { createModelView } from "./modelo-view.js?v=20261226i";
+import { droppedFiles } from "./dropped.js?v=20261226j";
+import { folderOf, foldersOf, inOrder } from "./photo-folders.js?v=20261226j";
 import { MONTHS } from "./shade.js?v=20261226c";
 
 const $ = (id) => document.getElementById(id);
 const COLORS = ["#ff7a3c", "#35c46a", "#a06bff", "#e552e5", "#27c9c9", "#ff5a6e", "#b98a3a", "#8fbf3f"];
 const ROOF = [31, 125, 255];
 const PERIMETER = "#ffd60a";
+/** Los contornos: el borde exterior, las áreas planas y lo que tienen encima. */
+const EDGE = "#ff3b30";
+/** Un lado del borde que está tapado. */
+const HIDDEN = "#ffb3ae";
+const AREA = "#7fd4ff";
+const GEAR = "#ffb020";
 const number = (v, d = 1) => v.toLocaleString("es-PR", { minimumFractionDigits: d, maximumFractionDigits: d });
 const short = (v) => (v < 0.05 ? "0" : number(v)) + " %";
 const percent = (v) => (v < 0.1 ? "menos de 0.1" : number(v)) + " %";
@@ -17,11 +24,16 @@ let view = null;
 let opened = null;
 let chosen = new Set();
 let result = null;
+/** Los contornos de los techos marcados: {areas, buildings, dxf}. */
+let outlines = null;
 let file = null;
 let busy = null;
 let toastTimer = 0;
 /** El modelo que se está haciendo con las fotos: {promise, stop}. */
 let making = null;
+/** Las fotos escogidas para el próximo modelo, [{file, folder}], y lo que decía la página antes de escogerlas. */
+let basket = [];
+let saidBefore = "";
 /** Las esquinas que se han tocado de la parte que se quiere hacer aparte, [[x, y], ...], o null si no se está marcando. */
 let lot = null;
 /** Triángulos de la casa sola: los que deja Metashape en alta. */
@@ -45,7 +57,14 @@ function setBusy(kind, text = "", part = 0) {
 
 function refresh() {
   $("model-button").disabled = $("photos-button").disabled = $("folder-button").disabled = Boolean(busy);
-  $("model-button").hidden = $("photos-button").hidden = Boolean(making);
+  $("make-button").disabled = $("basket-clear").disabled = Boolean(busy);
+  $("photos-button").hidden = Boolean(making);
+  $("model-button").hidden = Boolean(making) || basket.length > 0;
+  $("basket").hidden = $("make-button").hidden = $("basket-clear").hidden = Boolean(making) || !basket.length;
+  $("folder-button").textContent = basket.length ? "Añadir carpeta" : opened ? "Otra carpeta" : "Escoger carpeta";
+  $("photos-button").textContent = basket.length ? "Añadir fotos" : opened ? "Otras fotos" : "Escoger fotos";
+  $("folder-button").classList.toggle("primary", !basket.length);
+  $("folder-button").classList.toggle("outline", basket.length > 0);
   $("folder-button").hidden = Boolean(making) || !("webkitdirectory" in $("folder-file"));
   $("make-cancel").hidden = $("make-bar").hidden = !making;
   $("made").hidden = !file?.made || !opened || Boolean(making);
@@ -56,7 +75,9 @@ function refresh() {
   $("lot-make").disabled = Boolean(busy) || (lot?.length ?? 0) < 3;
   $("lot-undo").disabled = !lot?.length;
   $("stage").classList.toggle("marking", Boolean(lot));
-  $("calculate").disabled = Boolean(busy) || !chosen.size;
+  $("calculate").disabled = $("outline-button").disabled = Boolean(busy) || !chosen.size || Boolean(lot);
+  $("outline-save").disabled = Boolean(busy);
+  $("outline-save").hidden = $("outlines").hidden = !outlines;
   $("save-model").disabled = Boolean(busy) || !result;
   $("save-plan").disabled = Boolean(busy) || !result;
   $("step-roof").classList.toggle("waiting", !opened);
@@ -67,7 +88,7 @@ function refresh() {
 }
 
 function start() {
-  worker = new Worker("modelo-worker.js?v=20261226f", { type: "module" });
+  worker = new Worker("modelo-worker.js?v=20261226i", { type: "module" });
   worker.addEventListener("message", ({ data }) => handlers[data.type](data));
   worker.addEventListener("error", (e) => handlers.error({ during: busy, message: e.message || "La página no pudo cargar su cálculo. Recárgala." }));
 }
@@ -76,7 +97,7 @@ function open(next) {
   if (busy) return;
   file = next;
   $("model-button").textContent = "Escoger GLB";
-  opened = result = lot = null;
+  opened = result = lot = outlines = null;
   chosen = new Set();
   $("results").hidden = true;
   $("step-model").classList.remove("error");
@@ -95,8 +116,6 @@ const handlers = {
     $("drop").hidden = true;
     $("stage").hidden = false;
     $("model-button").textContent = "Otro GLB";
-    $("photos-button").textContent = "Otras fotos";
-    $("folder-button").textContent = "Otra carpeta";
     $("tint-box").hidden = true;
     try {
       view ??= createModelView($("stage"), { onPick: pick, onMove: placeLabels });
@@ -115,6 +134,11 @@ const handlers = {
     result = data;
     setBusy(null);
     showResult();
+  },
+  outlined(data) {
+    outlines = data;
+    setBusy(null);
+    showOutlines();
   },
   saved({ blob, triangles, whole }) {
     setBusy(null);
@@ -142,12 +166,41 @@ const handlers = {
 
 // ---------- El modelo desde las fotos ----------
 
+/** Cambia las fotos escogidas y lo que se ve de ellas. */
+function setBasket(items) {
+  if (items.length && !basket.length) saidBefore = $("model-status").textContent;
+  if (!items.length && basket.length) $("model-status").textContent = saidBefore;
+  basket = items;
+  const folders = foldersOf(basket);
+  $("basket").replaceChildren(...folders.map(({ folder, name, count }) => {
+    const row = document.createElement("li");
+    const title = document.createElement("span");
+    title.textContent = name;
+    title.title = folder;
+    const many = document.createElement("small");
+    many.textContent = count === 1 ? "1 foto" : number(count, 0) + " fotos";
+    const out = document.createElement("button");
+    out.type = "button";
+    out.className = "modelo-remove";
+    out.textContent = "×";
+    out.setAttribute("aria-label", "Quitar " + name);
+    out.addEventListener("click", () => setBasket(basket.filter((p) => p.folder !== folder)));
+    row.append(title, many, out);
+    return row;
+  }));
+  if (basket.length) {
+    const inside = folders.filter((f) => f.folder).length;
+    $("step-model").classList.remove("error");
+    $("model-status").textContent = (basket.length === 1 ? "Una foto" : number(basket.length, 0) + " fotos") + (inside > 1 ? " de " + inside + " carpetas" : "") + ". Añade las que falten, quita lo que no sea de esta casa y crea el modelo.";
+  }
+  refresh();
+}
+
 /** Hace el modelo con `photos`, o con `part` ({again, area}) solo una parte del que ya se hizo. */
 async function make3d(photos, part = null) {
   if (busy) return;
-  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261226g");
+  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261227d");
   if (!part && photos.length < LEAST_PHOTOS) return toast("Escoge todas las fotos del vuelo: con menos de " + LEAST_PHOTOS + " no sale un modelo.");
-  photos?.sort((a, b) => a.name.localeCompare(b.name, "en"));
   const name = part ? baseName().replace(/-casa$/, "") + "-casa" : "modelo-" + photos[0].name.replace(/\.[^.]*$/, "");
   const before = $("model-status").textContent;
   const show = (text, part) => {
@@ -174,6 +227,7 @@ async function make3d(photos, part = null) {
     next.again = out.again;
     next.whole = part && (file.whole ?? file);
     $("latitude").value = out.latitude.toFixed(1);
+    if (!part) setBasket([]);
     open(next);
   } catch (error) {
     console.error(error);
@@ -182,15 +236,21 @@ async function make3d(photos, part = null) {
   }
 }
 
-/** Lo que se soltó o se escogió: un modelo, o fotos para hacerlo. */
-async function take(files) {
+/** Lo que se soltó o se escogió, [{file, folder}]: un modelo, o fotos que se suman a las que ya estaban. */
+async function take(items) {
+  if (busy) return;
   const { isPhoto, withoutCopies } = await import("./gcp-photos.js?v=20261226b");
-  const photos = files.filter((f) => isPhoto(f.name)).map((f) => ({ file: f }));
+  const photos = inOrder(items.filter(({ file: f }) => isPhoto(f.name)));
   // En la carpeta de un vuelo puede haber también un modelo viejo.
-  const model = files.find((f) => /\.glb$/i.test(f.name));
-  if (model && photos.length < 3) return open(model);
-  if (photos.length) return make3d((await withoutCopies(photos)).map(({ file: f }) => f));
-  toast("Hace falta un archivo .glb o las fotos .jpg del vuelo.");
+  const model = items.find(({ file: f }) => /\.glb$/i.test(f.name))?.file;
+  if (model && photos.length < 3) {
+    setBasket([]);
+    return open(model);
+  }
+  if (!photos.length) return toast("Hace falta un archivo .glb o las fotos .jpg del vuelo.");
+  const fresh = await withoutCopies(photos, basket);
+  if (!fresh.length) return toast("Esas fotos ya estaban.");
+  setBasket(inOrder([...basket, ...fresh]));
 }
 
 // ---------- Solo la casa ----------
@@ -211,7 +271,7 @@ function markLot(corners) {
 // ---------- Los techos ----------
 
 function showRoofs() {
-  result = null;
+  result = outlines = null;
   $("results").hidden = true;
   $("tint-box").hidden = true;
   $("labels").replaceChildren();
@@ -235,10 +295,68 @@ function pick(cell) {
   let id = 0;
   for (let r = 0; r <= 3 && !id; r += 1) for (let dy = -r; dy <= r && !id; dy += 1) for (let dx = -r; dx <= r && !id; dx += 1) id = opened.roofLabel[cell + dy * w + dx] || 0;
   if (!id) return toast("Ahí no hay un techo parejo. Los blancos se pueden escoger.");
-  if (result) view.paint(null, []);
+  if (result || outlines) view.paint(null, []);
   if (chosen.has(id)) chosen.delete(id);
   else chosen.add(id);
   showRoofs();
+}
+
+// ---------- Los contornos ----------
+
+const seen = (side) => side.seen >= 0.6;
+const lengthOf = ({ a, b }) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+function drawOutlines() {
+  const over = 0.03;
+  const on = ({ a, b, c }) => ([x, y]) => [x, y, a * x + b * y + c + over];
+  for (const a of outlines.areas) {
+    view.loop(a.outline.map(on(a.plane)), AREA, 2);
+    for (const q of a.holes) view.loop(q.outline.map(on(a.plane)), GEAR, 2);
+  }
+  for (const b of outlines.buildings) {
+    const path = b.outline.map(([x, y], i) => [x, y, b.up[i] + over]);
+    view.loop(path, HIDDEN, 3, (i) => !seen(b.sides[i]));
+    view.loop(path, EDGE, 3, (i) => seen(b.sides[i]));
+  }
+}
+
+function showOutlines() {
+  view.clearLines();
+  if (result) for (const r of result.rings) view.ring(r, PERIMETER, 3);
+  // Más claro que al escogerlos, para que se vean las líneas.
+  else view.drape((c) => (chosen.has(opened.roofLabel[c]) ? [...ROOF, 45] : null));
+  drawOutlines();
+  const { areas, buildings } = outlines;
+  const rows = buildings.map((b, i) => {
+    // Un lado tapado por una mata o por el borde del modelo sale de lo que se ve a sus lados.
+    const hidden = b.sides.filter((s) => !seen(s)).reduce((s, q) => s + lengthOf(q), 0);
+    const around = b.sides.reduce((s, q) => s + lengthOf(q), 0);
+    const row = outlineRow(EDGE, buildings.length > 1 ? "Borde exterior " + (i + 1) : "Borde exterior", b.size);
+    row.append(make("small", "", number(around) + " m alrededor." + (hidden > 0.5 ? " Unos " + number(hidden) + " m están tapados: ahí, en rosado, es aproximado." : "")));
+    return row;
+  });
+  const lowest = Math.min(...areas.map((a) => a.height));
+  areas.slice().sort((a, b) => b.size - a.size).forEach((a, i) => {
+    const gear = a.holes.reduce((s, q) => s + q.size, 0);
+    const text = [
+      a.height - lowest > 0.05 ? number(a.height - lowest, 2) + " m más alta que la más baja" : "",
+      "pendiente " + number(a.slope) + "°",
+      a.lip ? "pretil de " + number(a.lip * 100, 0) + " cm" : "sin pretil",
+      gear > 0.05 ? number(gear) + " m² ocupados por equipos" : "",
+    ].filter(Boolean).join(", ");
+    const row = outlineRow(AREA, "Área plana " + (i + 1), a.size);
+    row.append(make("small", "", text[0].toUpperCase() + text.slice(1) + "."));
+    rows.push(row);
+  });
+  $("outlines").replaceChildren(...rows);
+  refresh();
+}
+
+function outlineRow(color, name, size) {
+  const row = make("div", "modelo-object");
+  row.style.setProperty("--c", color);
+  row.append(make("i"), make("span", "", name), make("b", "", number(size) + " m²"));
+  return row;
 }
 
 // ---------- El resultado ----------
@@ -254,6 +372,7 @@ function showResult() {
   const edge = (c) => inside[c] && [1, 2, w, 2 * w].some((d) => !inside[c - d] || !inside[c + d]);
   view.drape((c) => (inside[c] ? [...ROOF, edge(c) ? 255 : 40] : null));
   for (const r of rings) view.ring(r, PERIMETER, 3);
+  if (outlines) drawOutlines();
   $("tint-box").hidden = !objects.length;
   $("tint").checked = true;
 
@@ -418,7 +537,7 @@ function setView(kind) {
 }
 
 $("model-button").addEventListener("click", () => $("model-file").click());
-$("drop").addEventListener("click", () => $("model-file").click());
+$("drop").addEventListener("click", () => $($("folder-button").hidden ? "photos-file" : "folder-file").click());
 $("model-file").addEventListener("change", (e) => {
   if (e.target.files[0]) open(e.target.files[0]);
   e.target.value = "";
@@ -427,11 +546,13 @@ $("photos-button").addEventListener("click", () => $("photos-file").click());
 $("folder-button").addEventListener("click", () => $("folder-file").click());
 for (const id of ["photos-file", "folder-file"]) {
   $(id).addEventListener("change", (e) => {
-    const picked = [...e.target.files];
+    const picked = [...e.target.files].map((f) => ({ file: f, folder: folderOf(f) }));
     e.target.value = "";
     if (picked.length) take(picked);
   });
 }
+$("make-button").addEventListener("click", () => make3d(basket.map((p) => p.file)));
+$("basket-clear").addEventListener("click", () => setBasket([]));
 $("make-cancel").addEventListener("click", () => {
   making?.stop();
   toast("Modelo cancelado.");
@@ -463,6 +584,7 @@ $("lot-undo").addEventListener("click", () => markLot(lot.slice(0, -1)));
 $("lot-cancel").addEventListener("click", () => {
   markLot(null);
   if (result) showResult();
+  else if (outlines) showOutlines();
 });
 $("lot-make").addEventListener("click", () => {
   const { origin } = opened;
@@ -473,6 +595,11 @@ $("lot-make").addEventListener("click", () => {
 $("view-top").addEventListener("click", () => setView("top"));
 $("view-side").addEventListener("click", () => setView("side"));
 $("tint").addEventListener("change", (e) => view.tint(e.target.checked));
+$("outline-button").addEventListener("click", () => {
+  setBusy("outline", "Sacando los contornos");
+  worker.postMessage({ type: "outline", chosen: [...chosen] });
+});
+$("outline-save").addEventListener("click", () => download(new Blob([outlines.dxf], { type: "image/vnd.dxf" }), baseName() + "-contornos.dxf"));
 $("calculate").addEventListener("click", () => {
   const latitude = Number.parseFloat($("latitude").value);
   if (!(Math.abs(latitude) <= 60)) return toast("Pon la latitud del sitio, entre -60 y 60. Puerto Rico está en 18.2.");

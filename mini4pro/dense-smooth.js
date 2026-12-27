@@ -3,50 +3,51 @@
 
 /**
  * Los triángulos que quedan sin los pedacitos sueltos: los que no llegan a `least` m² (ni a `long` m de punta a punta, para no
- * perder un poste), y las burbujas de aire que quedaron dentro de lo sólido. `near`: vecinos de cada lado (de `neighbours`).
+ * perder un poste), y las burbujas de aire que quedaron dentro de lo sólido. `keep(x, y, z)`: si ese punto es de algo que se escogió
+ * aparte (dense-thin.js); lo que tenga buena parte ahí se queda aunque sea chico.
  */
-export function withoutCrumbs(position, index, near, least = 0.4, long = 2.5) {
+export function withoutCrumbs(position, index, { least = 0.4, long = 2.5, keep = () => false } = {}) {
   const n = index.length / 3;
-  const done = new Uint8Array(n);
-  const keep = [];
-  const list = [];
-  for (let s = 0; s < n; s += 1) {
-    if (done[s]) continue;
-    list.length = 0;
-    list.push(s);
-    done[s] = 1;
-    let area = 0;
-    let volume = 0;
-    const o0 = index[s * 3] * 3;
-    const lo = [Infinity, Infinity, Infinity];
-    const hi = [-Infinity, -Infinity, -Infinity];
-    for (let k = 0; k < list.length; k += 1) {
-      const t = list[k];
-      const [a, b, c] = [index[t * 3] * 3, index[t * 3 + 1] * 3, index[t * 3 + 2] * 3];
-      const [ux, uy, uz] = [position[b] - position[a], position[b + 1] - position[a + 1], position[b + 2] - position[a + 2]];
-      const [vx, vy, vz] = [position[c] - position[a], position[c + 1] - position[a + 1], position[c + 2] - position[a + 2]];
-      const [x, y, z] = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
-      area += Math.hypot(x, y, z) / 2;
-      volume += x * (position[a] - position[o0]) + y * (position[a + 1] - position[o0 + 1]) + z * (position[a + 2] - position[o0 + 2]);
-      for (let d = 0; d < 3; d += 1) {
-        lo[d] = Math.min(lo[d], position[a + d]);
-        hi[d] = Math.max(hi[d], position[a + d]);
-      }
-      for (let e = t * 3; e < t * 3 + 3; e += 1) {
-        const o = near[e];
-        if (o >= 0 && !done[o]) {
-          done[o] = 1;
-          list.push(o);
-        }
-      }
-    }
-    // En una burbuja, el lado de afuera de los triángulos mira hacia adentro.
-    if (volume < 0 && list.length < n / 4) continue;
-    if (area >= least && (area >= 4 * least || hi[2] - lo[2] >= long || Math.hypot(hi[0] - lo[0], hi[1] - lo[1]) < 4 * area)) for (const t of list) keep.push(t);
+  // Un pedazo es lo que se toca por las esquinas. Por los lados no sirve: donde uno es de cuatro triángulos, el vecino que toca puede
+  // ser el equivocado, y un pedacito del techo saldría como suelto y dejaría un hueco.
+  const root = Uint32Array.from({ length: position.length / 3 }, (_, v) => v);
+  const find = (v) => {
+    while (root[v] !== v) v = root[v] = root[root[v]];
+    return v;
+  };
+  for (let t = 0; t < index.length; t += 3) {
+    const a = find(index[t]);
+    root[find(index[t + 1])] = a;
+    root[find(index[t + 2])] = a;
   }
-  const out = new Uint32Array(keep.length * 3);
-  keep.forEach((t, i) => out.set(index.subarray(t * 3, t * 3 + 3), i * 3));
-  return out;
+  const parts = new Map();
+  for (let t = 0; t < n; t += 1) {
+    const [a, b, c] = [index[t * 3] * 3, index[t * 3 + 1] * 3, index[t * 3 + 2] * 3];
+    const id = find(index[t * 3]);
+    let part = parts.get(id);
+    if (!part) parts.set(id, (part = { o: a, n: 0, kept: 0, area: 0, volume: 0, lo: [Infinity, Infinity, Infinity], hi: [-Infinity, -Infinity, -Infinity] }));
+    const [ux, uy, uz] = [position[b] - position[a], position[b + 1] - position[a + 1], position[b + 2] - position[a + 2]];
+    const [vx, vy, vz] = [position[c] - position[a], position[c + 1] - position[a + 1], position[c + 2] - position[a + 2]];
+    const [x, y, z] = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
+    part.n += 1;
+    part.area += Math.hypot(x, y, z) / 2;
+    part.volume += x * (position[a] - position[part.o]) + y * (position[a + 1] - position[part.o + 1]) + z * (position[a + 2] - position[part.o + 2]);
+    if (keep(...[0, 1, 2].map((d) => (position[a + d] + position[b + d] + position[c + d]) / 3))) part.kept += 1;
+    for (let d = 0; d < 3; d += 1) {
+      part.lo[d] = Math.min(part.lo[d], position[a + d]);
+      part.hi[d] = Math.max(part.hi[d], position[a + d]);
+    }
+  }
+  const stays = ({ n: many, kept, area, volume, lo, hi }) => {
+    // En una burbuja, el lado de afuera de los triángulos mira hacia adentro.
+    if (volume < 0 && many < n / 4) return false;
+    if (kept > 0.3 * many) return true;
+    return area >= least && (area >= 4 * least || hi[2] - lo[2] >= long || Math.hypot(hi[0] - lo[0], hi[1] - lo[1]) < 4 * area);
+  };
+  for (const part of parts.values()) part.stays = stays(part);
+  const out = [];
+  for (let t = 0; t < index.length; t += 3) if (parts.get(find(index[t])).stays) out.push(index[t], index[t + 1], index[t + 2]);
+  return Uint32Array.from(out);
 }
 
 /**

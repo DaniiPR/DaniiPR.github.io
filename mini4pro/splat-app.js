@@ -1,9 +1,10 @@
 // La página del splat: lo hace con las fotos del vuelo (las alinea photos-model.js, o llegan ya alineadas de modelo.html) o abre un .ply, y lo
 // deja mirar por todos lados. El entrenamiento y el dibujo están en splat-worker.js.
 import { OrbitControls, PerspectiveCamera } from "./vendor/three-lite.js?v=188";
-import { droppedFiles } from "./dropped.js?v=20261226f";
+import { droppedFiles } from "./dropped.js?v=20261226j";
 import { isPhoto, withoutCopies } from "./gcp-photos.js?v=20261226b";
-import { ALIGNING, placePhotos } from "./photos-model.js?v=20261226g";
+import { folderOf, inOrder } from "./photo-folders.js?v=20261226j";
+import { ALIGNING, placePhotos } from "./photos-model.js?v=20261227d";
 import { screenCamera } from "./splat-job.js?v=20261226g";
 
 const $ = (id) => document.getElementById(id);
@@ -155,9 +156,9 @@ function train(from = 0) {
   worker.postMessage({ type: "make", job, ...QUALITY[$("quality").value] });
 }
 
-async function fromPhotos(files) {
+async function fromPhotos(items) {
   if (busy || !(await capable())) return;
-  const photos = (await withoutCopies(files.filter((f) => isPhoto(f.name)).map((file) => ({ file })))).map(({ file }) => file).sort((a, b) => a.name.localeCompare(b.name, "en"));
+  const photos = inOrder(await withoutCopies(items.filter(({ file }) => isPhoto(file.name)))).map(({ file }) => file);
   if (!photos.length) return toast("Ahí no hay fotos .jpg ni .png.");
   busy = { from: 0 };
   prepare();
@@ -185,10 +186,11 @@ async function fromFile(file) {
   worker.postMessage({ type: "open", file });
 }
 
-function take(files) {
-  const ply = files.find((f) => /\.ply$/i.test(f.name));
+/** Lo que se soltó o se escogió, [{file, folder}]: un splat ya hecho, o las fotos para hacerlo. */
+function take(items) {
+  const ply = items.find(({ file }) => /\.ply$/i.test(file.name))?.file;
   if (ply) fromFile(ply);
-  else fromPhotos(files);
+  else fromPhotos(items);
 }
 
 $("photos-button").onclick = () => $("photos-file").click();
@@ -197,9 +199,9 @@ $("open-button").onclick = $("drop").onclick = () => $("ply-file").click();
 $("again-button").onclick = () => train();
 for (const id of ["photos-file", "folder-file", "ply-file"]) {
   $(id).onchange = (e) => {
-    const files = [...e.target.files];
+    const items = [...e.target.files].map((file) => ({ file, folder: folderOf(file) }));
     e.target.value = "";
-    if (files.length) take(files);
+    if (items.length) take(items);
   };
 }
 $("stop-button").onclick = () => {
@@ -231,7 +233,7 @@ addEventListener("drop", (e) => {
   e.preventDefault();
   veil = 0;
   $("drop-veil").hidden = true;
-  droppedFiles(e.dataTransfer).then((files) => files.length && take(files));
+  droppedFiles(e.dataTransfer).then((items) => items.length && take(items));
 });
 
 // Si la abrió la página del modelo, las fotos llegan ya alineadas y no hay que esperar por eso otra vez.
