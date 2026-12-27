@@ -7,6 +7,8 @@
 
 const CACHE = "mini4pro-1";
 const BASE = new URL("./", self.location.href).href;
+/** La página recién publicada, hasta que también estén guardados sus archivos: sin ellos no abriría sin internet. */
+const NEXT = `${BASE}?nueva`;
 /** Cuánto se espera a la red por la página antes de abrir la guardada (ms). */
 const PATIENCE = 1500;
 
@@ -29,7 +31,7 @@ async function store(key, response) {
 async function page(event) {
   // Sin la copia de 10 minutos del navegador: lo recién publicado se ve al abrir.
   const network = fetch(BASE, { cache: "no-cache" }).then((response) => {
-    event.waitUntil(store(BASE, response.clone()));
+    event.waitUntil(store(NEXT, response.clone()));
     return response;
   });
   event.waitUntil(network.catch(() => {}));
@@ -39,22 +41,47 @@ async function page(event) {
   return Promise.race([network.catch(() => kept), late]);
 }
 
-/** Guarda lo que usó la página, comprobando si cambió, y borra las versiones anteriores de esos archivos. */
+/** Baja un archivo para guardarlo; error si no llega bien. */
+async function download(url) {
+  const response = await fetch(url, { cache: "no-cache" });
+  if (!response.ok) throw new Error(`${response.status} ${url}`);
+  return response;
+}
+
+/** Los archivos con versión que nombra la página, y los que nombran ellos: Map(dirección → respuesta). Error si falta uno. */
+async function filesOf(response) {
+  const files = new Map();
+  const follow = async (text) => {
+    const urls = [...text.matchAll(/["'`]([\w./-]+\.(?:js|css)\?v=\w+)["'`]/g)].map(([, path]) => new URL(path, BASE).href).filter((url) => keeps(url) && !files.has(url));
+    for (const url of urls) files.set(url, null);
+    await Promise.all(
+      [...new Set(urls)].map(async (url) => {
+        const file = await download(url);
+        files.set(url, file);
+        await follow(await file.clone().text());
+      }),
+    );
+  };
+  await follow(await response.clone().text());
+  return files;
+}
+
+/** Guarda la página más nueva con todo lo que usa, y borra lo de la anterior. Si algo no llega, queda la que había completa. */
 async function keep(urls) {
-  const wanted = [...new Set(urls)].filter(keeps);
-  await Promise.all(
-    wanted.map((url) =>
-      fetch(url, { cache: "no-cache" })
-        .then((response) => store(url, response))
-        .catch(() => {}),
-    ),
-  );
-  if (!(await stored(BASE))) await fetch(BASE).then((response) => store(BASE, response), () => {});
-  const cache = await caches.open(CACHE);
-  const current = new Map(wanted.map((url) => [url.split("?")[0], url]));
-  for (const { url } of await cache.keys()) {
-    const now = current.get(url.split("?")[0]);
-    if (url.startsWith(BASE) && now && now !== url) await cache.delete(url);
+  const used = [...new Set(urls)].filter(keeps);
+  // Leaflet y la letra.
+  await Promise.all(used.filter((url) => !url.startsWith(BASE)).map((url) => download(url).then((response) => store(url, response), () => {})));
+  try {
+    const next = (await stored(NEXT)) ?? (await download(BASE));
+    const files = await filesOf(next);
+    const names = new Set([...files.keys()].map((url) => url.split("?")[0]));
+    for (const url of used) if (url.startsWith(BASE) && !names.has(url.split("?")[0])) files.set(url, await download(url));
+    for (const [url, file] of files) await store(url, file);
+    await store(BASE, next);
+    const cache = await caches.open(CACHE);
+    for (const { url } of await cache.keys()) if (url.startsWith(BASE) && url !== BASE && !files.has(url)) await cache.delete(url);
+  } catch {
+    // Sin red a la mitad: la próxima vez se intenta otra vez.
   }
 }
 

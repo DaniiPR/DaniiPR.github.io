@@ -106,7 +106,7 @@ export function createRoofJob(app) {
 
   function pick(building) {
     // La primera casa dice su altura, si OpenStreetMap la sabe.
-    if (!picked.size && building.floors >= 1) setFloors(Math.min(20, Math.round(building.floors)));
+    if (!picked.size && building.floors) setFloors(Math.min(19, Math.max(1, Math.round(building.floors))));
     else if (!picked.size && building.height >= RoofJob.MIN_ROOF) setHeight(Math.min(RoofJob.MAX_ROOF, building.height));
     picked.add(building.id);
   }

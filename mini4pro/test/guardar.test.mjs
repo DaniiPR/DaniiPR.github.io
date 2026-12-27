@@ -91,9 +91,39 @@ test("guardar: con la red lenta sale la página guardada", async () => {
   await pending;
   assert.equal(answered, "guardada");
   assert.ok(Date.now() - start < 4000);
-  // Mientras tanto llegó la nueva y quedó para la próxima.
-  slow = false;
-  assert.equal(await w.boxes.get("mini4pro-1").get(BASE).clone().text(), "nueva");
+  // Mientras tanto llegó la nueva: cuando ya tiene sus archivos, la próxima vez sale esa aunque la red siga lenta.
+  await w.keep([]);
+  assert.equal(await text(w.open()), "nueva");
+});
+
+test("guardar: una versión nueva se queda solo cuando están todos sus archivos", async () => {
+  let build = 1;
+  let mode = "normal";
+  const w = worker(async (url) => {
+    if (mode === "sin internet" || (mode === "se corta" && url.includes("planner"))) throw new TypeError("sin internet");
+    if (mode === "lenta" && url === BASE) await new Promise((resolve) => setTimeout(resolve, 1700));
+    if (url === BASE) return new Response(`<script type="module" src="app.js?v=${build}"></script>`);
+    return new Response(url.includes("app.js") ? `import { x } from "./planner.js?v=${build}"; // ${build}` : `planner ${build}`);
+  });
+  const kept = () => [...w.boxes.get("mini4pro-1").keys()].filter((url) => !url.includes("nueva")).sort();
+  await w.keep(["app.js?v=1", "planner.js?v=1"]);
+  assert.deepEqual(kept(), [BASE, `${BASE}app.js?v=1`, `${BASE}planner.js?v=1`]);
+  // Se publica otra, llega tarde y la red se corta a la mitad.
+  build = 2;
+  mode = "lenta";
+  assert.match(await text(w.open()), /v=1/);
+  mode = "se corta";
+  await w.keep(["app.js?v=1", "planner.js?v=1"]);
+  mode = "sin internet";
+  assert.match(await text(w.open()), /v=1/);
+  assert.equal(await text(w.get("planner.js?v=1")), "planner 1");
+  // Con red, la pestaña de antes basta para dejar lista la nueva, también lo que importa cada archivo.
+  mode = "normal";
+  await w.keep(["app.js?v=1", "planner.js?v=1"]);
+  assert.deepEqual(kept(), [BASE, `${BASE}app.js?v=2`, `${BASE}planner.js?v=2`]);
+  mode = "sin internet";
+  assert.match(await text(w.open()), /v=2/);
+  assert.equal(await text(w.get("planner.js?v=2")), "planner 2");
 });
 
 test("guardar: lo demás pasa de largo y un error no se guarda", async () => {
@@ -105,6 +135,7 @@ test("guardar: lo demás pasa de largo y un error no se guarda", async () => {
     assert.equal(await w.get(url, mode, method), undefined, url);
   }
   assert.equal(w.asked.length, 0);
+  await w.keep(["foto.jpg", "app.js?v=1"]);
   await w.keep(["falta.js?v=1", "foto.jpg", "app.js?v=1"]);
   assert.deepEqual([...w.boxes.get("mini4pro-1").keys()].sort(), [BASE, `${BASE}app.js?v=1`]);
 });
