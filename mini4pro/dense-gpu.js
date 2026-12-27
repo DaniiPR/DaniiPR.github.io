@@ -275,26 +275,63 @@ fn check(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
+/** Le quita a cada cosa la orilla de más que le pone el cuadro con que se compara: un tubo de 2 píxeles sale de 11. */
+const TRIM = COMMON + /* wgsl */ `
+@group(0) @binding(1) var depths: texture_2d<u32>;
+@group(0) @binding(5) var<storage, read_write> out: array<u32>;
+
+fn one(p: vec2i) -> u32 {
+  if (p.x >= job.size.x) { return 0u; }
+  var far = textureLoad(depths, p, 0).r;
+  if (far == 0u) { return 0u; }
+  // El número guardado baja con la distancia: el menor de alrededor es lo de atrás.
+  for (var y = -4; y <= 4; y++) {
+    for (var x = -4; x <= 4; x++) {
+      if (x * x + y * y > 18) { continue; }
+      let v = textureLoad(depths, clamp(p + vec2i(x, y), vec2i(0), job.size - 1), 0).r;
+      if (v != 0u && v < far) { far = v; }
+    }
+  }
+  return far;
+}
+
+@compute @workgroup_size(8, 8)
+fn trim(@builtin(global_invocation_id) id: vec3u) {
+  let p = vec2i(i32(id.x) * 2, i32(id.y));
+  if (p.x >= job.stride || p.y >= job.size.y) { return; }
+  out[(p.y * job.stride + p.x) / 2] = one(p) | (one(p + vec2i(1, 0)) << 16u);
+}
+`;
+
 /** Lado de un bloque del volumen, en celdas. */
 export const BRICK = 64;
-/** Bloques que se llenan a la vez: 128 MB, lo que cualquier tarjeta acepta en un solo arreglo. */
-const BATCH = 128;
+/** Bloques que se llenan a la vez: dos arreglos de 64 MB. Cualquier tarjeta acepta hasta 128 MB en uno solo. */
+const BATCH = 64;
 
-/** Suma lo que dice una foto a los bloques que ve: a qué distancia de la superficie está cada celda (positivo, aire). */
+/**
+ * Suma lo que dice una foto a los bloques que ve: a qué distancia de la superficie está cada celda (positivo, aire), y aparte, para lo
+ * fino (dense-thin.js), si ve algo justo ahí o si ve más lejos.
+ */
 const FUSE = /* wgsl */ `
-struct Fuse { size: vec2i, focal: f32, trunc: f32, lo: f32, hi: f32, voxel: f32, pad: f32, a: vec4f, b: vec4f, c: vec4f }
+struct Fuse { size: vec2i, focal: f32, trunc: f32, lo: f32, hi: f32, voxel: f32, band: f32, a: vec4f, b: vec4f, c: vec4f }
 @group(0) @binding(0) var<uniform> job: Fuse;
 @group(0) @binding(1) var depths: texture_2d<u32>;
 @group(0) @binding(2) var<storage, read> bricks: array<vec4f>;
 @group(0) @binding(3) var<storage, read> list: array<u32>;
 @group(0) @binding(4) var<storage, read_write> cells: array<u32>;
+// Fotos que ven algo en la celda (los 16 bits de abajo) y fotos que ven más lejos (los de arriba).
+@group(0) @binding(5) var<storage, read_write> votes: array<u32>;
+@group(0) @binding(6) var trimmed: texture_2d<u32>;
 
 const DEEP = 4.0;
 
-fn depth(p: vec2i) -> f32 {
-  let v = textureLoad(depths, clamp(p, vec2i(0), job.size - 1), 0).r;
+fn metres(v: u32) -> f32 {
   if (v == 0u) { return 0.0; }
   return 1.0 / (f32(v - 1u) / 65533.0 * (1.0 / job.lo - 1.0 / job.hi) + 1.0 / job.hi);
+}
+
+fn depth(p: vec2i) -> f32 {
+  return metres(textureLoad(depths, clamp(p, vec2i(0), job.size - 1), 0).r);
 }
 
 @compute @workgroup_size(4, 4, 4)
@@ -306,6 +343,9 @@ fn fuse(@builtin(global_invocation_id) id: vec3u) {
   if (z < 0.3) { return; }
   let p = vec2i(floor(vec2f(dot(job.a.xyz, X) + job.a.w, dot(job.b.xyz, X) + job.b.w) / z * job.focal + 0.5 * vec2f(job.size)));
   if (any(p < vec2i(0)) || any(p >= job.size)) { return; }
+  let at = brick * ${BRICK ** 3}u + q.x + ${BRICK}u * (q.y + ${BRICK}u * q.z);
+  let thin = metres(textureLoad(trimmed, p, 0).r);
+  if (thin > z + job.band) { votes[at] += 65536u; } else if (thin >= z - job.band) { votes[at] += 1u; }
   let far = depth(p);
   let d = far - z;
   if (far == 0.0 || d < -DEEP * job.trunc) { return; }
@@ -316,7 +356,6 @@ fn fuse(@builtin(global_invocation_id) id: vec3u) {
       if (side > 0.0 && side - z < job.trunc) { return; }
     }
   }
-  let at = brick * ${BRICK ** 3}u + q.x + ${BRICK}u * (q.y + ${BRICK}u * q.z);
   let old = unpack2x16float(cells[at]);
   // Lo visto de cerca es más fino.
   var w = min(16.0, 100.0 / (z * z));
@@ -327,23 +366,34 @@ fn fuse(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
-/** Pasa el volumen a un byte por celda: -127 a 127, y -128 donde ninguna foto llegó. */
+/** Pasa el volumen a un byte por celda: -127 a 127, y -128 donde ninguna foto llegó. En `thin`, el voto de cada celda de lo fino. */
 const SQUEEZE = /* wgsl */ `
 @group(0) @binding(0) var<storage, read> cells: array<u32>;
 @group(0) @binding(1) var<storage, read_write> out: array<u32>;
 @group(0) @binding(2) var<uniform> least: vec4f;
+@group(0) @binding(3) var<storage, read> votes: array<u32>;
+@group(0) @binding(4) var<storage, read_write> thin: array<u32>;
 
 @compute @workgroup_size(4, 4, 4)
 fn squeeze(@builtin(global_invocation_id) id: vec3u) {
   let at = id.x + ${BRICK / 4}u * (id.y + ${BRICK}u * id.z);
   var word = 0u;
+  var fine = 0u;
   for (var i = 0u; i < 4u; i++) {
     let c = unpack2x16float(cells[at * 4u + i]);
     // Para saber que hay aire basta con menos fotos que para poner una superficie.
     let v = select(-128, i32(round(clamp(c.x, -1.0, 1.0) * 127.0)), c.y > select(least.x, least.y, c.x > 0.9));
     word |= (u32(v) & 255u) << (8u * i);
+    let n = votes[at * 4u + i];
+    let hits = f32(n & 65535u);
+    let share = hits / max(1.0, hits + f32(n >> 16u));
+    // Aire según todas las fotos juntas, pero varias ven algo justo ahí. Para empezar un pedazo hacen falta más.
+    if (v > 30 && hits >= least.z && share >= least.w) {
+      fine |= (min(127u, u32(share * 254.0)) | select(0u, 128u, hits >= 1.6 * least.z && share >= 2.0 * least.w)) << (8u * i);
+    }
   }
   out[at] = word;
+  thin[at] = fine;
 }
 `;
 
@@ -433,7 +483,7 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
   const [stereo, packing, checking] = [compute(STEREO), compute(PACK), compute(CHECK)];
   const flattening = device.createShaderModule({ code: FLATTEN });
   const draw = (entryPoint, format = GRAY) => device.createRenderPipelineAsync({ layout: "auto", vertex: { module: flattening, entryPoint: "whole" }, fragment: { module: flattening, entryPoint, targets: [{ format }] }, primitive: { topology: "triangle-list" } });
-  const [start, enlarge, improve, pack, check, fusing, squeezing, flatten, halve, shrink, quarter] = await Promise.all([stereo("start"), stereo("enlarge"), stereo("improve"), packing("pack"), checking("check"), compute(FUSE)("fuse"), compute(SQUEEZE)("squeeze"), draw("flatten"), draw("halve"), draw("shrink", "rgba8unorm"), draw("quarter", "rgba8unorm")]);
+  const [start, enlarge, improve, pack, check, trimming, fusing, squeezing, flatten, halve, shrink, quarter] = await Promise.all([stereo("start"), stereo("enlarge"), stereo("improve"), packing("pack"), checking("check"), compute(TRIM)("trim"), compute(FUSE)("fuse"), compute(SQUEEZE)("squeeze"), draw("flatten"), draw("halve"), draw("shrink", "rgba8unorm"), draw("quarter", "rgba8unorm")]);
 
   const stack = device.createTexture({ size: [width, height, VIEWS + 1], mipLevelCount: LEVELS, format: GRAY, usage: T.TEXTURE_BINDING | T.COPY_DST });
   const deep = device.createTexture({ size: [width, height, VIEWS + 1], format: "r16uint", usage: T.TEXTURE_BINDING | T.COPY_DST });
@@ -445,6 +495,8 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
   const tones = new Map();
   const depths = new Map();
   const checked = new Map();
+  /** Las mismas distancias sin la orilla de más, para lo fino. */
+  const trimmed = new Map();
   const spare = [];
 
   function setPhoto(id, bitmap, lens, [w, h]) {
@@ -561,6 +613,16 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
     clean();
   }
 
+  /** Prepara las distancias de una foto para buscar lo fino. Hace falta antes de `fuse`. */
+  async function trim(id) {
+    const encoder = device.createCommandEncoder();
+    run(encoder, trimming, [[0, { buffer: jobBuffer({ poses: [] }) }], [1, checked.get(id).createView()], [5, { buffer: packed }]], stride / 2, height);
+    keep(encoder, trimmed, id);
+    device.queue.submit([encoder.finish()]);
+    await device.queue.onSubmittedWorkDone();
+    clean();
+  }
+
   /** Las distancias de una foto en metros (0 donde no se sabe). */
   async function read(id, from = checked) {
     const back = device.createBuffer({ size: stride * 2 * height, usage: B.MAP_READ | B.COPY_DST });
@@ -597,21 +659,23 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
   }
 
   function destroy() {
-    for (const list of [photos, tones, depths, checked]) forget(list);
+    for (const list of [photos, tones, depths, checked, trimmed]) forget(list);
     for (const b of [stack, deep, ...planes, costs, packed]) b.destroy();
   }
 
   /**
    * Une las distancias de todas las fotos en los bloques `bricks` ([x, y, z] de su primera celda, en metros). `views`:
-   * [{id, pose}]. Llama a `done(i, Int8Array)` con cada bloque ya lleno.
+   * [{id, pose}]; `thin`: {hits, share, band}, lo que hace falta para contar una celda de lo fino. Llama a `done(i, Int8Array,
+   * Uint32Array)` con cada bloque ya lleno y sus celdas de lo fino, cada una `celda << 8 | voto`.
    */
-  async function fuse(bricks, views, voxel, trunc, least, done, stop = () => false) {
+  async function fuse(bricks, views, voxel, trunc, least, thin, done, stop = () => false) {
     const cells = device.createBuffer({ size: BATCH * BRICK ** 3 * 4, usage: B.STORAGE | B.COPY_DST });
-    const small = device.createBuffer({ size: BATCH * BRICK ** 3, usage: B.STORAGE | B.COPY_SRC });
-    const back = device.createBuffer({ size: BATCH * BRICK ** 3, usage: B.MAP_READ | B.COPY_DST });
+    const votes = device.createBuffer({ size: BATCH * BRICK ** 3 * 4, usage: B.STORAGE | B.COPY_DST });
+    const [small, fine] = [0, 1].map(() => device.createBuffer({ size: BATCH * BRICK ** 3, usage: B.STORAGE | B.COPY_SRC }));
+    const [back, fineBack] = [0, 1].map(() => device.createBuffer({ size: BATCH * BRICK ** 3, usage: B.MAP_READ | B.COPY_DST }));
     const where = device.createBuffer({ size: BATCH * 16, usage: B.STORAGE | B.COPY_DST });
     const limit = device.createBuffer({ size: 16, usage: B.UNIFORM | B.COPY_DST });
-    device.queue.writeBuffer(limit, 0, new Float32Array([least, least * 0.4, 0, 0]));
+    device.queue.writeBuffer(limit, 0, new Float32Array([least, least * 0.4, thin.hits, thin.share]));
     const half = (BRICK * voxel) / 2;
     const radius = half * Math.sqrt(3);
     const slope = Math.hypot(1, width / 2 / focal);
@@ -622,6 +686,7 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
         device.queue.writeBuffer(where, 0, new Float32Array(mine.flatMap(([x, y, z]) => [x, y, z, 0])));
         let encoder = device.createCommandEncoder();
         encoder.clearBuffer(cells);
+        encoder.clearBuffer(votes);
         for (const { id, pose: { R, C } } of views) {
           const seen = [];
           mine.forEach(([x, y, z], i) => {
@@ -632,7 +697,7 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
           if (!seen.length) continue;
           const raw = new ArrayBuffer(80);
           new Int32Array(raw).set([width, height]);
-          new Float32Array(raw).set([focal, trunc, lo, hi, voxel, 0], 2);
+          new Float32Array(raw).set([focal, trunc, lo, hi, voxel, Math.max(thin.band, voxel)], 2);
           for (let r = 0; r < 3; r += 1) new Float32Array(raw).set([R[r * 3], R[r * 3 + 1], R[r * 3 + 2], -(R[r * 3] * C[0] + R[r * 3 + 1] * C[1] + R[r * 3 + 2] * C[2])], 8 + r * 4);
           const uniform = device.createBuffer({ size: 80, usage: B.UNIFORM | B.COPY_DST });
           const list = device.createBuffer({ size: seen.length * 4, usage: B.STORAGE | B.COPY_DST });
@@ -641,7 +706,7 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
           spare.push(uniform, list);
           const pass = encoder.beginComputePass();
           pass.setPipeline(fusing);
-          pass.setBindGroup(0, device.createBindGroup({ layout: fusing.getBindGroupLayout(0), entries: [{ buffer: uniform }, checked.get(id).createView(), { buffer: where }, { buffer: list }, { buffer: cells }].map((resource, binding) => ({ binding, resource })) }));
+          pass.setBindGroup(0, device.createBindGroup({ layout: fusing.getBindGroupLayout(0), entries: [{ buffer: uniform }, checked.get(id).createView(), { buffer: where }, { buffer: list }, { buffer: cells }, { buffer: votes }, trimmed.get(id).createView()].map((resource, binding) => ({ binding, resource })) }));
           pass.dispatchWorkgroups(BRICK / 4, BRICK / 4, (BRICK / 4) * seen.length);
           pass.end();
           device.queue.submit([encoder.finish()]);
@@ -649,21 +714,38 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
         }
         const pass = encoder.beginComputePass();
         pass.setPipeline(squeezing);
-        pass.setBindGroup(0, device.createBindGroup({ layout: squeezing.getBindGroupLayout(0), entries: [{ buffer: cells }, { buffer: small }, { buffer: limit }].map((resource, binding) => ({ binding, resource })) }));
+        pass.setBindGroup(0, device.createBindGroup({ layout: squeezing.getBindGroupLayout(0), entries: [{ buffer: cells }, { buffer: small }, { buffer: limit }, { buffer: votes }, { buffer: fine }].map((resource, binding) => ({ binding, resource })) }));
         pass.dispatchWorkgroups(BRICK / 16, BRICK / 4, (BRICK / 4) * mine.length);
         pass.end();
-        encoder.copyBufferToBuffer(small, 0, back, 0, mine.length * BRICK ** 3);
+        const long = mine.length * BRICK ** 3;
+        encoder.copyBufferToBuffer(small, 0, back, 0, long);
+        encoder.copyBufferToBuffer(fine, 0, fineBack, 0, long);
         device.queue.submit([encoder.finish()]);
-        await back.mapAsync(GPUMapMode.READ, 0, mine.length * BRICK ** 3);
-        const all = new Int8Array(back.getMappedRange(0, mine.length * BRICK ** 3));
-        mine.forEach((_, i) => done(first + i, all.slice(i * BRICK ** 3, (i + 1) * BRICK ** 3)));
+        await Promise.all([back, fineBack].map((buffer) => buffer.mapAsync(GPUMapMode.READ, 0, long)));
+        const all = new Int8Array(back.getMappedRange(0, long));
+        const marks = fineBack.getMappedRange(0, long);
+        mine.forEach((_, i) => done(first + i, all.slice(i * BRICK ** 3, (i + 1) * BRICK ** 3), marked(new Uint32Array(marks, i * BRICK ** 3, BRICK ** 3 / 4))));
         back.unmap();
+        fineBack.unmap();
         clean();
       }
     } finally {
-      for (const b of [cells, small, back, where, limit]) b.destroy();
+      for (const b of [cells, votes, small, fine, back, fineBack, where, limit]) b.destroy();
     }
   }
 
-  return { setPhoto, measure, confirm, read, points, forget, destroy, fuse, photos, tones, depths, checked, stride };
+  return { setPhoto, measure, confirm, trim, read, points, forget, destroy, fuse, photos, tones, depths, checked, trimmed, stride };
+}
+
+/** Las celdas con voto de un bloque (cuatro por palabra), cada una `celda << 8 | voto`. */
+function marked(words) {
+  const out = [];
+  for (let w = 0; w < words.length; w += 1) {
+    if (!words[w]) continue;
+    for (let k = 0; k < 4; k += 1) {
+      const vote = (words[w] >>> (8 * k)) & 255;
+      if (vote) out.push(((w * 4 + k) << 8) | vote);
+    }
+  }
+  return Uint32Array.from(out);
 }

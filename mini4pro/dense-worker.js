@@ -1,12 +1,13 @@
 // Hace el modelo 3D de las fotos ya alineadas, en otro hilo para que la página no se trabe: distancias en la tarjeta gráfica,
 // una sola malla cerrada y las fotos originales pegadas encima. Entrega un GLB en metros, con la altura hacia arriba.
 import { openGpu } from "./bvh-gpu.js?v=20261225a";
-import { createStereo } from "./dense-gpu.js?v=20261226f";
+import { createStereo } from "./dense-gpu.js?v=20261227a";
 import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, within } from "./dense.js?v=20261226f";
 import { bricksOf, closeBlocks, fillTop, floorsOf, padded, siteOf, topOf } from "./dense-mesh.js?v=20261226f";
 import { BEST, createPainter } from "./paint-gpu.js?v=20261226f";
 import { choose, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261226f";
-import { smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261226f";
+import { smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261227a";
+import { addThin, THIN } from "./dense-thin.js?v=20261227a";
 import { writeGlb } from "./glb.js?v=20261225a";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
 
@@ -191,6 +192,7 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
     await stereo.confirm(ids, ids.map((j) => poses[j]));
   }
   stereo.forget(stereo.depths);
+  for (const i of use) await stereo.trim(i);
   check();
   lap("measure");
   const [measured, step] = [[], 4];
@@ -206,12 +208,14 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   if (!field) throw new Error("No se pudo medir la altura con estas fotos.");
   if (field.list.length > 9000) throw new Error("El terreno es muy grande para hacerlo de una vez. Escoge las fotos de una parte.");
   measured.length = 0;
-  const blocks = [];
-  await stereo.fuse(field.list.map((b) => b.map((v, c) => field.origin[c] + v * 64 * voxel)), use.map((id) => ({ id, pose: poses[id] })), voxel, 3 * voxel, SURE, (i, block) => {
+  const [blocks, thin] = [[], []];
+  await stereo.fuse(field.list.map((b) => b.map((v, c) => field.origin[c] + v * 64 * voxel)), use.map((id) => ({ id, pose: poses[id] })), voxel, 3 * voxel, SURE, THIN, (i, block, cells) => {
     blocks[i] = block;
+    thin[i] = cells;
     if (i % 64 === 0) say("Juntando las medidas", 0.45 + (0.05 * i) / field.list.length);
   });
   stereo.forget(stereo.checked);
+  stereo.forget(stereo.trimmed);
   check();
   lap("fuse");
   say("Tapando lo que ninguna foto vio", 0.5);
@@ -220,6 +224,9 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   if (area) for (let c = 0; c < site.length; c += 1) if (site[c] && !inside(field.origin[0] + (c % top.w) * voxel, field.origin[1] + Math.floor(c / top.w) * voxel)) site[c] = 0;
   closeBlocks(field, blocks, fillTop(top, voxel), site, top.w, floorsOf(field, blocks, top, voxel));
   lap("fill");
+  const { pieces, joined: posts, has } = addThin(field, blocks, thin, voxel);
+  thin.length = 0;
+  lap("thin");
   let mesh = await surface(field, blocks, voxel);
   blocks.length = 0;
   lap("surface");
@@ -231,7 +238,7 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   };
   lighter(faces * 2.5);
   lap("lighter");
-  mesh = compact(mesh.position, withoutCrumbs(mesh.position, mesh.index, neighbours(mesh.index)));
+  mesh = compact(mesh.position, withoutCrumbs(mesh.position, mesh.index, { keep: (x, y, z) => has(Math.round(x / voxel), Math.round(y / voxel), Math.round(z / voxel)) }));
   smoothMesh(mesh.position, mesh.index, neighbours(mesh.index), { most: 2 * voxel });
   lap("smooth");
   lighter(faces);
@@ -287,7 +294,7 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   };
   const blob = writeGlb(model, [{ name: "Modelo", triangles: Uint32Array.from({ length: triangles }, (_, i) => i) }]);
   lap("total");
-  self.postMessage({ type: "done", blob, info: { speed: one, triangles, photos: use.length, voxel, width, charts: plan.charts, scale: plan.scale, bricks: field.list.length, times, gpu: gpu.name } });
+  self.postMessage({ type: "done", blob, info: { speed: one, triangles, photos: use.length, voxel, width, charts: plan.charts, scale: plan.scale, bricks: field.list.length, thin: pieces, posts, times, gpu: gpu.name } });
 }
 
 self.addEventListener("message", ({ data }) => {
