@@ -17,6 +17,12 @@ export const US_FOOT = 1200 / 3937;
 const rad = (degrees) => (degrees * Math.PI) / 180;
 const deg = (radians) => (radians * 180) / Math.PI;
 
+/** Los metros que mide un grado de longitud y uno de latitud en esa latitud: [este, norte]. La Tierra no es una esfera: cambia un 0.5 %. */
+export function metresPerDegree(latitude) {
+  const s = 1 - (E * Math.sin(rad(latitude))) ** 2;
+  return [rad(1) * (A / Math.sqrt(s)) * Math.cos(rad(latitude)), rad(1) * ((A * (1 - E * E)) / s ** 1.5)];
+}
+
 /**
  * Los sistemas que se entienden. unit: metros por unidad (0 = grados). decimals: con cuántos decimales
  * se escriben para no perder ni un milímetro.

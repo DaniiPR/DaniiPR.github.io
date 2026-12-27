@@ -248,6 +248,11 @@ function readExif(v, tiff, end, info) {
   if (exif !== null) {
     each(exif, (tag, at) => {
       if (tag === 0xa405) info.focal35 = u16(at) || null;
+      else if (tag === 0x9003 && inside(u32(at), 19)) {
+        const text = String.fromCharCode(...new Uint8Array(v.buffer, v.byteOffset + tiff + u32(at), 19));
+        const when = text.match(/^(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)$/)?.slice(1).map(Number);
+        if (when) info.taken = Date.UTC(when[0], when[1] - 1, ...when.slice(2)) / 1000;
+      }
     });
   }
 }
