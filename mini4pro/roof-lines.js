@@ -203,7 +203,16 @@ export function polygonsByLines({ w, h, cell, x0, y0, want, edge }, lines, { pri
   return { inside: Uint8Array.from(label, (v) => best.inside[v]), use: use.map((k) => lines[k]), label, signs, kept: use };
 }
 
-/** Qué recta lleva cada lado de una vuelta de celdas (`ring`, en celdas), y las esquinas donde se cruzan: [{ line, a, b }]. */
+/** Dónde se cruzan dos rectas, si es cerca de la esquina `p`: dos casi paralelas se cruzan lejísimos, y ahí saldría un pico. */
+function cornerNear(before, now, p) {
+  const at = crossing(before, now);
+  return at && Math.hypot(at[0] - p[0], at[1] - p[1]) < 1 ? at : null;
+}
+
+/**
+ * Qué recta lleva cada lado de una vuelta de celdas (`ring`, en celdas), y las esquinas donde se cruzan: [{ line, a, b }]. Vacío si un buen
+ * pedazo de la vuelta no va por ninguna recta: falta un lado, y cerrar la figura con los otros la deforma.
+ */
 export function sidesOf(ring, { cell, x0, y0 }, lines) {
   const at = ring.map(([x, y]) => [x0 + x * cell, y0 + y * cell]);
   const n = ring.length;
@@ -227,15 +236,22 @@ export function sidesOf(ring, { cell, x0, y0 }, lines) {
   const runs = [];
   pick.forEach((k, i) => (runs.length && runs.at(-1).k === k ? (runs.at(-1).n += 1) : runs.push({ k, n: 1, i })));
   if (runs.length > 1 && runs[0].k === runs.at(-1).k) (runs[0].n += runs.at(-1).n), (runs[0].i = runs.at(-1).i), runs.pop();
+  // Dos tramos seguidos de la misma recta son uno solo, y mide lo que miden los dos.
+  const joined = (list) => {
+    const out = [];
+    for (const r of list) out.at(-1)?.k === r.k ? (out.at(-1).n += r.n) : out.push({ ...r });
+    if (out.length > 1 && out[0].k === out.at(-1).k) (out[0].n += out.at(-1).n), (out[0].i = out.at(-1).i), out.pop();
+    return out;
+  };
+  if (runs.reduce((s, r) => (r.k < 0 && r.n * cell > 0.5 ? s + r.n * cell : s), 0) > 1) return [];
   // Los tramitos de una esquina no son un lado.
-  let clean = runs.filter((r) => r.k >= 0);
+  let clean = joined(runs.filter((r) => r.k >= 0));
   for (;;) {
     const short = clean.reduce((b, r) => (r.n * cell < 0.14 && (!b || r.n < b.n) ? r : b), null);
     if (!short || clean.length <= 3) break;
-    clean = clean.filter((r) => r !== short);
-    clean = clean.filter((r, i) => clean.length < 2 || r.k !== clean[(i + clean.length - 1) % clean.length].k);
+    clean = joined(clean.filter((r) => r !== short));
   }
-  const corners = clean.map((r, i) => crossing(lines[clean[(i + clean.length - 1) % clean.length].k], lines[r.k]) ?? at[r.i]);
+  const corners = clean.map((r, i) => cornerNear(lines[clean[(i + clean.length - 1) % clean.length].k], lines[r.k], at[r.i]) ?? at[r.i]);
   return clean.map((r, i) => ({ line: lines[r.k], a: corners[i], b: corners[(i + 1) % corners.length] }));
 }
 
@@ -282,9 +298,23 @@ export function settle(sides, drop, { step = 0.05 } = {}) {
     return [line, now];
   }));
   const lines = sides.map((s) => moved.get(s.line));
-  const corners = sides.map((s, i) => crossing(lines[(i + lines.length - 1) % lines.length], lines[i]) ?? s.a);
-  return sides.map((s, i) => {
+  // Entre dos lados casi paralelos queda un escalón.
+  const foot = ({ center, angle }, [x, y]) => {
+    const [dx, dy] = [Math.cos(angle), Math.sin(angle)];
+    const t = (x - center[0]) * dx + (y - center[1]) * dy;
+    return [center[0] + t * dx, center[1] + t * dy];
+  };
+  const corners = sides.map((s, i) => {
+    const before = lines[(i + lines.length - 1) % lines.length];
+    const at = cornerNear(before, lines[i], s.a);
+    if (at) return [at];
+    const [p, q] = [foot(before, s.a), foot(lines[i], s.a)];
+    return Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.03 ? [[(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]] : [p, q];
+  });
+  return sides.flatMap((s, i) => {
     const off = found[i].hits.map((p) => Math.abs(offset(lines[i], p))).filter((d) => d < 0.08);
-    return { a: corners[i], b: corners[(i + 1) % corners.length], seen: off.length / found[i].n, error: off.length ? middle(off) : 0 };
+    const next = corners[(i + 1) % corners.length];
+    const side = { a: corners[i].at(-1), b: next[0], seen: off.length / found[i].n, error: off.length ? middle(off) : 0 };
+    return next.length > 1 ? [side, { a: next[0], b: next[1], seen: 0, error: 0 }] : [side];
   });
 }

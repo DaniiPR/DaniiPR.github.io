@@ -1,15 +1,23 @@
 // El relieve de un techo: a qué altura está cada punto, sus curvas de nivel, hacia dónde baja y dónde se queda el agua. Parte del mapa de
 // alturas fino y de los contornos de roof-outline.js. Sin DOM: corre en el hilo de trabajo y en las pruebas.
-import { heightOn } from "./roof-outline.js?v=20261227g";
+import { heightOn } from "./roof-outline.js?v=20261227h";
 
 /** Lo que tiene que medir de hondo un charco para contarlo (m), y de grande (m²); y desde qué hondo se dibuja. */
 export const POND = 0.01;
 const LEAST_POND = 0.25;
 export const WET = 0.005;
 /** Si junto a la orilla de un área se quedan más de estos metros de agua, el pretil la aguanta: ahí tiene que haber un desagüe. */
-const HELD = 0.02;
+const HELD = POND;
+/** Y si con ese todavía se quedan más de estos en otro sitio de la orilla, tiene que haber otro: con tanta agua el techo no aguanta. */
+const DEEP = 0.03;
+/** Sitios de la orilla que se prueban para un desagüe supuesto, y lo que se separan (m). */
+const TRIES = 8;
+const MOST = 6;
+const APART = 1;
 /** Al pie del pretil la malla sube en curva: a esta distancia de la orilla (m) vale más lo que dice el resto del techo. */
 const FOOT = 0.12;
+/** Hasta cuánto puede apartarse la malla aligerada de la completa (m): si es más, encima hay otra cosa, como una copa. */
+const SAME = 0.05;
 /** Lo que puede estar inclinado el modelo (m por metro): un charco que desaparece con menos que esto no es seguro. */
 export const TILT = 0.002;
 
@@ -74,9 +82,10 @@ function smooth(z, area, weight, w, h, sigma) {
 /**
  * El relieve de los techos: { w, h, cell, x0, y0, z, area, guess }. `z` son las alturas en metros (NaN fuera del edificio), `area` el
  * número de área plana de cada celda (1 es la primera; 0 es pretil, equipo u orilla) y `guess` marca lo que ninguna foto vio y se
- * supuso parejo. `grid`: el mapa fino de heightGrid, mejor con `under`, para que no salgan las copas.
+ * supuso parejo. `grid`: el mapa fino de heightGrid, mejor con `under`, para que no salgan las copas. `full`: otro mapa igual, de
+ * la malla antes de aligerarla, si lo hay.
  */
-export function reliefOf(grid, { areas, buildings }, { cell = 0.05, blur = 0.1 } = {}) {
+export function reliefOf(grid, { areas, buildings }, { cell = 0.05, blur = 0.1, full = null } = {}) {
   const all = buildings.flatMap((b) => b.outline);
   const [xs, ys] = [all.map((p) => p[0]), all.map((p) => p[1])];
   const [x0, y0] = [Math.min(...xs) - cell, Math.min(...ys) - cell];
@@ -88,24 +97,32 @@ export function reliefOf(grid, { areas, buildings }, { cell = 0.05, blur = 0.1 }
     fill(a.outline, place, (i) => (area[i] = k + 1));
     for (const q of a.holes) fill(q.outline, place, (i) => (area[i] = 0));
   });
-  const [sum, many, top] = [new Float64Array(w * h), new Uint16Array(w * h), new Float32Array(w * h).fill(NaN)];
-  grid.z.forEach((v, k) => {
-    if (!Number.isFinite(v) || grid.shaded?.[k]) return;
-    const x = Math.floor((grid.x0 + ((k % grid.w) + 0.5) * grid.cell - x0) / cell);
-    const y = Math.floor((grid.y0 + (Math.floor(k / grid.w) + 0.5) * grid.cell - y0) / cell);
-    if (x < 0 || y < 0 || x >= w || y >= h) return;
-    const i = y * w + x;
-    sum[i] += v;
-    many[i] += 1;
-    if (!(top[i] >= v)) top[i] = v;
-  });
+  const gather = (from) => {
+    const [sum, many, top] = [new Float64Array(w * h), new Uint16Array(w * h), new Float32Array(w * h).fill(NaN)];
+    from.z.forEach((v, k) => {
+      if (!Number.isFinite(v) || from.shaded?.[k]) return;
+      const x = Math.floor((from.x0 + ((k % from.w) + 0.5) * from.cell - x0) / cell);
+      const y = Math.floor((from.y0 + (Math.floor(k / from.w) + 0.5) * from.cell - y0) / cell);
+      if (x < 0 || y < 0 || x >= w || y >= h) return;
+      const i = y * w + x;
+      sum[i] += v;
+      many[i] += 1;
+      if (!(top[i] >= v)) top[i] = v;
+    });
+    return { sum, many, top };
+  };
+  const { sum, many, top } = gather(grid);
+  const whole = full && gather(full);
   const guess = new Uint8Array(w * h);
   const raw = Float32Array.from(area, (k, i) => {
     if (!k) return inside[i] ? top[i] : NaN;
     const [x, y] = [x0 + ((i % w) + 0.5) * cell, y0 + (Math.floor(i / w) + 0.5) * cell];
     const flat = heightOn(areas[k - 1].plane, x, y);
     // Una punta suelta de la malla o una hoja no es el techo.
-    if (many[i] && Math.abs(sum[i] / many[i] - flat) < 0.25) return sum[i] / many[i];
+    if (many[i] && Math.abs(sum[i] / many[i] - flat) < 0.25) {
+      const [light, fine] = [sum[i] / many[i], whole?.many[i] ? whole.sum[i] / whole.many[i] : NaN];
+      return Math.abs(fine - light) < SAME ? fine : light;
+    }
     guess[i] = 1;
     return flat;
   });
@@ -115,9 +132,12 @@ export function reliefOf(grid, { areas, buildings }, { cell = 0.05, blur = 0.1 }
   return { ...place, z, area, guess };
 }
 
-/** Sube el agua hasta que encuentra por dónde salir: a qué altura se queda en cada celda (la del techo, si ahí no se queda). */
-function flood({ w, h, z }, seeds) {
-  const level = new Float32Array(w * h).fill(Infinity);
+/**
+ * Sube el agua hasta que encuentra por dónde salir: a qué altura se queda en cada celda (la del techo, si ahí no se queda). `from`: lo
+ * que dio con otras salidas, para añadirle las de `seeds` sin empezar otra vez.
+ */
+function flood({ w, h, z }, seeds, from = null) {
+  const level = from ? from.slice() : new Float32Array(w * h).fill(Infinity);
   const heap = [];
   const push = (i, at) => {
     if (!(at < level[i])) return;
@@ -176,8 +196,8 @@ function pools(on, w) {
 
 /**
  * Dónde se queda el agua después de llover: { depth (m, por celda), drains, ponds, size (m²), litres }. `drains`: los desagües marcados,
- * [[x, y], ...]. Si un área no tiene ninguno y su pretil aguanta el agua, se le supone uno donde más se junta en su orilla (`supposed`).
- * Por una orilla sin pretil el agua cae.
+ * [[x, y], ...]. Si un área no tiene ninguno y su pretil aguanta el agua, se le supone uno en la orilla, donde deje menos agua (`supposed`),
+ * y otro en cada sitio de la orilla que siga muy hondo. Por una orilla sin pretil el agua cae.
  * Cada charco trae `at`, `deep`, `size`, `litres`, `area`, y `sure`: si sigue ahí aunque el modelo esté inclinado `tilt`.
  */
 export function waterOf(relief, areas, { drains = [], tilt = TILT } = {}) {
@@ -209,9 +229,21 @@ export function waterOf(relief, areas, { drains = [], tilt = TILT } = {}) {
   // De abajo hacia arriba: un área que baja a otra se vacía por el desagüe de esa.
   for (const k of areas.map((_, i) => i).filter((i) => sides[i].length).sort((a, b) => areas[a].height - areas[b].height)) {
     if (out.some((d) => d.area === k)) continue;
-    const level = flood({ w, h, z }, [...edge, ...out.map((d) => d.cell)]);
-    const cell = sides[k].reduce((b, i) => (level[i] - z[i] > level[b] - z[b] ? i : b));
-    if (level[cell] - z[cell] > HELD) out.push({ cell, area: k, supposed: true });
+    let level = flood({ w, h, z }, [...edge, ...out.map((d) => d.cell)]);
+    for (let n = 0; n < MOST; n += 1) {
+      const held = (i) => level[i] - z[i];
+      const tries = [];
+      for (const i of sides[k].filter((i) => held(i) > (n ? DEEP : HELD)).sort((a, b) => held(b) - held(a))) {
+        if (tries.length === TRIES) break;
+        if (tries.every((j) => Math.hypot((i % w) - (j % w), Math.floor(i / w) - Math.floor(j / w)) * cell > APART)) tries.push(i);
+      }
+      if (!tries.length) break;
+      const then = tries.map((i) => flood({ w, h, z }, [i], level));
+      const left = then.map((to) => to.reduce((s, v, j) => (area[j] === k + 1 ? s + v - z[j] : s), 0));
+      const best = left.indexOf(Math.min(...left));
+      out.push({ cell: tries[best], area: k, supposed: true });
+      level = then[best];
+    }
   }
   const seeds = [...edge, ...out.map((d) => d.cell)];
   const wet = (surface) => {

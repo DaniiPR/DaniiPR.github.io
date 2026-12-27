@@ -165,6 +165,21 @@
   margin-top: 12px;
 }
 
+.modelo-retouch {
+  margin-top: 12px;
+}
+
+.modelo-retouch summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.modelo-retouch .field {
+  margin-top: 10px;
+}
+
 .modelo-basket {
   display: flex;
   flex-direction: column;

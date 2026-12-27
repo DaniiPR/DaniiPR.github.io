@@ -5,8 +5,8 @@ import { imageBlob, readModel, splitByPart, writeGlb } from "./glb.js?v=20261227
 import { buildBvh, traceCpu } from "./bvh.js?v=20261225a";
 import { openGpu, traceGpu } from "./bvh-gpu.js?v=20261227f";
 import { buildingOf, colorMap, describe, findObjects, findRoofs, heightMap, labelTriangles, LEAST, perimeter, reachOf, roofPoints, summarize, sunPath } from "./shade.js?v=20261227f";
-import { heightGrid, outlinesDxf, roofOutlines } from "./roof-outline.js?v=20261227g";
-import { contoursOf, reliefOf, shores, waterOf } from "./roof-relief.js?v=20261227g";
+import { heightGrid, outlinesDxf, roofOutlines } from "./roof-outline.js?v=20261227h";
+import { contoursOf, reliefOf, shores, waterOf } from "./roof-relief.js?v=20261227h";
 import { volumeOf } from "./roof-measure.js?v=20261227g";
 import { geoTiff } from "./geotiff.js?v=20261227g";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
@@ -18,6 +18,8 @@ let roofs = null;
 let result = null;
 /** Los últimos contornos y su relieve, para calcular el agua otra vez cuando se marca un desagüe. */
 let land = null;
+/** Las alturas del modelo antes de aligerarlo, si lo hizo la página. */
+let tops = null;
 const gpu = openGpu();
 
 const say = (text, part) => self.postMessage({ type: "progress", text, part });
@@ -31,10 +33,11 @@ async function pixels(blob, side) {
   return { width: side, height: side, data: context.getImageData(0, 0, side, side).data };
 }
 
-async function open(file) {
+async function open(file, full) {
   model = grid = rgb = roofs = result = land = null;
   say("Abriendo el modelo", 0.05);
   model = readModel(await file.arrayBuffer());
+  tops = full && { ...full, x0: full.x0 - model.origin[0], y0: full.y0 - model.origin[1], z: full.z.map((v) => v - model.origin[2]) };
   const [wide, deep] = model.size;
   if (Math.max(wide, deep) > 2000 || Math.max(wide, deep) < 3) {
     throw new Error("El modelo mide " + wide.toFixed(1) + " × " + deep.toFixed(1) + ": no parece estar en metros. En Metashape ponle escala (con GCP o el GPS) y expórtalo otra vez.");
@@ -141,7 +144,7 @@ async function outline({ chosen }) {
   if (!found.buildings.length) throw new Error("No encontré una superficie plana en los techos marcados.");
   const { areas, buildings } = found;
   say("Mirando el relieve", 0.9);
-  const relief = reliefOf(seen, found);
+  const relief = reliefOf(seen, found, { full: tops });
   land = { found, relief, contours: contoursOf(relief) };
   const under = { w: seen.w, h: seen.h, cell: seen.cell, x0: seen.x0, y0: seen.y0, under: first.under };
   self.postMessage({ type: "outlined", areas, buildings, relief, contours: land.contours, under, ...wet([]) });
@@ -270,7 +273,7 @@ async function lighten({ limit }) {
   self.postMessage({ type: "saved", blob: writeGlb(model, [whole]), triangles: size(whole), before: model.triangles, whole: true });
 }
 
-const jobs = { open: ({ file }) => open(file), calculate, outline, drain, volume, heights, photo, save, lighten };
+const jobs = { open: ({ file, tops: full }) => open(file, full), calculate, outline, drain, volume, heights, photo, save, lighten };
 let queue = Promise.resolve();
 
 self.addEventListener("message", ({ data }) => {
