@@ -6,7 +6,7 @@ import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, within } f
 import { bricksOf, closeBlocks, evenRoofs, fillTop, floorsOf, padded, press, roofsOf, shaded, siteOf, standing, topOf } from "./dense-mesh.js?v=20261227h";
 import { BEST, createPainter } from "./paint-gpu.js?v=20261227f";
 import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261227f";
-import { heightGrid } from "./roof-outline.js?v=20261227h";
+import { heightGrid } from "./roof-outline.js?v=20261227i";
 import { smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261227f";
 import { addThin, THIN } from "./dense-thin.js?v=20261227f";
 import { writeGlb } from "./glb.js?v=20261227f";

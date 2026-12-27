@@ -766,8 +766,15 @@ function outerEdges(grid, every, { parapet, fall, world, weigh, owner, smooth })
         const ring = r.map(([x, y]) => [x + box.x, y + box.y]);
         return straighten(world(ring), { weight: weigh(ring, height), price: 10 });
       }));
-    const sides = trace(want, box, grid, drawn);
-    if (!sides) return null;
+    // Sin las rectas de todos los lados queda el borde medido: el edificio no puede faltar en el plano.
+    const measured = () => {
+      const loops = rings(Uint8Array.from(want, (v) => (v > 0.3 ? 1 : 0)), box.w, box.h);
+      if (!loops.length) return [];
+      const ring = loops.reduce((a, b) => (areaOf(b) > areaOf(a) ? b : a)).map(([x, y]) => [x + box.x, y + box.y]);
+      return straighten(world(ring), { weight: weigh(ring, height) });
+    };
+    const sides = trace(want, box, grid, drawn) ?? measured();
+    if (sides.length < 3) return null;
     const outline = sides.map((s) => s.a);
     // A qué altura va cada esquina: la del área que le queda más cerca.
     const up = outline.map(([x, y]) => {
