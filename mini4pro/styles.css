@@ -3333,7 +3333,8 @@ body.preview3d .map-tools {
   content: "/ ";
 }
 
-#preview-actions[aria-pressed="true"] {
+#preview-actions[aria-pressed="true"],
+#preview-buildings[aria-pressed="true"] {
   background: var(--accent-soft);
   color: var(--accent-text);
 }
@@ -3778,6 +3779,11 @@ body.previewing .leaflet-right .leaflet-control-zoom {
   .preview-speed {
     order: 3;
     margin-left: 54px;
+  }
+
+  /* Al lado de las velocidades: el de cerrar sigue arriba. */
+  #preview-buildings {
+    order: 2;
   }
 }
 

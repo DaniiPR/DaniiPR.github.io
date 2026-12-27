@@ -136,7 +136,7 @@ import { createFaaSource } from "./faa-source.js?v=20261226a";
 import { createFaaLayer } from "./faa-layer.js?v=20261226a";
 import { createControlPoints } from "./control-points.js?v=20261227g";
 import { createRoofJob } from "./roof-ui.js?v=20261228a";
-import { keepOffline } from "./keep.js?v=20261228a";
+import { keepOffline } from "./keep.js?v=20261228b";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
@@ -5659,6 +5659,9 @@ const preview = {
   view: "map",
   view3d: null,
   scene: null,
+  // Los edificios y los árboles de la vista 3D (lidar-source.js), que se pueden apagar.
+  buildings: true,
+  around: null,
   // La línea de tiempo abierta debajo de los controles, en vez de la gráfica de altura sola.
   actions: true,
 };
@@ -5668,6 +5671,8 @@ const PREVIEW_VIEW_KEY = "mini4pro.previewView";
 const PREVIEW_VIEWS = [...document.querySelectorAll("#preview-views [data-view]")].map((b) => b.dataset.view);
 if (PREVIEW_VIEWS.includes(storage.get(PREVIEW_VIEW_KEY))) preview.view = storage.get(PREVIEW_VIEW_KEY);
 
+const PREVIEW_BUILDINGS_KEY = "mini4pro.previewBuildings";
+preview.buildings = storage.get(PREVIEW_BUILDINGS_KEY) !== "no";
 const PREVIEW_ACTIONS_KEY = "mini4pro.previewActions";
 preview.actions = storage.get(PREVIEW_ACTIONS_KEY) !== "no";
 /** En una ventana de este tamaño no cabe la línea de tiempo (en styles.css, donde se esconde su botón). */
@@ -5740,6 +5745,7 @@ async function setPreviewView(view) {
     b.classList.toggle("selected", b.dataset.view === view);
     b.setAttribute("aria-pressed", String(b.dataset.view === view));
   });
+  showBuildingsButton();
   if (view === "map") {
     close3d();
     if (preview.timeline) fitTo(planPoints(current));
@@ -5747,7 +5753,7 @@ async function setPreviewView(view) {
   }
   if (preview.view3d) return preview.view3d.setMode(view);
   try {
-    const { createView3d } = await import("./view3d.js?v=20261226a");
+    const [{ createView3d }, { nearby }] = await Promise.all([import("./view3d.js?v=20261228b"), import("./lidar-source.js?v=20261228b")]);
     // Mientras cargaba se pudo cerrar la vista previa o volver al mapa.
     if (!preview.timeline || preview.view === "map" || preview.view3d) return;
     const layer = map.hasLayer(baseLayers.esri) ? baseLayers.esri : baseLayers.bing;
@@ -5759,6 +5765,8 @@ async function setPreviewView(view) {
       maxImageryZoom: layer === baseLayers.bing ? 20 : 19,
       elevation: (z, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`,
       credit: layer.getAttribution(),
+      around: (preview.around ??= nearby()),
+      buildings: preview.buildings,
     });
     place3d();
     preview.view3d.setScene(preview.scene);
@@ -5778,6 +5786,21 @@ function close3d() {
   $("view3d").hidden = true;
   $("view3d").replaceChildren();
   document.body.classList.remove("preview3d");
+}
+
+/** El botón de los edificios, que solo hace falta en 3D. */
+function showBuildingsButton() {
+  const button = $("preview-buildings");
+  button.hidden = preview.view === "map";
+  button.setAttribute("aria-pressed", String(preview.buildings));
+  button.title = preview.buildings ? "Ocultar los edificios y los árboles" : "Mostrar los edificios y los árboles";
+}
+
+function toggleBuildings() {
+  preview.buildings = !preview.buildings;
+  storage.set(PREVIEW_BUILDINGS_KEY, preview.buildings ? "yes" : "no");
+  showBuildingsButton();
+  preview.view3d?.setBuildings(preview.buildings);
 }
 
 /** Lo que tapan los paneles y las barras sobre la vista 3D. */
@@ -5978,6 +6001,7 @@ function keepInView(position) {
 $("preview-play").addEventListener("click", togglePreview);
 $("preview-close").addEventListener("click", closePreview);
 $("preview-actions").addEventListener("click", toggleTimeline);
+$("preview-buildings").addEventListener("click", toggleBuildings);
 $("preview-scrub").addEventListener("input", (event) => {
   if (preview.timeline) seekPreview((Number(event.target.value) / 1000) * preview.timeline.duration);
 });
