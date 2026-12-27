@@ -12,8 +12,8 @@ const PROJECT = "PR_PuertoRicoUSVI_D24";
 const UNITS = [6, 4, 1, 3, 2, 5];
 /** Fuera de Puerto Rico y las Islas Vírgenes [sur, oeste, norte, este] ni se pregunta. */
 const COVERED = [17.6, -68.1, 18.6, -64.5];
-const topUrl = (unit, e, n) => `metadata/${PROJECT}/PR_PuertoRicoUSVI_${unit}_D24/spatial_metadata/contractor_provided/maximum_height_surface_rasters/${e}_${n}.tif`;
-const floorUrl = (unit, e, n) => `OPR/Projects/${PROJECT}/PR_PuertoRicoUSVI_${unit}_D24/TIFF/USGS_OPR_${PROJECT}_${e}_${n}.tif`;
+const topPath = (unit, e, n) => `metadata/${PROJECT}/PR_PuertoRicoUSVI_${unit}_D24/spatial_metadata/contractor_provided/maximum_height_surface_rasters/${e}_${n}.tif`;
+const floorPath = (unit, e, n) => `OPR/Projects/${PROJECT}/PR_PuertoRicoUSVI_${unit}_D24/TIFF/USGS_OPR_${PROJECT}_${e}_${n}.tif`;
 const TILE = 1000;
 /** Las filas que se piden juntas, siempre las mismas: lo ya bajado sirve aunque la misión se corra un poco. */
 const ROWS = 100;
@@ -56,25 +56,30 @@ export function fromPlane(e, n) {
 /** Lo que no está publicado: ahí no hay LiDAR. Cualquier otro error es de la red. */
 class Missing extends Error {}
 
-async function part(url, from, size) {
-  const response = await fetch(url, { headers: { Range: `bytes=${from}-${from + size - 1}` } });
-  if (response.status === 403 || response.status === 404) throw new Missing(url);
+/** Baja del USGS los bytes `from` a `to` de un archivo. Null si no está publicado. */
+async function download(path, from, to) {
+  const response = await fetch(ROOT + path, { headers: { Range: `bytes=${from}-${to}` } });
+  if (response.status === 403 || response.status === 404) return null;
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const data = await response.arrayBuffer();
-  // La app empieza a contestar antes de saber qué dijo el USGS: vacío si falló la red, y un solo byte si no está publicado.
-  if (data.byteLength === 1) throw new Missing(url);
-  if (!data.byteLength) throw new Error("Sin respuesta");
-  return response.status === 206 ? data : data.slice(from, from + size);
+  return response.status === 206 ? data : data.slice(from, to + 1);
+}
+
+/** Un pedazo de `file` = { path, read }. */
+async function part({ path, read }, from, size) {
+  const data = await read(path, from, from + size - 1);
+  if (!data) throw new Missing(path);
+  return data;
 }
 
 /** Las imágenes de un GeoTIFF (la entera y las reducidas), con los datos de sus bloques. */
-async function pages(url) {
-  let head = await part(url, 0, 65536);
+async function pages(file) {
+  let head = await part(file, 0, 65536);
   let view = new DataView(head);
   if (view.getUint16(0) !== 0x4949 || view.getUint16(2, true) !== 42) throw new Error("GeoTIFF");
   const need = async (from, size) => {
     if (from + size <= head.byteLength) return [view, from];
-    return [new DataView(await part(url, from, size)), 0];
+    return [new DataView(await part(file, from, size)), 0];
   };
   const found = [];
   for (let at = view.getUint32(4, true); at && found.length < 8; ) {
@@ -93,7 +98,7 @@ async function pages(url) {
     const [width, height] = [tags[256][0], tags[257][0]];
     const tiled = Boolean(tags[322]);
     found.push({
-      url, width, height, tiled,
+      file, width, height, tiled,
       blockWidth: tiled ? tags[322][0] : width,
       blockHeight: tiled ? tags[323][0] : tags[278][0],
       offsets: tags[324] ?? tags[273],
@@ -176,7 +181,7 @@ async function copyTile(page, e, n, target, { e0, n0, width, height }) {
       const last = Math.min(first + strips, page.offsets.length) - 1;
       const from = page.offsets[first];
       jobs.push(
-        part(page.url, from, page.offsets[last] + page.sizes[last] - from).then((data) => {
+        part(page.file, from, page.offsets[last] + page.sizes[last] - from).then((data) => {
           for (let b = first; b <= last; b++) put(new Float32Array(data.slice(page.offsets[b] - from, page.offsets[b] - from + page.sizes[b])), 0, b);
         }),
       );
@@ -187,7 +192,7 @@ async function copyTile(page, e, n, target, { e0, n0, width, height }) {
     for (let by = Math.floor(y0 / bh); by * bh < y1; by++) {
       for (let bx = Math.floor(x0 / bw); bx * bw < x1; bx++) {
         const k = by * across + bx;
-        jobs.push(part(page.url, page.offsets[k], page.sizes[k]).then((data) => put(decode(page, new Uint8Array(data)), bx, by)));
+        jobs.push(part(page.file, page.offsets[k], page.sizes[k]).then((data) => put(decode(page, new Uint8Array(data)), bx, by)));
       }
     }
     await Promise.all(jobs);
@@ -205,11 +210,11 @@ async function copyTile(page, e, n, target, { e0, n0, width, height }) {
 }
 
 /** El mosaico con esquina en `te`, `tn`: sus dos mapas, o null si ninguna entrega lo tiene. */
-async function openTile(root, te, tn) {
+async function openTile(read, te, tn) {
   for (const unit of UNITS) {
     try {
-      const [top] = await pages(root + topUrl(unit, te, tn));
-      const reduced = await pages(root + floorUrl(unit, te, tn));
+      const [top] = await pages({ path: topPath(unit, te, tn), read });
+      const reduced = await pages({ path: floorPath(unit, te, tn), read });
       // El suelo, a 1 m por píxel: la mitad del detalle y un cuarto de los datos.
       return { top, floor: reduced.find((p) => p.width === TILE) ?? reduced[0] };
     } catch (error) {
@@ -220,7 +225,7 @@ async function openTile(root, te, tn) {
 }
 
 /** Las alturas en un cuadrado de `half` metros a cada lado de un punto, o null si no hay LiDAR ahí. Error si falla la red. */
-export async function loadHeights(lat, lon, half, root = ROOT) {
+export async function loadHeights(lat, lon, half, read = download) {
   if (!(lat > COVERED[0] && lon > COVERED[1] && lat < COVERED[2] && lon < COVERED[3])) return null;
   const [e, n] = toPlane(lat, lon).map(Math.round);
   const size = 2 * Math.ceil(half);
@@ -231,7 +236,7 @@ export async function loadHeights(lat, lon, half, root = ROOT) {
   for (let te = Math.floor(grid.e0 / TILE) * TILE; te < grid.e0 + size; te += TILE) {
     for (let tn = Math.floor((grid.n0 - size) / TILE) * TILE; tn < grid.n0; tn += TILE) {
       jobs.push(
-        openTile(root, te, tn).then(async (tile) => {
+        openTile(read, te, tn).then(async (tile) => {
           if (tile) await Promise.all([copyTile(tile.top, te, tn, top, grid), copyTile(tile.floor, te, tn, floor, grid)]);
           return Boolean(tile);
         }),
@@ -262,14 +267,14 @@ export async function loadHeights(lat, lon, half, root = ROOT) {
 }
 
 /**
- * La opción `around` de view3d.js: lo que hay alrededor de un punto. `root` es de dónde se leen los
- * mapas. Guarda las últimas alturas: al volver a abrir la vista no se bajan otra vez.
+ * La opción `around` de view3d.js: lo que hay alrededor de un punto. `read(path, from, to)` da un pedazo
+ * de un archivo del USGS, como `download`. Guarda las últimas alturas: al volver a abrir la vista no se bajan otra vez.
  */
-export function nearby(root = ROOT) {
+export function nearby(read = download) {
   let last = null;
   return async (lat, lon, half) => {
     const key = [lat.toFixed(6), lon.toFixed(6), Math.ceil(half)].join();
-    if (last?.key !== key) last = { key, heights: loadHeights(lat, lon, half, root) };
+    if (last?.key !== key) last = { key, heights: loadHeights(lat, lon, half, read) };
     const mine = last;
     try {
       const grid = await mine.heights;

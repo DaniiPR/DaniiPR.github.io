@@ -253,17 +253,18 @@ test("lidar: donde no hay LiDAR da null, y sin red da error", async () => {
   await assert.rejects(loadHeights(LAT, LON, 60));
 });
 
-test("lidar: entiende lo que contesta la app (LidarTiles.kt): un byte si no está publicado, y vacío si falló la red", async () => {
+test("lidar: la app lo lee por su cuenta (LidarTiles.kt), con las mismas direcciones y sin salir a internet", async () => {
+  network(new Map());
   const asked = [];
-  let body = "-";
-  globalThis.fetch = async (url) => {
-    asked.push(url);
-    return new Response(body, { status: 206 });
+  const read = async (path, from, to) => {
+    asked.push(path);
+    const name = [...east.keys()].find((end) => path.endsWith(end));
+    return name ? east.get(name).slice(from, to + 1).buffer : null;
   };
-  assert.equal(await loadHeights(LAT, LON, 60, "/lidar/"), null);
-  assert.ok(asked.every((url) => /^\/lidar\/(metadata|OPR)\/[\w/]+\.tif$/.test(url)), asked[0]);
-  body = "";
-  await assert.rejects(loadHeights(LAT, LON, 60, "/lidar/"));
+  const grid = await loadHeights(LAT, LON, 60, read);
+  near(grid.floor[0], landAt(grid.e0 + 0.5, grid.n0 - 0.5), 1e-3, "suelo");
+  assert.ok(asked.every((path) => /^(metadata|OPR)\/[A-Za-z0-9_/]+\.tif$/.test(path)), asked[0]);
+  assert.equal(await loadHeights(LAT, LON, 60, async () => null), null);
 });
 
 test("lidar: al volver a abrir la vista no se baja otra vez, y si falló sí", async () => {
