@@ -20,7 +20,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <link rel="stylesheet" href="styles.css?v=20261228b" />
+    <link rel="stylesheet" href="styles.css?v=20261228d" />
   </head>
   <body>
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -143,31 +143,58 @@
           <div class="param">
             <div class="param-head">
               <label for="roof-height">Altura del techo</label>
-              <div class="value-box"><input id="roof-height" inputmode="decimal" autocomplete="off" /><span class="unit">m</span></div>
+              <div class="value-box"><input id="roof-height" inputmode="decimal" autocomplete="off" placeholder="—" /><span class="unit">m</span></div>
             </div>
-            <div id="roof-floors" class="segmented" role="group" aria-label="Pisos de la casa">
+            <div id="roof-floors" class="segmented" role="group" aria-label="Pisos de la casa" hidden>
               <button type="button" data-floors="1">1 piso</button>
               <button type="button" data-floors="2">2 pisos</button>
               <button type="button" data-floors="3">3 pisos</button>
             </div>
-            <div class="help">Desde donde despegas: despega al nivel de la casa</div>
+            <div id="roof-height-help" class="help" role="status"></div>
+            <button id="roof-measured" class="button text small" type="button" hidden></button>
+          </div>
+          <div class="param">
+            <div class="param-head"><span class="label">Despegas desde</span></div>
+            <div id="roof-from" class="segmented" role="group" aria-label="De dónde despegas">
+              <button type="button" data-from="roof">El techo</button>
+              <button type="button" data-from="ground">El suelo</button>
+            </div>
+            <div id="roof-from-help" class="help"></div>
           </div>
           <div class="param">
             <div class="param-head">
-              <label for="roof-above">Distancia al techo</label>
+              <label for="roof-above">Mapa, sobre el techo</label>
               <div class="value-box"><input id="roof-above" inputmode="decimal" autocomplete="off" /><span class="unit">m</span></div>
+            </div>
+            <div id="roof-detail" class="segmented" role="group" aria-label="Altura del mapa sobre el techo">
+              <button type="button" data-above="15">15 m · normal</button>
+              <button type="button" data-above="10">10 m · más detalle</button>
             </div>
             <div id="roof-above-help" class="help"></div>
           </div>
           <label class="param toggle">
-            <span class="toggle-text"><span class="label">Dos vueltas mirando al techo</span><span class="help">Fotos inclinadas para el modelo 3D: así salen las paredes y el pretil</span></span>
+            <span class="toggle-text"><span class="label">Dos órbitas para el modelo 3D</span><span class="help">Una a la casa y otra a la propiedad entera: así salen las paredes, los objetos y lo que da sombra</span></span>
             <input id="roof-rings" type="checkbox" role="switch" />
           </label>
+          <div class="param roof-ring">
+            <div class="param-head">
+              <label for="roof-ring-above">Órbitas, sobre el techo</label>
+              <div class="value-box"><input id="roof-ring-above" inputmode="decimal" autocomplete="off" /><span class="unit">m</span></div>
+            </div>
+            <div id="roof-ring-help" class="help"></div>
+          </div>
+          <div class="param roof-ring">
+            <div class="param-head">
+              <label for="roof-cover">Radio de la propiedad</label>
+              <div class="value-box"><input id="roof-cover" inputmode="decimal" autocomplete="off" /><span class="unit">m</span></div>
+            </div>
+            <div id="roof-cover-help" class="help"></div>
+          </div>
           <label class="param toggle">
             <span class="toggle-text"><span class="label">Techo blanco o muy claro</span><span class="help">Baja un poco la exposición (−0.7) para que no salga quemado</span></span>
             <input id="roof-white" type="checkbox" role="switch" />
           </label>
-          <p class="fine">El traslape (80 % y 75 %) se cuenta en el techo y no en el suelo. Antes de volar, mira que las vueltas pasen por encima de postes, cables y palmas.</p>
+          <p class="fine">El traslape (80 % y 75 %) se cuenta en el techo. El LiDAR no enseña postes ni cables, ni lo que cambió después del vuelo del USGS: míralos tú antes de volar.</p>
         </div>
         <div class="roof-actions">
           <button id="roof-clear" class="button text" type="button" hidden>Empezar de nuevo</button>
@@ -387,6 +414,6 @@
     </dialog>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script type="module" src="app.js?v=20261228c"></script>
+    <script type="module" src="app.js?v=20261228d"></script>
   </body>
 </html>

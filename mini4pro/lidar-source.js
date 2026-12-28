@@ -56,13 +56,33 @@ export function fromPlane(e, n) {
 /** Lo que no está publicado: ahí no hay LiDAR. Cualquier otro error es de la red. */
 class Missing extends Error {}
 
+/** Lo más que se espera por un pedazo (ms). */
+const PATIENCE = 40000;
+
 /** Baja del USGS los bytes `from` a `to` de un archivo. Null si no está publicado. */
-async function download(path, from, to) {
-  const response = await fetch(ROOT + path, { headers: { Range: `bytes=${from}-${to}` } });
+export async function download(path, from, to) {
+  const response = await fetch(ROOT + path, { headers: { Range: `bytes=${from}-${to}` }, signal: AbortSignal.timeout?.(PATIENCE) });
   if (response.status === 403 || response.status === 404) return null;
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const data = await response.arrayBuffer();
   return response.status === 206 ? data : data.slice(from, to + 1);
+}
+
+/** Como `read`, pero sin pedir dos veces el mismo pedazo: guarda los últimos `most`. */
+export function remembered(read = download, most = 40) {
+  const kept = new Map();
+  return (path, from, to) => {
+    const key = `${path} ${from}-${to}`;
+    let data = kept.get(key);
+    if (!data) {
+      data = read(path, from, to);
+      kept.set(key, data);
+      // Lo que falló se vuelve a pedir.
+      data.catch(() => kept.get(key) === data && kept.delete(key));
+      if (kept.size > most) kept.delete(kept.keys().next().value);
+    }
+    return data;
+  };
 }
 
 /** Un pedazo de `file` = { path, read }. */
