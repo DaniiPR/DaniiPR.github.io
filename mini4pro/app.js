@@ -135,8 +135,8 @@ import { FaaCeiling, FaaTiles } from "./faa.js?v=20261226a";
 import { createFaaSource } from "./faa-source.js?v=20261226a";
 import { createFaaLayer } from "./faa-layer.js?v=20261226a";
 import { createControlPoints } from "./control-points.js?v=20261227g";
-import { createRoofJob } from "./roof-ui.js?v=20261228a";
-import { keepOffline } from "./keep.js?v=20261228c";
+import { createRoofJob } from "./roof-ui.js?v=20261228d";
+import { keepOffline } from "./keep.js?v=20261228d";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
@@ -4766,6 +4766,7 @@ const roofJob = createRoofJob({
   drawPlan,
   showStats,
   fitTo,
+  takeoffIcon: (text) => pinIcon("takeoff draggable", "H", text),
   opened() {
     $("list-view").hidden = true;
     map.removeLayer(listLayer);
@@ -4777,7 +4778,7 @@ const roofJob = createRoofJob({
   create(plan) {
     keepPlan(plan);
     openPlan(plan.id);
-    toast("Misión creada. Arrastra la H hasta donde vas a despegar", false, 4500);
+    toast("Misión creada. Mírala en 3D con «Ver el vuelo»", false, 4500);
   },
 });
 $("new-roof").addEventListener("click", () => roofJob.start());
@@ -5753,7 +5754,7 @@ async function setPreviewView(view) {
   }
   if (preview.view3d) return preview.view3d.setMode(view);
   try {
-    const [{ createView3d }, { nearby }] = await Promise.all([import("./view3d.js?v=20261228c"), import("./lidar-source.js?v=20261228c")]);
+    const [{ createView3d }, { nearby }] = await Promise.all([import("./view3d.js?v=20261228c"), import("./lidar-source.js?v=20261228d")]);
     // Mientras cargaba se pudo cerrar la vista previa o volver al mapa.
     if (!preview.timeline || preview.view === "map" || preview.view3d) return;
     const layer = map.hasLayer(baseLayers.esri) ? baseLayers.esri : baseLayers.bing;

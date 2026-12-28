@@ -149,10 +149,10 @@ test("guardar: al cambiar el service worker se borran sus cachés viejos y no lo
 
 test("guardar: lo que se carga al usarlo lleva la misma versión en todos lados", () => {
   const keep = read("keep.js");
-  const uses = `${read("app.js")}${read("report-app.js")}`;
+  const uses = `${read("app.js")}${read("report-app.js")}${read("roof-ui.js")}`;
   const files = [...keep.matchAll(/"(?:\.\/)?([\w-]+\.(?:js|css)\?v=\w+)"/g)].map((m) => m[1]);
   assert.ok(files.length >= 3);
   for (const file of files) assert.ok(uses.includes(`${file}"`), file);
-  // Y no falta ninguno de los que app.js carga después.
-  for (const [, file] of read("app.js").matchAll(/await import\("\.\/([^"]+)"\)/g)) assert.ok(files.includes(file), file);
+  // Y no falta ninguno de los que app.js y roof-ui.js cargan después.
+  for (const [, file] of `${read("app.js")}${read("roof-ui.js")}`.matchAll(/\bimport\("\.\/([^"]+)"\)/g)) assert.ok(files.includes(file), file);
 });

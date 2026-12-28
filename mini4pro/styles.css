@@ -935,8 +935,25 @@ a.button {
   flex: 1;
 }
 
-#roof-floors {
+#roof-view .segmented {
   margin-top: 8px;
+}
+
+#roof-measured {
+  margin: 4px 0 0 -10px;
+}
+
+#roof-view .help.raised {
+  color: var(--warn);
+}
+
+.cover-handle {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffd36b;
+  border: 2px solid #14181d;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 50%);
 }
 
 #roof-summary.warn {

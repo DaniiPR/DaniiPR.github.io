@@ -1,15 +1,22 @@
 // «Levantar un techo» en la pantalla: se toca la casa en el mapa y el panel arma la misión completa.
 // Las cuentas están en roof-job.js y los contornos de los edificios en buildings.js. Lo mismo que
 // ui/RoofJobActivity.kt en la app.
-import { Geo, MapPlanner, PlanPlanner, cameraFor, formatDuration, newPlan, num, planPoints, projection } from "./planner.js?v=20261226a";
-import { createBuildings, shifted } from "./buildings.js?v=20261228a";
-import { RoofJob } from "./roof-job.js?v=20261228a";
+import { Geo, MapPlanner, cameraFor, formatDuration, newPlan, num, planPoints, projection, takeoffOf } from "./planner.js?v=20261226a";
+import { contains, createBuildings, shifted } from "./buildings.js?v=20261228a";
+import { RoofJob } from "./roof-job.js?v=20261228d";
 
-const OPTIONS_KEY = "mini4pro.techo";
+const OPTIONS_KEY = "mini4pro.techo.2";
 /** Más lejos que esto las casas no se distinguen: no se piden sus contornos. */
 const CLOSE_ZOOM = 17;
 const CREDIT = "Edificios © OpenStreetMap";
 const ACCENT = "#2f9bff";
+const COVER = "#ffd36b";
+/** Cuánto se lee del LiDAR a cada lado (m): primero lo justo para la altura y después todo lo que rodean las órbitas. */
+const CLOSE_LOOK = 30;
+const WIDE_LOOK = 100;
+const WIDEST_LOOK = 180;
+/** Cuánto se puede correr la casa sin volver a leer (m). */
+const SAME_PLACE = 25;
 /** Con un decimal solo si hace falta: 12 y 3.5. */
 const short = (x) => num(x, Math.abs(x - Math.round(x)) < 0.05 ? 0 : 1);
 const round7 = (x) => Math.round(x * 1e7) / 1e7;
@@ -20,7 +27,7 @@ const $ = (id) => document.getElementById(id);
  * - map, storage, toast(texto, error)
  * - drone(): el dron de las misiones nuevas · nextName(): el nombre si no se escribe uno
  * - drawPlan(plan, capa, opciones): dibuja la ruta · showStats(caja, cifras)
- * - fitTo(puntos): los encuadra al lado del panel
+ * - fitTo(puntos): los encuadra al lado del panel · takeoffIcon(texto): la H del despegue
  * - opened() y closed(): esconder y volver a mostrar la lista · create(plan): guardarla y abrirla
  */
 export function createRoofJob(app) {
@@ -35,6 +42,7 @@ export function createRoofJob(app) {
   const chosen = L.polygon([], { color: ACCENT, weight: 2.5, fillColor: ACCENT, fillOpacity: 0.35, interactive: false });
   const sketch = L.polyline([], { color: ACCENT, weight: 2, dashArray: "4 6", interactive: false });
   const route = L.layerGroup();
+  const covered = L.polygon([], { color: COVER, weight: 2, dashArray: "6 6", opacity: 0.9, fillColor: COVER, fillOpacity: 0.06, interactive: false });
   const handles = L.layerGroup();
 
   let open = false;
@@ -44,11 +52,19 @@ export function createRoofJob(app) {
   /** Cuánto se corrieron los contornos (m) para que caigan sobre la foto del mapa. */
   let offset = { x: 0, y: 0 };
   let options = RoofJob.defaults();
-  /** Los pisos escogidos con los botones; null si la altura se escribió. */
-  let floors = 1;
+  /** Los pisos escogidos con los botones; null si la altura se midió o se escribió. */
+  let floors = null;
+  /** De dónde salió la altura del techo: "lidar", "map" (OpenStreetMap), "hand" o null si todavía no se sabe. */
+  let source = null;
+  /** Lo leído del LiDAR: { state: "loading" | "near" | "ready" | "none" | "failed", center, grid }. "near": ya se sabe la altura, faltan los alrededores. */
+  let look = null;
+  let site = null;
+  let design = null;
   let plan = null;
   let status = "";
   let timer = null;
+  /** Si ya se encuadró la misión de esta casa. */
+  let fitted = false;
 
   const known = () => new Map(buildings.all().map((b) => [b.id, b]));
   function roofs() {
@@ -91,8 +107,7 @@ export function createRoofJob(app) {
     if (!early) return drawBuildings();
     corners = [];
     pick(early);
-    update();
-    fit();
+    changed();
   }
 
   function drawBuildings() {
@@ -102,12 +117,104 @@ export function createRoofJob(app) {
     sketch.setLatLngs(corners.length === 2 ? corners : []);
   }
 
+  // ---------- La altura, con el LiDAR ----------
+
+  /** El LiDAR se trae la primera vez que hace falta. Recuerda lo que ya bajó. */
+  let reader = null;
+  const readerOf = () =>
+    (reader ??= Promise.all([import("./roof-site.js?v=20261228d"), import("./lidar-source.js?v=20261228d")]).then(([{ roofSite }, { loadHeights, remembered }]) => {
+      const read = remembered();
+      return { roofSite, load: (center, half) => loadHeights(...center, half, read) };
+    }));
+
+  /** Lee las alturas de donde está la casa escogida, si no son las que ya se tienen. */
+  async function measure() {
+    const frame = RoofJob.frame(roofs());
+    if (!frame) return forget();
+    if (look && look.state !== "failed" && Geo.distance(look.center, frame.center) < SAME_PLACE) return void readSite();
+    const mine = (look = { state: "loading", center: frame.center, grid: null });
+    site = null;
+    if (source === "lidar") source = null;
+    try {
+      const { roofSite, load } = await readerOf();
+      mine.roofSite = roofSite;
+      for (const [half, state] of [[Math.min(WIDE_LOOK, CLOSE_LOOK + frame.length / 2), "near"], [WIDE_LOOK, "ready"]]) {
+        const grid = await load(frame.center, half);
+        if (look !== mine) return;
+        Object.assign(mine, { grid, half, state: grid ? state : "none" });
+        readSite();
+        update();
+        if (!grid) return;
+      }
+    } catch (error) {
+      if (look !== mine) return;
+      console.warn("LiDAR:", error);
+      // Si llegó la altura pero no lo de alrededor, la altura sirve igual.
+      mine.state = "failed";
+      mine.grid = null;
+      site = null;
+      reader = null;
+      update();
+    }
+  }
+
+  /** Con una propiedad grande la órbita se sale de lo leído: se lee más lejos. */
+  async function lookFarther() {
+    if (!site || !design || look.half >= WIDEST_LOOK) return;
+    const reach = design.reach + Geo.distance(look.center, RoofJob.frame(roofs()).center);
+    if (reach <= look.half) return;
+    const [mine, half] = [look, Math.min(WIDEST_LOOK, Math.ceil(reach) + 15)];
+    mine.state = "near";
+    try {
+      const { load } = await readerOf();
+      const grid = await load(mine.center, half);
+      if (look !== mine) return;
+      if (grid) Object.assign(mine, { grid, half });
+    } catch (error) {
+      console.warn("LiDAR:", error);
+      if (look !== mine) return;
+      // Se queda con lo que ya se sabía de más cerca.
+      mine.half = WIDEST_LOOK;
+      mine.short = true;
+    }
+    mine.state = "ready";
+    readSite();
+    update();
+  }
+
+  /** La altura y los alrededores de los techos escogidos, con lo ya leído. */
+  function readSite() {
+    if (!look?.grid) return;
+    const found = look.roofSite(look.grid, roofs());
+    // Mientras faltan los alrededores solo vale la altura.
+    site = look.state === "ready" ? found : null;
+    look.height = found && Math.min(RoofJob.MAX_ROOF, Math.max(RoofJob.MIN_ROOF, found.height));
+    if (look.height && source !== "hand") {
+      options.roofHeight = look.height;
+      floors = null;
+      source = "lidar";
+    } else if (!look.height && source === "lidar") source = null;
+  }
+
+  function forget() {
+    look = null;
+    site = null;
+    source = null;
+    floors = null;
+    options.takeoff = null;
+    options.cover = null;
+  }
+  /** Se está leyendo algo que cambia la misión. */
+  const measuring = () => (look?.state === "loading" || look?.state === "near") && source !== "hand";
+
   // ---------- Mapa ----------
 
   function pick(building) {
-    // La primera casa dice su altura, si OpenStreetMap la sabe.
-    if (!picked.size && building.floors) setFloors(Math.min(19, Math.max(1, Math.round(building.floors))));
-    else if (!picked.size && building.height >= RoofJob.MIN_ROOF) setHeight(Math.min(RoofJob.MAX_ROOF, building.height));
+    // La primera casa dice su altura, si OpenStreetMap la sabe. El LiDAR, si contesta, manda sobre esto.
+    if (!picked.size && source !== "hand") {
+      if (building.floors) setFloors(Math.min(19, Math.max(1, Math.round(building.floors))), "map");
+      else if (building.height >= RoofJob.MIN_ROOF) setHeight(Math.min(RoofJob.MAX_ROOF, building.height), "map");
+    }
     picked.add(building.id);
   }
 
@@ -121,10 +228,15 @@ export function createRoofJob(app) {
       const point = [round7(event.latlng.lat), round7(event.latlng.lng)];
       corners = Geo.insertIntoPolygon(corners, point);
     }
-    const first = !plan;
+    changed();
+  }
+
+  /** Cambió lo que se escogió: se mide y, la primera vez que hay misión, se encuadra para ver por dónde pasa el dron. */
+  function changed() {
+    if (!RoofJob.frame(roofs())) forget();
+    fitted &&= Boolean(plan);
+    measure();
     update();
-    // Al escoger la casa se acerca, para ver por dónde pasa el dron.
-    if (first && picked.size) fit();
   }
 
   function onMove(event) {
@@ -151,17 +263,19 @@ export function createRoofJob(app) {
         drawBuildings();
         drawRoute();
       });
-      marker.on("dragend", update);
+      marker.on("dragend", changed);
       marker.on("click", (event) => {
         L.DomEvent.stop(event);
         corners.splice(i, 1);
-        update();
+        changed();
       });
       handles.addLayer(marker);
     });
     const frame = picked.size ? RoofJob.frame(roofs()) : null;
     if (!frame) return;
-    const mover = L.marker(frame.center, {
+    // En la esquina de la derecha: en el centro va la H.
+    const side = frame.corners.reduce((a, b) => (b[1] > a[1] ? b : a));
+    const mover = L.marker(side, {
       icon: icon("move-handle", 32, '<svg><use href="#i-move" /></svg>'),
       draggable: true,
       title: "Arrástralo si el contorno no cae justo sobre la casa",
@@ -170,27 +284,71 @@ export function createRoofJob(app) {
     const from = { ...offset };
     mover.on("drag", () => {
       const { lat, lng } = mover.getLatLng();
-      const v = projection(frame.center).toLocal([lat, lng]);
+      const v = projection(side).toLocal([lat, lng]);
       offset = { x: from.x + v.x, y: from.y + v.y };
       drawBuildings();
       drawRoute();
     });
-    mover.on("dragend", update);
+    mover.on("dragend", changed);
     handles.addLayer(mover);
+  }
+
+  /** La H y los bordes de la propiedad, cuando ya hay misión. */
+  function drawMissionHandles() {
+    if (!design) return;
+    const at = takeoffOf(plan);
+    if (at) {
+      const h = L.marker(at, { icon: app.takeoffIcon(options.takeoff ? "Despegue" : "Despegue (auto)"), draggable: true, zIndexOffset: 1400, title: "Arrástrala a donde vas a poner el dron" });
+      const place = () => {
+        const { lat, lng } = h.getLatLng();
+        options.takeoff = [round7(lat), round7(lng)];
+        options.from = roofs().some((r) => contains(r, options.takeoff)) ? "roof" : "ground";
+      };
+      h.on("drag", () => {
+        place();
+        drawRoute();
+        renderPanel();
+      });
+      h.on("dragend", () => {
+        remember();
+        update();
+      });
+      handles.addLayer(h);
+    }
+    if (!options.rings) return;
+    // Un punto en cada lado del círculo: al arrastrarlo, el lado contrario se queda quieto.
+    const pr = projection(design.cover.center);
+    [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(([x, y]) => {
+      const { center, radius } = design.cover;
+      const edge = L.marker(pr.toGeo({ x: x * radius, y: y * radius }), { icon: icon("cover-handle", 16), draggable: true, title: "Arrástralo para cubrir más o menos de la propiedad", zIndexOffset: 900 });
+      edge.on("drag", () => {
+        const { lat, lng } = edge.getLatLng();
+        const v = pr.toLocal([lat, lng]);
+        const reach = Math.min(2 * RoofJob.MAX_COVER, Math.max(2 * RoofJob.MIN_COVER, radius + v.x * x + v.y * y));
+        const c = { x: x * (reach / 2 - radius), y: y * (reach / 2 - radius) };
+        options.cover = { center: (radius === reach / 2 ? center : pr.toGeo(c)).map(round7), radius: Math.round(reach * 5) / 10 };
+        drawRoute();
+        renderPanel();
+      });
+      edge.on("dragend", update);
+      handles.addLayer(edge);
+    });
   }
 
   // ---------- Misión ----------
 
   function drawRoute() {
     route.clearLayers();
-    const components = RoofJob.components(roofs(), options, app.drone());
-    plan = components.length ? newPlan($("roof-name").value.trim() || app.nextName(), components, app.drone()) : null;
+    // Sin saber la altura no hay misión que enseñar: saldría una que no es.
+    design = source ? RoofJob.design(roofs(), options, app.drone(), site) : null;
+    plan = design && { ...newPlan($("roof-name").value.trim() || app.nextName(), design.components, app.drone()), takeoff: design.takeoff };
     const result = plan ? app.drawPlan(plan, route, { faded: true }) : null;
-    const map0 = components[0];
+    const shown = design && options.rings ? projection(design.cover.center) : null;
+    covered.setLatLngs(shown ? Array.from({ length: 72 }, (_, k) => shown.toGeo({ x: design.cover.radius * Math.cos((k * Math.PI) / 36), y: design.cover.radius * Math.sin((k * Math.PI) / 36) })) : []);
     app.showStats($("roof-stats"), [
       ["Duración", result ? formatDuration(result.durationSeconds) : "—"],
       ["Fotos", result ? String(result.photoCount) : "—"],
-      ["Detalle", map0 ? `${num(MapPlanner.gsd(cameraFor(map0), options.above) * 10, 1)} mm/px` : "—"],
+      ["Detalle", design ? `${num(MapPlanner.gsd(cameraFor(design.components[0]), design.above) * 10, 1)} mm/px` : "—"],
     ]);
     return result;
   }
@@ -198,9 +356,26 @@ export function createRoofJob(app) {
   function update() {
     drawBuildings();
     drawRoute();
+    lookFarther();
     drawHandles();
+    drawMissionHandles();
     renderPanel();
     renderHint();
+    if (plan && !fitted && !measuring()) {
+      fitted = true;
+      fit();
+    }
+  }
+
+  /** De dónde salió la altura del techo, o qué falta para saberla. */
+  function heightText() {
+    if (!look) return "Toca la casa y se mide sola";
+    const credit = "LiDAR del USGS, 2023 a 2025";
+    if (source === "hand") return `Del suelo de la casa al techo${look.height ? `. El LiDAR mide ${short(look.height)} m` : ""}`;
+    if (source === "lidar") return `Medida del suelo al techo (${credit}). Corrígela si la casa cambió`;
+    if (look.state === "loading") return `Midiendo el techo con el ${credit}…`;
+    const rest = source === "map" ? "Según OpenStreetMap: revísala" : "Escoge los pisos o escríbela";
+    return look.state === "failed" ? `No se pudo medir: falló la conexión. ${rest}` : `Aquí no hay medida del techo. ${rest}`;
   }
 
   function renderPanel() {
@@ -209,15 +384,54 @@ export function createRoofJob(app) {
     const problem = list.length ? RoofJob.problem(list, options) : null;
     const size = frame && `${short(frame.length)} × ${short(frame.width)} m`;
     const what = list.length > 1 ? `${list.length} techos en ${size}` : `Techo de ${size}`;
-    $("roof-summary").textContent = problem ?? (frame ? what : "Todavía sin casa");
-    $("roof-summary").classList.toggle("warn", Boolean(problem));
-    $("roof-create").disabled = !plan;
+    const step = measuring() ? (look.state === "near" ? "mirando los árboles y las casas de alrededor…" : "midiendo la altura…") : source ? "" : "falta la altura";
+    $("roof-summary").textContent = problem ?? (frame ? (step ? `${what} · ${step}` : what) : "Todavía sin casa");
+    $("roof-summary").classList.toggle("warn", Boolean(problem) || Boolean(frame && !source && !measuring()));
+    $("roof-create").disabled = !plan || measuring();
+    $("roof-create").textContent = frame && measuring() ? "Midiendo…" : "Crear misión";
     $("roof-clear").hidden = !picked.size && !corners.length;
-    document.querySelectorAll("#roof-floors button").forEach((b) => b.classList.toggle("selected", Number(b.dataset.floors) === floors));
-    if (document.activeElement !== $("roof-height")) $("roof-height").value = short(options.roofHeight);
-    if (document.activeElement !== $("roof-above")) $("roof-above").value = short(options.above);
-    $("roof-above-help").textContent = `Vuela a ${short(options.roofHeight + options.above)} m sobre el despegue. Más cerca da más detalle y más fotos`;
+
+    const field = (id, value) => document.activeElement !== $(id) && ($(id).value = value);
+    const mark = (id, key, value) => document.querySelectorAll(`#${id} button`).forEach((b) => b.classList.toggle("selected", b.dataset[key] === String(value)));
+    field("roof-height", source ? short(options.roofHeight) : "");
+    $("roof-height").disabled = !frame;
+    $("roof-height-help").textContent = heightText();
+    // Con la medida del LiDAR los pisos sobran.
+    $("roof-floors").hidden = !frame || Boolean(look?.height) || look?.state === "loading";
+    mark("roof-floors", "floors", floors);
+    $("roof-measured").hidden = !(source === "hand" && look?.height && Math.abs(look.height - options.roofHeight) > 0.05);
+    $("roof-measured").textContent = look?.height ? `Usar ${short(look.height)} m` : "";
+
+    mark("roof-from", "from", options.from);
+    $("roof-from-help").textContent =
+      options.from === "roof"
+        ? `Pon la H en el lugar del techo de donde va a salir${design?.base ? `: queda ${short(design.base)} m más bajo que la parte alta` : ""}`
+        : `Arrastra la H hasta donde lo vas a poner${design ? `: el techo queda ${short(design.base)} m más alto` : ""}`;
+
+    field("roof-above", short(options.above));
+    mark("roof-detail", "above", options.above);
+    const tell = (id, wanted, real, text) => {
+      const raised = design && real > wanted + 0.05;
+      $(id).textContent = raised ? `Sube a ${short(real)} m para pasar ${RoofJob.CLEARANCE} m por encima de lo más alto que hay debajo` : text;
+      $(id).classList.toggle("raised", Boolean(raised));
+    };
+    tell("roof-above-help", options.above, design?.above, design ? `Vuela a ${short(design.base + design.above)} m sobre el despegue` : "Más cerca da más detalle y más fotos");
+
     $("roof-rings").checked = options.rings;
+    document.querySelectorAll(".roof-ring").forEach((e) => (e.hidden = !options.rings));
+    field("roof-ring-above", short(options.ringAbove));
+    const orbits = design?.components.slice(1) ?? [];
+    const seen = !design || (site && !look.short);
+    tell("roof-ring-help", options.ringAbove, design?.ringAbove, orbits.length ? `A ${short(orbits[0].radius)} y ${short(orbits[1].radius)} m del centro, con la cámara ya apuntada` : "Más altas ven más alrededor");
+    if (!seen && !measuring()) $("roof-ring-help").textContent += `. ${site ? "No se pudo medir hasta tan lejos" : "Sin medida de los alrededores"}: mira tú que pasen por encima de árboles y casas`;
+    field("roof-cover", design ? short(design.cover.radius) : "");
+    $("roof-cover").disabled = !design;
+    const { count = 0, reach = 0 } = design?.shade ?? {};
+    const shade = count ? ` Hay ${count === 1 ? "una cosa que le puede dar sombra" : `${count} cosas que le pueden dar sombra`} al techo, hasta a ${short(reach)} m del centro.` : "";
+    $("roof-cover-help").textContent = design
+      ? `${design.whole ? "El círculo amarillo cabe entero, del suelo al techo, en cada foto de la órbita lejana." : "El círculo amarillo es muy grande y se corta en algunas fotos."} Arrastra sus bordes para cubrir más o menos.${shade}`
+      : "Lo que tiene que caber entero en cada foto de la órbita lejana";
+    $("roof-cover-help").classList.toggle("raised", Boolean(design && !design.whole));
     $("roof-white").checked = options.white;
   }
 
@@ -232,7 +446,9 @@ export function createRoofJob(app) {
       (corners.length && left > 0
         ? `Sigue marcando esquinas: ${left === 1 ? "falta 1" : `faltan ${left}`}`
         : picked.size
-          ? "Toca otra casa para sumarla o la misma para quitarla · arrastra las flechas si el contorno no cae sobre el techo"
+          ? plan
+            ? "Arrastra la H hasta donde vas a despegar y los puntos amarillos hasta cubrir la propiedad · toca otra casa para sumarla"
+            : "Toca otra casa para sumarla o la misma para quitarla · arrastra las flechas si el contorno no cae sobre el techo"
           : corners.length
             ? "Arrastra una esquina para moverla o tócala para quitarla · toca el mapa para poner otra"
             : map.getZoom() < CLOSE_ZOOM
@@ -241,23 +457,49 @@ export function createRoofJob(app) {
     hint.hidden = false;
   }
 
-  function setHeight(value) {
+  function setHeight(value, from) {
     options.roofHeight = value;
-    floors = [1, 2, 3].find((n) => RoofJob.heightOf(n) === value) ?? null;
+    source = from;
+    floors = null;
   }
-  function setFloors(n) {
-    setHeight(RoofJob.heightOf(n));
+  function setFloors(n, from) {
+    setHeight(RoofJob.heightOf(n), from);
+    floors = n;
   }
-  const remember = () => app.storage.set(OPTIONS_KEY, JSON.stringify({ above: options.above, rings: options.rings, white: options.white }));
+  const KEPT = ["above", "ringAbove", "rings", "white", "from"];
+  const remember = () => app.storage.set(OPTIONS_KEY, JSON.stringify(Object.fromEntries(KEPT.map((key) => [key, options[key]]))));
 
   // ---------- Panel ----------
 
   document.querySelectorAll("#roof-floors button").forEach((button) =>
     button.addEventListener("click", () => {
-      setFloors(Number(button.dataset.floors));
+      setFloors(Number(button.dataset.floors), "hand");
       update();
     }),
   );
+  document.querySelectorAll("#roof-detail button").forEach((button) =>
+    button.addEventListener("click", () => {
+      options.above = Number(button.dataset.above);
+      remember();
+      update();
+    }),
+  );
+  document.querySelectorAll("#roof-from button").forEach((button) =>
+    button.addEventListener("click", () => {
+      if (options.from === button.dataset.from) return;
+      options.from = button.dataset.from;
+      // La H de antes quedaba en el otro lado: se busca un lugar nuevo.
+      options.takeoff = null;
+      remember();
+      update();
+    }),
+  );
+  $("roof-measured").addEventListener("click", () => {
+    source = "lidar";
+    options.roofHeight = look.height;
+    floors = null;
+    update();
+  });
   /** Un campo de número: se aplica mientras se escribe si cabe entre los límites y se corrige al salir. */
   function number(input, min, max, get, set) {
     const read = () => Number.parseFloat(input.value.replace(",", "."));
@@ -273,16 +515,21 @@ export function createRoofJob(app) {
     input.addEventListener("blur", () => {
       const value = read();
       if (Number.isFinite(value)) set(Math.min(max, Math.max(min, value)));
-      input.value = short(get());
+      input.value = get() === null ? "" : short(get());
       input.closest(".value-box").classList.remove("invalid");
       update();
     });
     input.addEventListener("keydown", (event) => event.key === "Enter" && input.blur());
   }
-  number($("roof-height"), RoofJob.MIN_ROOF, RoofJob.MAX_ROOF, () => options.roofHeight, setHeight);
-  number($("roof-above"), RoofJob.MIN_ABOVE, RoofJob.MAX_ABOVE, () => options.above, (value) => {
-    options.above = value;
-    remember();
+  number($("roof-height"), RoofJob.MIN_ROOF, RoofJob.MAX_ROOF, () => (source ? options.roofHeight : null), (value) => setHeight(value, "hand"));
+  for (const [id, key] of [["roof-above", "above"], ["roof-ring-above", "ringAbove"]]) {
+    number($(id), RoofJob.MIN_ABOVE, RoofJob.MAX_ABOVE, () => options[key], (value) => {
+      options[key] = value;
+      remember();
+    });
+  }
+  number($("roof-cover"), RoofJob.MIN_COVER, RoofJob.MAX_COVER, () => design?.cover.radius ?? null, (value) => {
+    if (design && value !== design.cover.radius) options.cover = { center: design.cover.center, radius: value };
   });
   for (const key of ["rings", "white"]) {
     $(`roof-${key}`).addEventListener("change", (event) => {
@@ -295,6 +542,8 @@ export function createRoofJob(app) {
     picked = new Set();
     corners = [];
     offset = { x: 0, y: 0 };
+    fitted = false;
+    forget();
     update();
   });
   $("roof-back").addEventListener("click", () => close());
@@ -309,7 +558,7 @@ export function createRoofJob(app) {
   });
 
   function create() {
-    if (!plan) return;
+    if (!plan || measuring()) return;
     const name = $("roof-name").value.trim();
     const made = { ...plan, name: name || app.nextName() };
     close(false);
@@ -325,17 +574,19 @@ export function createRoofJob(app) {
     options = RoofJob.defaults();
     try {
       const saved = JSON.parse(app.storage.get(OPTIONS_KEY) || "{}");
-      if (saved.above >= RoofJob.MIN_ABOVE && saved.above <= RoofJob.MAX_ABOVE) options.above = saved.above;
+      for (const key of ["above", "ringAbove"]) if (saved[key] >= RoofJob.MIN_ABOVE && saved[key] <= RoofJob.MAX_ABOVE) options[key] = saved[key];
+      if (saved.from === "ground") options.from = "ground";
       for (const key of ["rings", "white"]) if (typeof saved[key] === "boolean") options[key] = saved[key];
     } catch {
       // Guardado a medias: quedan los de siempre.
     }
-    setFloors(1);
+    fitted = false;
+    forget();
     $("roof-name").value = "";
     $("roof-name").placeholder = app.nextName();
     app.opened();
     $("roof-view").hidden = false;
-    for (const l of [outlines, route, chosen, hovered, sketch, handles]) layer.addLayer(l);
+    for (const l of [outlines, covered, route, chosen, hovered, sketch, handles]) layer.addLayer(l);
     layer.addTo(map);
     map.attributionControl.addAttribution(CREDIT);
     map.doubleClickZoom.disable();
@@ -351,6 +602,8 @@ export function createRoofJob(app) {
     open = false;
     clearTimeout(timer);
     status = "";
+    // Lo que venga del LiDAR ya no es para nadie.
+    look = null;
     layer.remove();
     layer.clearLayers();
     hovered.setLatLngs([]);
