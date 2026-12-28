@@ -3,7 +3,7 @@
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { surroundings } from "../surroundings.js";
+import { roofMap, surroundings } from "../surroundings.js";
 import { fromPlane, loadHeights, nearby, toPlane } from "../lidar-source.js";
 
 const near = (a, b, most, what) => assert.ok(Math.abs(a - b) <= most, `${what}: ${a} y debía ser ${b}`);
@@ -68,6 +68,15 @@ test("edificios: el árbol es una copa, y ni el carro ni el poste salen", () => 
   assert.ok(x0 >= 54 && x1 <= 66 && y0 >= 49 && y1 <= 61, `la copa va de ${x0},${y0} a ${x1},${y1}`);
   assert.ok(boundsOf(trees.top, 2)[1] > 107, "la copa tiene su altura");
   near(boundsOf(trees.skirt, 2)[0], 102.2, 0.3, "la falda llega al suelo");
+});
+
+test("edificios: la altura del techo en un punto, para despegar de él: la casa, su tanque, y nada en la calle ni bajo el árbol", () => {
+  const grid = street();
+  const roofAt = roofMap(surroundings(grid, { peaks: false }).buildings, grid);
+  const at = (u, v) => [30 + u * Math.cos(Math.PI / 9) - v * Math.sin(Math.PI / 9), 30 + u * Math.sin(Math.PI / 9) + v * Math.cos(Math.PI / 9)];
+  for (const spot of [at(-3, 0), at(-6, -3.5), at(6, 3.5), at(0, -2)]) near(roofAt(...spot), 104.6, 0.1, `techo en ${spot}`);
+  near(roofAt(...at(3, 1)), 106.4, 0.3, "encima del tanque");
+  for (const spot of [at(-9, 0), at(0, 7), [60, 55], [15, 60], [70.5, 10.5], [-1, 5], [5, 81]]) assert.equal(roofAt(...spot), null, `sin techo en ${spot}`);
 });
 
 test("edificios: un sitio vacío no da nada", () => {

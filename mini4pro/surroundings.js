@@ -451,6 +451,39 @@ export function surroundings(grid, { peaks = true } = {}) {
   return { buildings, trees: canopy(grid, (k) => !covered[k] && tall(k)) };
 }
 
+/** Cada cuánto se guarda la altura de los techos en `roofMap`, en metros. */
+const ROOF_STEP = 0.5;
+
+/** La altura de los techos de `buildings`, tal como se dibujan: `roofAt(x, y)`, o null donde no hay ninguno. */
+export function roofMap(buildings, { width, height, cell }) {
+  const [w, h] = [Math.ceil((width * cell) / ROOF_STEP), Math.ceil((height * cell) / ROOF_STEP)];
+  const highest = new Float32Array(w * h).fill(-Infinity);
+  const span = (a, b, c, most) => [Math.max(0, Math.floor(Math.min(a, b, c) / ROOF_STEP)), Math.min(most - 1, Math.floor(Math.max(a, b, c) / ROOF_STEP))];
+  for (const { roof } of buildings) {
+    for (let n = 0; n < roof.length; n += 9) {
+      const [ax, ay, az, bx, by, bz, cx, cy, cz] = roof.slice(n, n + 9);
+      const d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+      if (Math.abs(d) < 1e-9) continue;
+      const [i0, i1] = span(ax, bx, cx, w);
+      const [j0, j1] = span(ay, by, cy, h);
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) {
+          const [x, y] = [(i + 0.5) * ROOF_STEP - cx, (j + 0.5) * ROOF_STEP - cy];
+          const p = ((by - cy) * x + (cx - bx) * y) / d;
+          const q = ((cy - ay) * x + (ax - cx) * y) / d;
+          if (p < -1e-6 || q < -1e-6 || p + q > 1 + 1e-6) continue;
+          highest[j * w + i] = Math.max(highest[j * w + i], p * az + q * bz + (1 - p - q) * cz);
+        }
+      }
+    }
+  }
+  return (x, y) => {
+    const [i, j] = [Math.floor(x / ROOF_STEP), Math.floor(y / ROOF_STEP)];
+    const z = i >= 0 && j >= 0 && i < w && j < h ? highest[j * w + i] : -Infinity;
+    return z === -Infinity ? null : z;
+  };
+}
+
 /** Cajas para lo que hay sobre el techo: tanques, calentadores, aires. Devuelve las celdas de ramas que le caen encima. */
 function extras(cells, { top, width, height, cell }, labels, planes, { angle }, out) {
   const over = new Map();

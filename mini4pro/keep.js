@@ -1,7 +1,7 @@
 // Guarda el planificador en el navegador para abrirlo enseguida y sin internet (ver service-worker.js).
 
 /** Lo que se carga al usarlo (la vista 3D y el informe) y conviene tener también sin internet: con las mismas versiones que en app.js y report-app.js. */
-const LATER = ["./report-app.js?v=20261226a", "./view3d.js?v=20261228b", "./lidar-source.js?v=20261228b"];
+const LATER = ["./report-app.js?v=20261226a", "./view3d.js?v=20261228c", "./lidar-source.js?v=20261228c"];
 const STYLES = ["report.css?v=20261226a"];
 
 export async function keepOffline() {

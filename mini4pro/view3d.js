@@ -52,7 +52,7 @@ const STYLE = `
 .v3-info { box-sizing: border-box; padding: 6px 12px; border-radius: 10px; background: rgba(18, 22, 28, 0.7); color: #fff; font-size: 12px; line-height: 1.35; text-align: center; font-variant-numeric: tabular-nums; }
 .v3-info:empty { display: none; }
 .v3-foot { position: absolute; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; pointer-events: none; }
-.v3-note { padding: 4px 9px; border-radius: 8px; background: rgba(18, 22, 28, 0.7); color: #fff; font-size: 11px; line-height: 1.35; text-align: right; }
+.v3-note { padding: 4px 9px; border-radius: 8px; background: rgba(18, 22, 28, 0.7); color: #fff; font-size: 11px; line-height: 1.35; text-align: right; white-space: pre-line; }
 .v3-note:empty { display: none; }
 .v3-credit { padding: 1px 6px; border-radius: 4px; background: rgba(18, 22, 28, 0.5); color: rgba(255, 255, 255, 0.85); font-size: 10px; }
 .v3-frame { position: absolute; border: 2px solid rgba(255, 255, 255, 0.9); border-radius: 4px; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45); pointer-events: none; }
@@ -438,22 +438,26 @@ export function createView3d(container, { imagery, elevation, around = null, bui
       asked.around = "failed";
     }
     if (disposed || asked !== site) return;
-    try {
-      if (near) build(asked, near);
-    } catch (error) {
-      // Sin memoria, por ejemplo: la vista sigue como sin edificios.
-      console.warn("Edificios:", error);
-      asked.around = "failed";
-      build(asked);
-    }
+    if (near) buildAround(asked, near);
     showNote();
+  }
+
+  /** Arma la escena con lo de alrededor. Si no se puede (sin memoria, por ejemplo), sigue como sin edificios. */
+  function buildAround(where, near) {
+    try {
+      build(where, near);
+    } catch (error) {
+      console.warn("Edificios:", error);
+      where.around = "failed";
+      build(where);
+    }
   }
 
   /** Qué son los edificios que se ven y qué les falta, o por qué no hay. */
   function showNote() {
     const notes = {
       loading: "Cargando los edificios…",
-      ready: `Edificios y árboles: ${site?.source}. No salen postes ni cables.`,
+      ready: `${site?.rise ? `Despega de un techo, a ${Math.round(site.rise)} m del suelo\n` : ""}Edificios y árboles: ${site?.source}. No salen postes ni cables.`,
       none: "Aquí no hay edificios en 3D",
       failed: "No se pudieron cargar los edificios",
     };
@@ -462,8 +466,11 @@ export function createView3d(container, { imagery, elevation, around = null, bui
 
   /** Enseña u oculta los edificios y los árboles. Si la vez anterior no llegaron, los pide otra vez. */
   function setBuildings(on) {
+    const changed = on !== buildings;
     buildings = on;
     if (on && site?.around === "failed") site.around = null;
+    // Despegando de un techo cambia la altura de todo: sin edificios, el vuelo vuelve a salir del suelo.
+    if (changed && site?.near) buildAround(site, site.near);
     for (const part of world?.solids ?? []) part.visible = on;
     showNote();
     loadAround();
@@ -478,17 +485,28 @@ export function createView3d(container, { imagery, elevation, around = null, bui
     const { mine, data, reach, toX, toZ, toLat, toLon, corners, zoomFor, farHalf, nearHalf, nearCellsFar, cell, nearPixels, farPixels, coarseGround, textures } = where;
     const last = world && { at: world.at, shown };
     clear(new Set([...textures.values()].map((texture) => texture.map)));
-    const plot = near && nearbyPlot(near.grid, coarseGround, toX, toZ, data.takeoff ?? data.segments[0][2]);
+    const plot = near && nearbyPlot(near, coarseGround, toX, toZ, data.takeoff ?? data.segments[0][2]);
+    // Las alturas de la misión se miden desde donde despega: si es un techo, el 0 es el techo y el suelo queda más abajo.
+    where.rise = data.takeoff && plot ? plot.rise : 0;
+    where.near = where.rise ? near : null;
+    const lift = buildings ? where.rise : 0;
     /** El suelo que se ve. La ruta que sigue el terreno va sobre `coarseGround`, que es con el que vuela el dron. */
-    const ground = plot?.ground ?? coarseGround;
+    const ground = (x, z) => (plot?.ground ?? coarseGround)(x, z) - lift;
+    /** Dónde hay un techo, su altura; si no, null. Sin edificios a la vista no cuenta ninguno. */
+    const roof = (x, z) => {
+      const y = buildings && plot ? plot.roof(x, z) : null;
+      return y === null ? null : y - lift;
+    };
+    /** Lo que hay debajo de un punto: un techo o el suelo. */
+    const below = (x, z) => roof(x, z) ?? ground(x, z);
 
     const group = new Group();
     const lens = data.lens;
-    world = { group, ground, coarseGround, toX, toZ, lens, data, reach, nearHalf, farHalf };
+    world = { group, ground, below, roof, coarseGround, toX, toZ, lens, data, reach, nearHalf, farHalf };
 
     // ----- Suelo -----
     const coarse = [];
-    for (let j = 0; j <= FAR_CELLS; j++) for (let i = 0; i <= FAR_CELLS; i++) coarse.push(coarseGround(-farHalf + i * cell, -farHalf + j * cell));
+    for (let j = 0; j <= FAR_CELLS; j++) for (let i = 0; i <= FAR_CELLS; i++) coarse.push(coarseGround(-farHalf + i * cell, -farHalf + j * cell) - lift);
     const coarseAt = (x, z) => {
       const fx = clamp((x + farHalf) / cell, 0, FAR_CELLS - 1e-6);
       const fz = clamp((z + farHalf) / cell, 0, FAR_CELLS - 1e-6);
@@ -612,7 +630,7 @@ export function createView3d(container, { imagery, elevation, around = null, bui
     const detail = plot ? Math.max(nearCells, Math.min(small ? 256 : 400, Math.round(nearHalf))) : nearCells;
     addScenery(terrain(nearHalf, detail, (x, z, border) => (border ? coarseAt(x, z) : ground(x, z)), { maxPixels: nearPixels }));
     if (plot) {
-      world.solids = solids(near, plot, textures.get(nearHalf));
+      world.solids = solids(near, plot, textures.get(nearHalf), lift);
       for (const part of world.solids) part.visible = buildings;
       addScenery(...world.solids);
     }
@@ -672,7 +690,7 @@ export function createView3d(container, { imagery, elevation, around = null, bui
     // Lo que tiene que quedar a la vista: la ruta y, en el suelo, el despegue y las áreas.
     const framed = [...route];
     for (const p of [data.takeoff, ...data.shapes.filter((s) => s.type !== "zone" && s.type !== "gcp" && s.type !== "exclusion").flatMap((s) => s.points ?? [s.position])]) {
-      if (p) framed.push(toX(p[1]), ground(toX(p[1]), toZ(p[0])), toZ(p[0]));
+      if (p) framed.push(toX(p[1]), below(toX(p[1]), toZ(p[0])), toZ(p[0]));
     }
     Object.assign(world, { heights, before, route, framed });
 
@@ -688,7 +706,7 @@ export function createView3d(container, { imagery, elevation, around = null, bui
         shape.points.forEach((p, i) => drape(excluded, p, shape.points[(i + 1) % shape.points.length], 6, 0.6));
       } else if (shape.type === "pole") {
         const [x, , z] = place(shape.position, 0);
-        const y = ground(x, z);
+        const y = below(x, z);
         poles.push(x, y, z, x, Math.max(y + 2, shape.top), z);
         const ring = new Mesh(new RingGeometry(1.4, 2, 32), new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, side: DoubleSide, depthTest: false }));
         ring.rotation.x = -Math.PI / 2;
@@ -707,7 +725,7 @@ export function createView3d(container, { imagery, elevation, around = null, bui
       shape.points.slice(0, MAX_TARGETS).forEach((p, i) => {
         const [x, , z] = place(p, 0);
         const target = new Sprite(new SpriteMaterial({ map: targetTexture(shape.names[i], shape.checks[i]), sizeAttenuation: false, depthTest: false, transparent: true }));
-        target.position.set(x, ground(x, z), z);
+        target.position.set(x, below(x, z), z);
         target.renderOrder = 6;
         addScenery(target);
         world.targets.push(target);
@@ -753,7 +771,7 @@ export function createView3d(container, { imagery, elevation, around = null, bui
       pin.renderOrder = 8;
       group.add(pin);
       world.pins.push(pin);
-      const floor = ground(x, z);
+      const floor = below(x, z);
       if (y - floor > 1) poles.push(x, floor, z, x, y, z);
     };
     if (data.takeoff) addPin("H", data.takeoff, 0, "#1e40af");
@@ -810,8 +828,8 @@ export function createView3d(container, { imagery, elevation, around = null, bui
     layout();
   }
 
-  /** Pasa el recorte del LiDAR a metros de la escena, con el 0 en el despegue (`spot`); hacia su borde, el suelo se funde con `coarseGround`. */
-  function nearbyPlot(grid, coarseGround, toX, toZ, spot) {
+  /** Pasa el recorte del LiDAR a metros de la escena, con el 0 en el suelo del despegue (`spot`); hacia su borde, el suelo se funde con `coarseGround`. */
+  function nearbyPlot({ grid, roofAt }, coarseGround, toX, toZ, spot) {
     const [w, h] = [grid.width * grid.cell, grid.height * grid.cell];
     const at = (x, y) => {
       const [lat, lon] = grid.toLatLon(x, y);
@@ -842,19 +860,31 @@ export function createView3d(container, { imagery, elevation, around = null, bui
       const k = inner(gx, gy);
       return k ? lerp(coarseGround(x, z), floorAt(gx, gy) - zero, k) : coarseGround(x, z);
     };
+    /** Una altura del recorte en la escena. Cerca del borde sube o baja con el suelo. */
+    const level = (gx, gy, x, z, height) => (inner(gx, gy) === 1 ? height - zero : height - floorAt(gx, gy) + blended(gx, gy, x, z));
+    const under = roofAt(sx, sy);
     return {
-      /** Un punto del recorte en la escena. Cerca del borde sube o baja con el suelo. */
+      /** Un punto del recorte en la escena. */
       place: (gx, gy, height) => {
         const [x, z] = forward(gx, gy);
-        return [x, inner(gx, gy) === 1 ? height - zero : height - floorAt(gx, gy) + blended(gx, gy, x, z), z];
+        return [x, level(gx, gy, x, z, height), z];
       },
       turn: Math.atan2(az, ax),
       ground: (x, z) => blended(...inverse(x, z), x, z),
+      /** El techo que hay en un punto de la escena, o null. */
+      roof: (x, z) => {
+        const [gx, gy] = inverse(x, z);
+        const height = roofAt(gx, gy);
+        return height === null ? null : level(gx, gy, x, z, height);
+      },
+      /** Lo que mide el techo del que despega, desde el suelo. 0 si despega del suelo. */
+      rise: under === null ? 0 : Math.max(0, under - floorAt(sx, sy)),
     };
   }
 
   /** Los edificios y las copas, con la foto de satélite por encima y las paredes de un color liso. */
-  function solids({ buildings: houses, trees }, { place: put, turn }, texture) {
+  function solids({ buildings: houses, trees }, { place, turn }, texture, lift) {
+    const put = (gx, gy, height) => place(gx, gy, height - lift);
     const build = (triangles, shade, map) => {
       const n = triangles.length / 3;
       const positions = new Float32Array(3 * n);
@@ -1023,16 +1053,16 @@ export function createView3d(container, { imagery, elevation, around = null, bui
 
   const direction = new Vector3();
 
-  /** Dónde toca el suelo un rayo desde `p`, o a `limit` metros si no lo toca. */
+  /** Dónde toca el suelo o un techo un rayo desde `p`, o a `limit` metros si no lo toca. */
   function hit(p, dir, limit) {
     let near = 0;
     const step = Math.max(1, limit / 120);
     for (let t = step; t <= limit; t += step) {
-      if (p.y + dir.y * t < world.ground(p.x + dir.x * t, p.z + dir.z * t)) {
+      if (p.y + dir.y * t < world.below(p.x + dir.x * t, p.z + dir.z * t)) {
         let far = t;
         for (let i = 0; i < 8; i++) {
           const mid = (near + far) / 2;
-          if (p.y + dir.y * mid < world.ground(p.x + dir.x * mid, p.z + dir.z * mid)) far = mid;
+          if (p.y + dir.y * mid < world.below(p.x + dir.x * mid, p.z + dir.z * mid)) far = mid;
           else near = mid;
         }
         return far;
@@ -1044,7 +1074,7 @@ export function createView3d(container, { imagery, elevation, around = null, bui
 
   function aimCone(p, heading, pitch, zoom) {
     const { sides, floor, edges } = world.cone;
-    const above = Math.max(1, p.y - world.ground(p.x, p.z));
+    const above = Math.max(1, p.y - world.below(p.x, p.z));
     const limit = clamp(above * 3, 20, 250);
     const corners = [
       [-1, 1],
@@ -1081,7 +1111,7 @@ export function createView3d(container, { imagery, elevation, around = null, bui
     if (!segment) return;
     const x = world.toX(position[1]);
     const z = world.toZ(position[0]);
-    const floor = world.ground(x, z);
+    const floor = world.below(x, z);
     const y = segment[5] ? world.coarseGround(x, z) + altitude : world.heights.time(index, time);
     const previous = world.at;
     world.at = new Vector3(x, y, z);
@@ -1119,7 +1149,7 @@ export function createView3d(container, { imagery, elevation, around = null, bui
       keepInView();
     }
     const side = COMPASS[Math.round(heading / 45) % 8];
-    el("info").textContent = `Mira al ${side} · cámara ${Math.round(pitch)}°${zoom < 1.05 ? "" : ` · zoom ${Math.round(zoom * 10) / 10}x`} · ${Math.max(0, Math.round(y - floor))} m sobre el suelo`.replace("-", "−");
+    el("info").textContent = `Mira al ${side} · cámara ${Math.round(pitch)}°${zoom < 1.05 ? "" : ` · zoom ${Math.round(zoom * 10) / 10}x`} · ${Math.max(0, Math.round(y - floor))} m sobre el ${world.roof(x, z) === null ? "suelo" : "techo"}`.replace("-", "−");
     redraw();
   }
 
@@ -1167,7 +1197,7 @@ export function createView3d(container, { imagery, elevation, around = null, bui
   /** Pone la cámara detrás y encima del dron, mirándolo. */
   function chase() {
     if (!world?.at || !state) return;
-    const distance = clamp((world.at.y - world.ground(world.at.x, world.at.z)) * 1.6, 35, 220);
+    const distance = clamp((world.at.y - world.below(world.at.x, world.at.z)) * 1.6, 35, 220);
     const back = rad(state.heading);
     controls.target.copy(world.at);
     camera.position.set(world.at.x - Math.sin(back) * distance, world.at.y + distance * 0.55, world.at.z + Math.cos(back) * distance);
