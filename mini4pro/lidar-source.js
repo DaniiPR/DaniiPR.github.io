@@ -2,7 +2,7 @@
 // de 2023 a marzo de 2025), leídas directo de donde el USGS las publica: lo más alto en cada metro y
 // el suelo sin casas ni árboles. Sin servidor propio: solo se pide el pedazo que hace falta. Es del
 // dominio público. Sin DOM, y el mismo archivo en la web y en la app, que lo pide por su cuenta.
-import { surroundings } from "./surroundings.js?v=20261228b";
+import { roofMap, surroundings } from "./surroundings.js?v=20261228c";
 
 /** De quién son las alturas y de cuándo. */
 export const CREDIT = "USGS, 2023 a 2025";
@@ -278,7 +278,9 @@ export function nearby(read = download) {
     const mine = last;
     try {
       const grid = await mine.heights;
-      return grid && { grid, ...surroundings(grid), credit: CREDIT };
+      if (!grid) return null;
+      const found = surroundings(grid);
+      return { grid, ...found, roofAt: roofMap(found.buildings, grid), credit: CREDIT };
     } catch (error) {
       if (last === mine) last = null;
       throw error;
