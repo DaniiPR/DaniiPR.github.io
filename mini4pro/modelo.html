@@ -22,7 +22,7 @@
     <link rel="stylesheet" href="styles.css?v=20261228d" />
     <link rel="stylesheet" href="ppk.css?v=20261226a" />
     <link rel="stylesheet" href="gcp.css?v=20261226d" />
-    <link rel="stylesheet" href="modelo.css?v=20261227h" />
+    <link rel="stylesheet" href="modelo.css?v=20261229a" />
   </head>
   <body class="ppk-page gcp-page modelo-page">
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -235,6 +235,11 @@
             <button type="button" data-kind="area">Área y volumen</button>
           </div>
           <div id="measure-status" class="modelo-measured" role="status"></div>
+          <form id="measure-size" class="field modelo-real" hidden>
+            <label for="measure-real">¿La mediste en el sitio? Escríbela y el modelo entero queda de ese tamaño. Mientras más larga, mejor.</label>
+            <input id="measure-real" type="text" aria-label="Medida real de esa distancia" maxlength="20" placeholder="Medida real" autocomplete="off" />
+            <button id="measure-fix" class="button primary small" type="submit">Corregir</button>
+          </form>
           <div class="gcp-step-buttons">
             <button id="measure-undo" class="button outline small" type="button">Quitar el último</button>
             <button id="measure-clear" class="button outline small" type="button">Otra medida</button>
@@ -255,6 +260,6 @@
     <div id="toast" class="toast gcp-toast" role="status" hidden><span id="toast-text"></span></div>
     <div id="drop-veil" class="gcp-veil" hidden>Suelta el modelo o las fotos</div>
 
-    <script type="module" src="modelo-app.js?v=20261227k"></script>
+    <script type="module" src="modelo-app.js?v=20261229a"></script>
   </body>
 </html>

@@ -5,6 +5,8 @@ import { inflateSync } from "node:zlib";
 import { areaOf3d, crossed, lineOf, planeOf, volumeOf } from "../roof-measure.js";
 import { geoTiff } from "../geotiff.js";
 import { createPdf, textWidth } from "../pdf.js";
+import { readModel } from "../glb.js";
+import { lengthFrom, sizedAgain, sizedGlb, sizedTops } from "../model-size.js";
 import { lengthText, paperFor, roomiest, roofPlan } from "../roof-plan.js";
 import { contoursOf, reliefOf, shores, waterOf } from "../roof-relief.js";
 
@@ -14,6 +16,51 @@ test("una línea dice lo que mide en planta, por la pendiente y lo que sube", ()
   const { flat, sloped, rise } = lineOf([[0, 0, 0], [3, 0, 4], [3, 5, 4]]);
   assert.deepEqual([flat, sloped, rise], [8, 10, 4]);
   assert.deepEqual(lineOf([[1, 1, 1]]), { flat: 0, sloped: 0, rise: 0 });
+});
+
+test("una medida tomada en el sitio se entiende en metros y en pies", () => {
+  for (const [text, feet, metres] of [["12.45", false, 12.45], ["12,45 m", true, 12.45], ["1245 cm", false, 12.45], ["40.5", true, 40.5 * 0.3048], ["40 ft", false, 12.192], ["40' 6\"", false, 40.5 * 0.3048], ["40’ 6 1/2”", true, (40 + 6.5 / 12) * 0.3048], ["40'-6 1/2\"", true, (40 + 6.5 / 12) * 0.3048], ["40' 1/2\"", true, (40 + 0.5 / 12) * 0.3048], ["40'", false, 12.192]]) near(lengthFrom(text, feet) ?? NaN, metres, 1e-9, text);
+  for (const text of ["", "hola", "0", "-3", "12 13", "4' 6 1/0\""]) assert.equal(lengthFrom(text), null, text);
+});
+
+/** Un GLB con un triángulo por nodo. */
+function triangles(nodes) {
+  const points = new Float32Array([0, 0, 0, 1, 0, 0, 0, 2, 0]);
+  const json = {
+    asset: { version: "2.0" }, scene: 0, scenes: [{ nodes: nodes.map((n, i) => i).filter((i) => !nodes.some((n) => n.children?.includes(i))) }],
+    nodes: nodes.map((n) => ({ ...n, mesh: 0 })), meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: "VEC3" }], bufferViews: [{ buffer: 0, byteLength: 36 }], buffers: [{ byteLength: 36 }],
+  };
+  const text = new TextEncoder().encode(JSON.stringify(json).padEnd(Math.ceil(JSON.stringify(json).length / 4) * 4));
+  const word = (...values) => Uint8Array.from(new Uint8Array(Uint32Array.from(values).buffer));
+  return new Blob([word(0x46546c67, 2, 28 + text.length + 36, text.length, 0x4e4f534a), text, word(36, 0x004e4942), points]);
+}
+
+test("con una medida real el modelo entero cambia de tamaño, y nada más", async () => {
+  const k = 1.0083;
+  const blob = triangles([
+    { translation: [100, 5, -200], children: [2] },
+    { matrix: [0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 7, 8, 9, 1] },
+    { translation: [1, 2, 3], scale: [2, 2, 2], rotation: [0, Math.SQRT1_2, 0, Math.SQRT1_2] },
+  ]);
+  const all = (model) => Array.from(model.position, (v, i) => v + model.origin[i % 3]);
+  const before = all(readModel(await blob.arrayBuffer()));
+  const bigger = await sizedGlb(blob, k);
+  assert.equal(new DataView(await bigger.slice(0, 12).arrayBuffer()).getUint32(8, true), bigger.size, "el largo del archivo");
+  all(readModel(await bigger.arrayBuffer())).forEach((v, i) => near(v, before[i] * k, 1e-4, "punto " + i));
+  const twice = all(readModel(await (await sizedGlb(bigger, 1 / k)).arrayBuffer()));
+  twice.forEach((v, i) => near(v, before[i], 1e-4, "de vuelta " + i));
+
+  const tops = { w: 2, h: 1, cell: 0.02, x0: -4, y0: 3, z: Float32Array.of(5, NaN), shaded: null };
+  const big = sizedTops(tops, 2);
+  assert.deepEqual([big.w, big.h, big.cell, big.x0, big.y0, big.z[0], Number.isNaN(big.z[1]), big.shaded], [2, 1, 0.04, -8, 6, 10, true, null]);
+  assert.equal(sizedTops(undefined, 2), undefined);
+
+  const again = { origin: [18, -66], used: 1, job: { files: ["a"], poses: [{ R: [1], C: [1, 2, 3] }], cameras: ["c"], cloud: { points: Float32Array.of(1, 2, 3), start: [0, 1], photo: [0] } } };
+  const other = sizedAgain(again, 2);
+  assert.deepEqual([other.job.poses[0], [...other.job.cloud.points], other.job.cloud.start, other.job.files, other.origin], [{ R: [1], C: [2, 4, 6] }, [2, 4, 6], [0, 1], ["a"], [18, -66]]);
+  assert.deepEqual(again.job.poses[0].C, [1, 2, 3], "la de antes no cambia");
+  assert.equal(sizedAgain(undefined, 2), undefined);
 });
 
 test("un área inclinada mide más por la pendiente que en planta", () => {
