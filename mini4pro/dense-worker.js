@@ -321,7 +321,9 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   say("light", 0.72);
   await MeshoptSimplifier.ready;
   const lighter = (most) => {
-    const less = MeshoptSimplifier.simplify(mesh.index, mesh.position, 3, Math.min(mesh.index.length, most * 3), 1, ["ErrorAbsolute", "Prune"])[0];
+    // Pedirle las que ya tiene tarda casi lo mismo y no cambia nada.
+    if (mesh.index.length <= most * 3) return;
+    const less = MeshoptSimplifier.simplify(mesh.index, mesh.position, 3, most * 3, 1, ["ErrorAbsolute", "Prune"])[0];
     mesh = compact(mesh.position, less);
   };
   lighter(faces * 2.5);
