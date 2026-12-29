@@ -4,8 +4,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { findFeatures } from "../align-features.js";
 import { openFinder } from "../align-gpu.js";
-import { anglesOf, arrange, comparePhotos, comparePhotosWith, createShare, cutPoints, heightsOf, intersect, lookDown, mainGroup, pairsOf, poseAtRow, poseOf, probesOf, project, projectMoving, reachOf, solve, trusted, unproject } from "../align.js";
+import { anglesOf, arrange, comparePhotos, comparePhotosWith, createShare, cutPoints, heightsOf, intersect, lookDown, mainGroup, pairsOf, poseAtRow, poseOf, probesOf, project, projectMoving, reachOf, trusted, unproject } from "../align.js";
 import { landmarksOf, locate, planFit } from "../align-locate.js";
+import { solve } from "../solver.js";
 import { pyramids } from "../align-view.js";
 import { cardOver, serve } from "../card-port.js";
 import { camerasOf, isHidden, missingTargets, placeTargets, possibleTargets, toCamerasCsv, unplaced, whereIn } from "../gcp-align.js";
@@ -80,7 +81,7 @@ const camera = { width: WIDTH * 2, height: HEIGHT * 2 };
 
 test("resuelve sistemas de cualquier tamaño, también los que no caen justos en un bloque", () => {
   const random = dice(3);
-  for (const n of [1, 2, 47, 48, 49, 97, 130]) {
+  for (const n of [1, 2, 47, 48, 49, 97, 130, 201, 243, 340]) {
     const A = new Float64Array(n * n);
     const x = Float64Array.from({ length: n }, random);
     const b = new Float64Array(n);
@@ -90,6 +91,8 @@ test("resuelve sistemas de cualquier tamaño, también los que no caen justos en
     for (let i = 0; i < n; i += 1) assert.ok(Math.abs(b[i] - x[i]) < 1e-9, `${n}: ${b[i]} y no ${x[i]}`);
   }
   assert.equal(solve(Float64Array.from([-1]), new Float64Array(1), 1), false, "si no se puede, lo dice");
+  const flat = Float64Array.from({ length: 260 * 260 }, (_, i) => (i % 261 ? 0 : i === 261 * 200 ? -1 : 1));
+  assert.equal(solve(flat, new Float64Array(260), 260), false, "tampoco con muchas");
 });
 
 test("proyectar y volver da el mismo rayo, y lo que está muy de lado no cae dentro de la foto", () => {

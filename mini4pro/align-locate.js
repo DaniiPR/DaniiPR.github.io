@@ -1,7 +1,8 @@
 // Dónde estaba el dron en una foto que no lo dice, como un cuadro sacado de un video. Se compara con los puntos de las fotos ya
 // alineadas: vista desde arriba, la foto calza sobre el plano de esos puntos con un giro, un tamaño y un corrimiento, y de ahí salen
 // el sitio, la altura y hacia dónde miraba. Las cuentas de alinear están en align.js. Sin DOM.
-import { lookDown, poseOf, project, solve, turned, unproject } from "./align.js?v=20261227e";
+import { lookDown, poseOf, project, turned, unproject } from "./align.js?v=20261227e";
+import { solve } from "./solver.js?v=20261229f";
 
 /** Inclinaciones que se prueban (grados): con acertar a unos 15 basta. */
 export const PITCHES = [-30, -45, -60, -85];

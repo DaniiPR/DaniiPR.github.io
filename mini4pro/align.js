@@ -9,6 +9,8 @@
 // se detiene mientras tanto: a 2 m/s avanza unos 4 cm, y si no se cuenta, las fotos no casan del todo unas con otras. La pose es la de
 // la fila del medio, y cada foto lleva su `speed`, [este, norte, arriba] por segundo (o por cuadro), si se sabe.
 
+import { solve } from "./solver.js?v=20261229f";
+
 const rad = (d) => (d * Math.PI) / 180;
 
 export function poseOf({ center, yaw = 0, pitch = -90, roll = 0 }) {
@@ -450,88 +452,7 @@ export const trusted = ({ count, total }) => count >= 20 && count > 0.3 * total;
 
 // ---------- Álgebra ----------
 
-/** Quita a las filas i e i + 1 lo que ya se resolvió en `side`, de a dos columnas. */
-function reduce(A, side, n, to, wide, i) {
-  const two = i + 1 < n;
-  const q0 = (i - to) * wide;
-  const q1 = two ? q0 + wide : q0;
-  const r0 = i * n;
-  const r1 = r0 + n;
-  for (let j = to; j <= i; j += 2) {
-    const p0 = (j - to) * wide;
-    const p1 = j + 1 < n ? p0 + wide : p0;
-    let a = 0;
-    let c = 0;
-    let d = 0;
-    let e = 0;
-    for (let k = 0; k < wide; k += 1) {
-      const s = side[q0 + k];
-      const t = side[q1 + k];
-      const u = side[p0 + k];
-      const v = side[p1 + k];
-      a += s * u;
-      c += s * v;
-      d += t * u;
-      e += t * v;
-    }
-    A[r0 + j] -= a;
-    if (j < i) A[r0 + j + 1] -= c;
-    if (two) {
-      A[r1 + j] -= d;
-      A[r1 + j + 1] -= e;
-    }
-  }
-}
 
-/** Las filas que se resuelven de una vez: las que caben en la memoria rápida del procesador. */
-const BLOCK = 48;
-
-/**
- * Resuelve A x = b (simétrica y positiva, n × n por filas) en el sitio. false si no se puede. Va por bloques y de a cuatro
- * filas: con cientos de fotos es donde se va casi todo el tiempo.
- */
-export function solve(A, b, n) {
-  const side = new Float64Array(n * BLOCK);
-  for (let from = 0; from < n; from += BLOCK) {
-    const to = Math.min(n, from + BLOCK);
-    // Las filas del bloque, con lo que ya se resolvió a la izquierda.
-    for (let i = from; i < to; i += 1) {
-      const ri = i * n;
-      for (let j = from; j <= i; j += 1) {
-        const rj = j * n;
-        let sum = A[ri + j];
-        for (let k = from; k < j; k += 1) sum -= A[ri + k] * A[rj + k];
-        if (i === j) {
-          if (!(sum > 0)) return false;
-          A[ri + i] = Math.sqrt(sum);
-        } else A[ri + j] = sum / A[rj + j];
-      }
-    }
-    for (let i = to; i < n; i += 1) {
-      const ri = i * n;
-      for (let j = from; j < to; j += 1) {
-        const rj = j * n;
-        let sum = A[ri + j];
-        for (let k = from; k < j; k += 1) sum -= A[ri + k] * A[rj + k];
-        A[ri + j] = sum / A[rj + j];
-      }
-    }
-    // Y lo que este bloque les quita a las filas de abajo. Las suyas van juntas en `side`, para leerlas seguidas.
-    const wide = to - from;
-    for (let i = to; i < n; i += 1) for (let k = 0; k < wide; k += 1) side[(i - to) * wide + k] = A[i * n + from + k];
-    for (let i = to; i < n; i += 2) reduce(A, side, n, to, wide, i);
-  }
-  for (let i = 0; i < n; i += 1) {
-    let sum = b[i];
-    for (let k = 0; k < i; k += 1) sum -= A[i * n + k] * b[k];
-    b[i] = sum / A[i * n + i];
-  }
-  for (let i = n - 1; i >= 0; i -= 1) {
-    b[i] /= A[i * n + i];
-    for (let k = 0; k < i; k += 1) b[k] -= A[i * n + k] * b[i];
-  }
-  return true;
-}
 
 /** exp(w) · R */
 export function turned(R, wx, wy, wz) {
