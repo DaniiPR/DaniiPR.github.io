@@ -11,7 +11,7 @@ const WORK_WIDTH = 1700;
 
 /** Abre la tarjeta gráfica en un hilo suyo, para que la usen todos: {ready (si hay tarjeta), plug() (un puerto más), stop()}. */
 function openCard() {
-  const server = new Worker(new URL("./align-card.js?v=20261227e", import.meta.url), { type: "module" });
+  const server = new Worker(new URL("./align-card.js?v=20261229d", import.meta.url), { type: "module" });
   const broken = new Promise((ok) => {
     server.onerror = (event) => {
       event.preventDefault();

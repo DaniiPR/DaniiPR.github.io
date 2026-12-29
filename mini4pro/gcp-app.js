@@ -32,7 +32,7 @@ import {
 import { CoordinateFile } from "./coordinate-file.js?v=20261227g";
 import { setupPrint } from "./gcp-print.js?v=20261227g";
 import { createViewer } from "./gcp-viewer.js?v=20261227g";
-import { alignable, alignPhotos, camerasOf, isHidden, lookFor, missingTargets, placeTargets, possibleTargets, showSpots, toCamerasCsv, unplaced, whereIn } from "./gcp-align.js?v=20261227g";
+import { alignable, alignPhotos, camerasOf, isHidden, lookFor, missingTargets, placeTargets, possibleTargets, showSpots, toCamerasCsv, unplaced, whereIn } from "./gcp-align.js?v=20261229d";
 
 const LOCALE = "es-PR";
 const $ = (id) => document.getElementById(id);

@@ -1,19 +1,21 @@
 // Hace el modelo 3D de las fotos ya alineadas, en otro hilo para que la página no se trabe: distancias en la tarjeta gráfica,
 // una sola malla cerrada y las fotos originales pegadas encima. Entrega un GLB en metros, con la altura hacia arriba.
 import { openGpu } from "./bvh-gpu.js?v=20261227f";
-import { createStereo } from "./dense-gpu.js?v=20261227f";
-import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, within } from "./dense.js?v=20261227f";
-import { bricksOf, closeBlocks, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, padded, press, roofsOf, shaded, siteOf, standing, topOf } from "./dense-mesh.js?v=20261229b";
+import { createStereo } from "./dense-gpu.js?v=20261229d";
+import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, within } from "./dense.js?v=20261229d";
+import { bricksOf, closeBlocks, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, padded, press, roofsOf, shaded, siteOf, standing, topOf } from "./dense-mesh.js?v=20261229d";
 import { BEST, createPainter } from "./paint-gpu.js?v=20261227f";
-import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261227f";
+import { createOpeners, eachPhoto, openingOrder } from "./dense-photos.js?v=20261229d";
+import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261229d";
 import { heightGrid } from "./roof-outline.js?v=20261227j";
-import { facing, PASSES, smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261229b";
+import { facing, PASSES, smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261229d";
 import { guidedOn } from "./smooth-gpu.js?v=20261229b";
-import { addThin, THIN } from "./dense-thin.js?v=20261229b";
+import { addThin, THIN } from "./dense-thin.js?v=20261229d";
 import { writeGlb } from "./glb.js?v=20261227f";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
 
-const say = (text, part) => self.postMessage({ type: "progress", text, part });
+/** Avisa por qué paso va (los de model-steps.js) y qué parte del trabajo lleva hecha. */
+const say = (step, part) => self.postMessage({ type: "progress", step, part });
 
 /** Los tamaños de foto con que se puede trabajar, del más fino al que cabe en cualquier tarjeta. */
 const WIDTHS = [2016, 1344, 1008];
@@ -25,24 +27,10 @@ const SURE = 1.2;
 /** Lo más cerca de una foto que se mide (m). */
 const NEAREST = 0.8;
 
-/** Va abriendo fotos por adelantado, de a pocas para no llenar la memoria, y las entrega en orden. */
-async function eachPhoto(files, size, use) {
-  // Cada foto abierta ocupa 4 bytes por píxel: las que quepan en un 4 % de la memoria.
-  const ahead = Math.max(2, Math.min(12, Math.floor(((navigator.deviceMemory || 4) * 4e7) / (size[0] * size[1] * 4))));
-  const open = (i) => createImageBitmap(files[i], { colorSpaceConversion: "none", imageOrientation: "none" });
-  const waiting = files.slice(0, ahead).map((_, i) => open(i));
-  for (let i = 0; i < files.length; i += 1) {
-    const bitmap = await waiting[i];
-    if (i + ahead < files.length) waiting[i + ahead] = open(i + ahead);
-    use(bitmap, i);
-    bitmap.close();
-  }
-}
-
 /** Saca la superficie de todos los bloques, repartidos entre varios hilos, y la junta en una sola malla. `from(b)`: {leaves, open} de `evened`. */
 async function surface(field, blocks, voxel, from) {
   const threads = Math.max(1, (navigator.hardwareConcurrency || 4) - 1);
-  const pool = Array.from({ length: threads }, () => new Worker(new URL("./dense-surface.js?v=20261229b", import.meta.url), { type: "module" }));
+  const pool = Array.from({ length: threads }, () => new Worker(new URL("./dense-surface.js?v=20261229d", import.meta.url), { type: "module" }));
   const parts = new Array(blocks.length);
   let next = 0;
   let done = 0;
@@ -62,7 +50,7 @@ async function surface(field, blocks, voxel, from) {
       };
       worker.onmessage = ({ data }) => {
         if (data.index.length) parts[data.b] = data;
-        if (done % 40 === 0) say("Sacando la superficie", 0.55 + (0.12 * done) / blocks.length);
+        if (done % 40 === 0) say("surface", 0.55 + (0.09 * done) / blocks.length);
         feed();
       };
       worker.onerror = (event) => fail(new Error(event.message || "Falló un hilo"));
@@ -116,11 +104,23 @@ function compact(position, index) {
   return { position: out.slice(0, n * 3), index: next };
 }
 
+/**
+ * Para que la tarjeta no se quede esperando el próximo encargo: `send(job)` lo manda y solo espera si ya hay `most` sin terminar.
+ * `send()` espera a que terminen todos.
+ */
+function inFlight(most) {
+  const sent = [];
+  return async (job) => {
+    if (job) sent.push(job());
+    while (sent.length > (job ? most - 1 : 0)) await sent.shift();
+  };
+}
+
 /** Cuánto tarda esta tarjeta en medir una foto de `WIDTHS.at(-1)` de ancho (s). */
-async function speed(gpu, files, poses, cameras, ranges, ids) {
+async function speed(gpu, open, files, poses, cameras, ranges, ids) {
   const [width, height] = [WIDTHS.at(-1), (WIDTHS.at(-1) * 3) / 4];
   const trial = await createStereo(gpu, { width, height, focal: (cameras[0].lens[0] * width) / cameras[0].size[0], lo: NEAREST, hi: ranges[ids[0]][1] * 1.05 });
-  await eachPhoto(ids.map((i) => files[i]), cameras[0].size, (bitmap, k) => trial.setPhoto(ids[k], bitmap, cameras[ids[k]].lens, cameras[ids[k]].size));
+  await eachPhoto(ids.map((i) => files[i]), cameras[0].size, open, (bitmap, k) => trial.setPhoto(ids[k], bitmap, cameras[ids[k]].lens, cameras[ids[k]].size));
   await gpu.device.queue.onSubmittedWorkDone();
   const started = performance.now();
   await trial.measure(ids, ids.map((i) => poses[i]), ranges[ids[0]][0], ranges[ids[0]][1]);
@@ -162,22 +162,22 @@ async function make(job) {
 /**
  * `files`, `poses` ({R, C}) y `cameras` ({lens, size: [ancho, alto] en que vale el lente, loose: true si es de un video}) van en el
  * mismo orden, primero las del vuelo; `cloud`: {points, start, photo} de la alineación. `faces`: triángulos del resultado. `area`: el
- * polígono [[x, y], ...] en metros de lo único que se quiere; si no se da, todo lo que cubre el vuelo.
+ * polígono [[x, y], ...] en metros de lo único que se quiere; si no se da, todo lo que cubre el vuelo. `open`: el de createOpeners.
  */
-async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }, widest, using, check) {
+async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 600000 }, widest, using, check) {
   const started = performance.now();
   const times = {};
   const lap = (name) => {
     times[name] = Math.round(performance.now() - started);
   };
-  say("Preparando la tarjeta gráfica", 0);
+  say("measure", 0);
   const partners = partnersOf(poses, cloud);
   const ranges = rangesOf(poses, cloud);
   const use = poses.map((_, i) => i).filter((i) => ranges[i] && partners[i].length > 1);
   if (use.length < 3) throw new Error("Hacen falta por lo menos 3 fotos que vean lo mismo.");
   const usable = new Set(use);
   const group = (i) => [i, ...partners[i].filter((j) => usable.has(j))];
-  const one = await speed(gpu, files, poses, cameras, ranges, group(use[0]));
+  const one = await speed(gpu, open, files, poses, cameras, ranges, group(use[0]));
   check();
   const main = cameras[0];
   const last = WIDTHS.at(-1);
@@ -187,32 +187,44 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   using(width);
   const far = Math.max(...use.map((i) => ranges[i][1])) * 1.05;
   const stereo = await createStereo(gpu, { width, height, focal, lo: NEAREST, hi: far });
-  await eachPhoto(use.map((i) => files[i]), main.size, (bitmap, k) => {
-    stereo.setPhoto(use[k], bitmap, cameras[use[k]].lens, cameras[use[k]].size);
-    say("Abriendo las fotos", 0.01 + (0.14 * k) / use.length);
-  });
-  await gpu.device.queue.onSubmittedWorkDone();
-  check();
-  lap("photos");
-  for (const [k, i] of use.entries()) {
-    const ids = group(i);
-    // El video ya viene alisado por la cámara: trae menos ruido que las fotos.
-    await stereo.measure(ids, ids.map((j) => poses[j]), ranges[i][0], ranges[i][1], cameras[i].loose ? 0.15 : 0.6);
-    if (k % 4 === 0) say("Midiendo la altura de cada punto", 0.15 + (0.25 * k) / use.length);
+  // Cada foto se mide en cuanto están abiertas ella y las que la acompañan: la tarjeta no espera a que se abran todas.
+  const { line, turns } = openingOrder(use, group);
+  let ready = 0;
+  let wake = null;
+  const opening = eachPhoto(line.map((i) => files[i]), main.size, open, (bitmap, k) => {
     check();
-  }
+    stereo.setPhoto(line[k], bitmap, cameras[line[k]].lens, cameras[line[k]].size);
+    ready = k + 1;
+    wake?.();
+  });
+  const measuring = async () => {
+    const send = inFlight(2);
+    for (const [k, [needed, i]] of turns.entries()) {
+      while (ready < needed) await new Promise((ok) => (wake = ok));
+      const ids = group(i);
+      // El video ya viene alisado por la cámara: trae menos ruido que las fotos.
+      await send(() => stereo.measure(ids, ids.map((j) => poses[j]), ranges[i][0], ranges[i][1], cameras[i].loose ? 0.15 : 0.6));
+      if (k % 4 === 0) say("measure", 0.02 + (0.24 * k) / use.length);
+      check();
+    }
+    await send();
+  };
+  await Promise.all([opening, measuring()]);
+  const send = inFlight(8);
   for (const i of use) {
     const ids = group(i);
-    await stereo.confirm(ids, ids.map((j) => poses[j]));
+    await send(() => stereo.confirm(ids, ids.map((j) => poses[j])));
   }
+  await send();
   stereo.forget(stereo.depths);
-  for (const i of use) await stereo.trim(i);
+  for (const i of use) await send(() => stereo.trim(i));
+  await send();
   check();
   lap("measure");
   const [measured, step] = [[], 4];
   // De a ocho: mientras unas llegan de la tarjeta, se sacan los puntos de otras.
   for (let k = 0; k < use.length; k += 8) {
-    say("Juntando las medidas", 0.4 + (0.05 * k) / use.length);
+    say("fuse", 0.27 + (0.05 * k) / use.length);
     measured.push(...(await Promise.all(use.slice(k, k + 8).map((i) => stereo.points(i, poses[i], step)))));
   }
   // Los puntos que pide cada cuadro de medio metro son los que hacen falta para que haya superficie (`SURE`), con margen.
@@ -227,12 +239,12 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   await stereo.fuse(field.list.map((b) => b.map((v, c) => field.origin[c] + v * 64 * voxel)), use.map((id) => ({ id, pose: poses[id] })), voxel, 3 * voxel, SURE, THIN, (i, block, cells) => {
     blocks[i] = block;
     thin[i] = cells;
-    if (i % 64 === 0) say("Juntando las medidas", 0.45 + (0.05 * i) / field.list.length);
+    if (i % 64 === 0) say("fuse", 0.32 + (0.05 * i) / field.list.length);
   });
   stereo.forget(stereo.trimmed);
   check();
   lap("fuse");
-  say("Tapando lo que ninguna foto vio", 0.5);
+  say("fill", 0.37);
   const top = topOf(field, blocks);
   const site = siteOf(top, voxel);
   if (area) for (let c = 0; c < site.length; c += 1) if (site[c] && !inside(field.origin[0] + (c % top.w) * voxel, field.origin[1] + Math.floor(c / top.w) * voxel)) site[c] = 0;
@@ -251,6 +263,7 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   const crown = shaded(filled, top.w, top.h, voxel, 0.1, 1.5);
   const eaves = eavesOf(roofs, top.w, top.h, voxel);
   const over = (ground, b, m) => leavesOf(ground, top.w, top.h, voxel, field.list[b], m);
+  say("surface", 0.55);
   let mesh = await surface(field, blocks, voxel, (b) => ({ leaves: over(crown, b), open: over(eaves, b, 0) }));
   blocks.length = 0;
   lap("surface");
@@ -258,7 +271,7 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   const tops = heightGrid(mesh, { cell: voxel, box: [0, 0, top.w * voxel, top.h * voxel] });
   for (let i = 0; i < tops.z.length; i += 1) tops.z[i] += field.origin[2];
   lap("tops");
-  say("Aligerando la malla", 0.67);
+  say("light", 0.65);
   await MeshoptSimplifier.ready;
   const lighter = (most) => {
     const less = MeshoptSimplifier.simplify(mesh.index, mesh.position, 3, Math.min(mesh.index.length, most * 3), 1, ["ErrorAbsolute", "Prune"])[0];
@@ -276,10 +289,10 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   lighter(faces);
   // El techo y el suelo debajo de una copa, no la copa.
   const leafy = ([x, y, z]) => Math.abs(z / voxel - shade[Math.min(top.h - 1, Math.max(0, Math.floor(y / voxel))) * top.w + Math.min(top.w - 1, Math.max(0, Math.floor(x / voxel)))]) < 0.2 / voxel;
-  mesh = finer(mesh, (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) > 0.2 && (leafy(p) || leafy(q) || leafy(p.map((v, k) => (v + q[k]) / 2))));
+  mesh = finer(mesh, (p, q) => leafy(p) || leafy(q) || leafy(p.map((v, k) => (v + q[k]) / 2)), { over: 0.2 });
   for (let i = 0; i < mesh.position.length; i += 1) mesh.position[i] += field.origin[i % 3];
   lap("simplify");
-  say("Escogiendo la foto de cada parte", 0.72);
+  say("choose", 0.77);
   const near = neighbours(mesh.index);
   const painter = await createPainter(gpu, { width, height, focal, lo: NEAREST, hi: far });
   const normal = smoothNormals(mesh.position, mesh.index, near);
@@ -311,15 +324,15 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   check();
   const atlas = painter.atlas(plan.size, plan.spots, tints);
   const painted = [...plan.lists.keys()].sort((a, b) => a - b);
-  await eachPhoto(painted.map((p) => files[use[p]]), main.size, (bitmap, k) => {
+  await eachPhoto(painted.map((p) => files[use[p]]), main.size, open, (bitmap, k) => {
     const { lens, size } = cameras[use[painted[k]]];
     atlas.add(bitmap, lens, size, new Uint32Array(plan.lists.get(painted[k])));
-    say("Pegando las fotos", 0.76 + (0.18 * k) / painted.length);
+    say("paste", 0.86 + (0.09 * k) / painted.length);
   });
   atlas.dab(plan.palette);
   await gpu.device.queue.onSubmittedWorkDone();
   check();
-  say("Guardando el modelo", 0.95);
+  say("save", 0.95);
   const jpeg = new Uint8Array(await (await atlas.save()).arrayBuffer());
   const position = new Float32Array(plan.vertex.length * 3);
   plan.vertex.forEach((v, i) => position.set(mesh.position.subarray(v * 3, v * 3 + 3), i * 3));
@@ -335,7 +348,8 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
 }
 
 self.addEventListener("message", ({ data }) => {
-  make(data).catch((error) => {
+  const openers = createOpeners();
+  make({ ...data, open: openers.open }).finally(openers.stop).catch((error) => {
     console.error(error);
     const memory = error instanceof RangeError || /allocation|out of memory/i.test(error?.message || "");
     self.postMessage({ type: "error", message: memory ? "No alcanza la memoria para tantas fotos. Escoge menos." : error?.message || String(error) });

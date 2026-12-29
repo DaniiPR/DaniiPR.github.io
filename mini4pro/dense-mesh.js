@@ -12,14 +12,22 @@ const UNSEEN = -128;
 export function bricksOf(scan, voxel, least = 60) {
   const side = N * voxel;
   const hits = new Map();
+  // Los puntos llegan en fila y casi siempre caen en el mismo bloque que el anterior: se cuentan juntos.
+  let [last, run] = [-1, 0];
+  const count = (key) => {
+    if (key !== last) {
+      if (run) hits.set(last, (hits.get(last) || 0) + run);
+      [last, run] = [key, 0];
+    }
+    run += 1;
+  };
   scan((x, y, z) => {
     // Si la superficie pasa justo por donde se juntan dos bloques, uno encima del otro, hacen falta los dos.
-    const [a, b] = [Math.floor(z / side - 3 / N), Math.floor(z / side + 3 / N)];
-    for (let k = a; k <= b; k += 1) {
-      const key = (Math.floor(x / side) + 512) * 1048576 + (Math.floor(y / side) + 512) * 1024 + k + 512;
-      hits.set(key, (hits.get(key) || 0) + 1);
-    }
+    const a = Math.floor(z / side - 3 / N);
+    const b = Math.floor(z / side + 3 / N);
+    for (let k = a; k <= b; k += 1) count((Math.floor(x / side) + 512) * 1048576 + (Math.floor(y / side) + 512) * 1024 + k + 512);
   });
+  count(-1);
   const found = [];
   for (const [key, count] of hits) if (count >= least) found.push([Math.floor(key / 1048576), Math.floor(key / 1024) % 1024, key % 1024]);
   if (!found.length) return null;
@@ -163,48 +171,63 @@ export function roofsOf(field, blocks, { w, h }, voxel, least = 1) {
   // Pareja: a 10 cm hacia cada lado sigue casi a la misma altura.
   const far = Math.max(1, Math.round(0.1 / voxel));
   const flat = new Uint8Array(level.length);
+  const even = 0.05 / voxel;
   for (let y = far; y < h - far; y += 1) {
     for (let x = far; x < w - far; x += 1) {
       const c = y * w + x;
       for (let e = start[c]; e < start[c + 1]; e += 1) {
-        let n = 0;
-        for (const d of [far, -far, far * w, -far * w]) if (same(c + d, level[e], 0.05 / voxel) >= 0) n += 1;
-        if (n > 2) flat[e] = 1;
+        const z = level[e];
+        const beside = (same(c + far, z, even) >= 0) + (same(c - far, z, even) >= 0) + (same(c + far * w, z, even) >= 0) + (same(c - far * w, z, even) >= 0);
+        if (beside > 2) flat[e] = 1;
       }
     }
   }
   const out = new Float32Array(w * h).fill(NaN);
   const taken = new Uint8Array(level.length);
-  const mine = [];
+  // Las columnas y superficies del plano que se está siguiendo, de dos en dos.
+  const mine = new Uint32Array(2 * n);
+  let held = 0;
   const reach = 0.03 / voxel;
+  const follow = (c, z) => {
+    const o = same(c, z, reach);
+    if (o < 0 || taken[o] || !flat[o]) return;
+    taken[o] = 1;
+    mine[held] = c;
+    mine[held + 1] = o;
+    held += 2;
+  };
+  const raise = (c, o) => {
+    if (o >= 0 && !(out[c] >= level[o])) out[c] = level[o];
+  };
+  const wide = 0.05 / voxel;
   for (let c = 0; c < w * h; c += 1) {
     for (let e = start[c]; e < start[c + 1]; e += 1) {
       if (!flat[e] || taken[e]) continue;
       taken[e] = 1;
-      mine.length = 0;
-      mine.push(c, e);
-      for (let k = 0; k < mine.length; k += 2) {
-        const [here, z] = [mine[k], level[mine[k + 1]]];
+      mine[0] = c;
+      mine[1] = e;
+      held = 2;
+      for (let k = 0; k < held; k += 2) {
+        const here = mine[k];
+        const z = level[mine[k + 1]];
         const x = here % w;
-        for (const n of [x > 0 ? here - 1 : -1, x < w - 1 ? here + 1 : -1, here - w, here + w]) {
-          if (n < 0 || n >= w * h) continue;
-          const o = same(n, z, reach);
-          if (o < 0 || taken[o] || !flat[o]) continue;
-          taken[o] = 1;
-          mine.push(n, o);
-        }
+        if (x > 0) follow(here - 1, z);
+        if (x < w - 1) follow(here + 1, z);
+        if (here >= w) follow(here - w, z);
+        if (here + w < w * h) follow(here + w, z);
       }
-      if ((mine.length / 2) * voxel * voxel < least) continue;
+      if ((held / 2) * voxel * voxel < least) continue;
       // Con su orilla, que no tiene vecinas parejas por los cuatro lados.
-      for (let k = 0; k < mine.length; k += 2) {
-        const [here, z] = [mine[k], level[mine[k + 1]]];
-        const [x, y] = [here % w, Math.floor(here / w)];
-        for (let d = 0; d <= far; d += 1) {
-          for (const n of d ? [x >= d ? here - d : -1, x + d < w ? here + d : -1, y >= d ? here - d * w : -1, y + d < h ? here + d * w : -1] : [here]) {
-            if (n < 0) continue;
-            const o = d ? same(n, z, 0.05 / voxel) : mine[k + 1];
-            if (o >= 0 && !(out[n] >= level[o])) out[n] = level[o];
-          }
+      for (let k = 0; k < held; k += 2) {
+        const here = mine[k];
+        const z = level[mine[k + 1]];
+        const x = here % w;
+        raise(here, mine[k + 1]);
+        for (let d = 1; d <= far; d += 1) {
+          if (x >= d) raise(here - d, same(here - d, z, wide));
+          if (x + d < w) raise(here + d, same(here + d, z, wide));
+          if (here >= d * w) raise(here - d * w, same(here - d * w, z, wide));
+          if (here + d * w < w * h) raise(here + d * w, same(here + d * w, z, wide));
         }
       }
     }
@@ -590,12 +613,13 @@ export function padded(field, blocks, b) {
         const [x0, x1, px] = span(a);
         const [y0, y1, py] = span(b);
         const [z0, z1, pz] = span(c);
+        const block = blocks[n];
+        const long = x1 - x0;
         for (let z = z0; z < z1; z += 1) {
           for (let y = y0; y < y1; y += 1) {
-            const from = N * (y + N * z);
+            const from = x0 + N * (y + N * z);
             const to = px + Q * (py + y - y0 + Q * (pz + z - z0));
-            if (a) for (let x = x0; x < x1; x += 1) out[to + x - x0] = blocks[n][from + x];
-            else out.set(blocks[n].subarray(from, from + N), to);
+            for (let x = 0; x < long; x += 1) out[to + x] = block[from + x];
           }
         }
       }

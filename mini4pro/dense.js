@@ -111,12 +111,20 @@ export function measuredArea(clouds, inside, least, cell = 0.5) {
   const count = new Map();
   let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
   for (const p of clouds) {
+    // Los de una foto vienen en fila: casi siempre caen en el mismo cuadro que el anterior.
+    let [last, run] = [-1, 0];
+    const flush = () => run && count.set(last, (count.get(last) || 0) + run);
     for (let k = 0; k < p.length; k += 3) {
       if (!inside(p[k], p[k + 1])) continue;
-      const [u, v] = [Math.floor(p[k] / cell), Math.floor(p[k + 1] / cell)];
-      const key = (v + 32768) * 65536 + u + 32768;
-      count.set(key, (count.get(key) || 0) + 1);
+      const key = (Math.floor(p[k + 1] / cell) + 32768) * 65536 + Math.floor(p[k] / cell) + 32768;
+      if (key !== last) {
+        flush();
+        last = key;
+        run = 0;
+      }
+      run += 1;
     }
+    flush();
   }
   const good = [...count].filter(([, n]) => n >= least).map(([key]) => [(key % 65536) - 32768, Math.floor(key / 65536) - 32768]);
   if (!good.length) return inside;
@@ -138,12 +146,36 @@ export function measuredArea(clouds, inside, least, cell = 0.5) {
 
 /** (x, y) → si cae dentro del polígono `ring` ([[x, y], ...]). */
 export function within(ring) {
-  return (x, y) => {
+  const exact = (x, y) => {
     let odd = false;
     for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
       const [a, b] = [ring[i], ring[j]];
       if (a[1] > y !== b[1] > y && x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]) odd = !odd;
     }
     return odd;
+  };
+  // Casi todos los puntos caen en cuadros que el borde no toca: en esos basta con mirar una vez.
+  const cell = 0.5;
+  const [x0, y0] = [0, 1].map((c) => ring.reduce((m, p) => Math.min(m, p[c]), Infinity));
+  const [x1, y1] = [0, 1].map((c) => ring.reduce((m, p) => Math.max(m, p[c]), -Infinity));
+  const [w, h] = [Math.floor((x1 - x0) / cell) + 1, Math.floor((y1 - y0) / cell) + 1];
+  if (!(w * h < 4e6)) return exact;
+  /** 0 sin mirar, 1 afuera, 2 adentro, 3 si el borde pasa por él o por el de al lado. */
+  const state = new Uint8Array(w * h);
+  ring.forEach((a, i) => {
+    const b = ring[(i + 1) % ring.length];
+    const steps = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / (cell / 2)) + 1;
+    for (let s = 0; s <= steps; s += 1) {
+      const [u, v] = [0, 1].map((c) => Math.floor((a[c] + ((b[c] - a[c]) * s) / steps - [x0, y0][c]) / cell));
+      for (let q = Math.max(0, v - 1); q <= Math.min(h - 1, v + 1); q += 1) for (let p = Math.max(0, u - 1); p <= Math.min(w - 1, u + 1); p += 1) state[q * w + p] = 3;
+    }
+  });
+  return (x, y) => {
+    if (!(x >= x0 && y >= y0 && x <= x1 && y <= y1)) return false;
+    const u = Math.floor((x - x0) / cell);
+    const v = Math.floor((y - y0) / cell);
+    const c = v * w + u;
+    if (!state[c]) state[c] = exact(x0 + (u + 0.5) * cell, y0 + (v + 0.5) * cell) ? 2 : 1;
+    return state[c] === 3 ? exact(x, y) : state[c] === 2;
   };
 }
