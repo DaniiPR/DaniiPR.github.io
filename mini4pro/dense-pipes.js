@@ -655,6 +655,8 @@ const [STRONG, STEP] = [0.1, 0.6];
 const SURE = 5;
 /** Hasta dónde se alarga un tubo por su línea donde ya no se distingue bien, como al llegar a una caja (m). */
 const REACH = 0.7;
+/** Con una línea hallada a medias, menos de esta parte de lo que sale de la otra manera, vale la otra: el sol mal calculado parte un tubo. */
+const PART = 0.6;
 /** Lo que tiene que cambiar el brillo para mirar una línea: menos que esto es el grano del techo. */
 const FAINT = 0.012;
 
@@ -686,11 +688,17 @@ export function tryLines(spots) {
     }
   }
   const runs = (sun) => {
-    // Primero con el techo parejo y el sol, que mide mejor el grueso.
-    const out = sun ? sunny.flatMap((piece) => runsOf(piece, bySun(piece.list, sun), LIMITS.bySun)) : [];
-    // Y donde no salió, sin suponer nada del techo.
-    const done = new Set(out.map((run) => run.spots[0].line));
-    for (const [id, line] of lines) if (!done.has(id)) for (const piece of piecesOf(line, (s) => s.still > STRONG && stepOf(s.views) < STEP)) out.push(...runsOf(piece, bySkin(piece.list), LIMITS.bySkin));
+    // Con el techo parejo y el sol, que mide mejor el grueso; y sin suponer nada del techo donde así no salió, o salió solo un pedazo.
+    const out = [];
+    const bright = new Map();
+    if (sun) for (const piece of sunny) for (const run of runsOf(piece, bySun(piece.list, sun), LIMITS.bySun)) bright.set(run.spots[0].line, [...(bright.get(run.spots[0].line) ?? []), run]);
+    const many = (list) => list.reduce((a, item) => a + (item.spots ?? item.list).length, 0);
+    for (const [id, line] of lines) {
+      const clear = bright.get(id) ?? [];
+      const pieces = piecesOf(line, (s) => s.still > STRONG && stepOf(s.views) < STEP);
+      const plain = many(clear) < PART * many(pieces) ? pieces.flatMap((piece) => runsOf(piece, bySkin(piece.list), LIMITS.bySkin)) : [];
+      out.push(...(many(clear) < PART * many(plain) ? plain : clear));
+    }
     return out;
   };
   return { few: sunny.flatMap((piece) => piece.few), runs };
