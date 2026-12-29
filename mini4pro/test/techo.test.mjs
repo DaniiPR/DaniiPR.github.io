@@ -37,8 +37,8 @@ export function numbersOf({ roofs, options, drone, place }) {
     },
     components: (design?.components ?? []).map((c) =>
       c.type === "map"
-        ? { name: c.name, boundary: c.boundary, altitude: c.altitude, targetDistance: c.targetDistance, direction: c.direction, interval: c.minPhotoInterval, ev: c.ev }
-        : { name: c.name, center: c.center, altitude: c.altitude, radius: c.radius, poiAltitude: c.poiAltitude, speed: c.speed, interval: c.photoInterval, ev: c.ev },
+        ? { name: c.name, boundary: c.boundary, altitude: c.altitude, roofAltitude: c.roofAltitude, targetDistance: c.targetDistance, direction: c.direction, interval: c.minPhotoInterval, ev: c.ev }
+        : { name: c.name, center: c.center, altitude: c.altitude, roofAltitude: c.roofAltitude, radius: c.radius, poiAltitude: c.poiAltitude, speed: c.speed, interval: c.photoInterval, ev: c.ev },
     ),
     photos: plan?.photoCount ?? 0,
     seconds: plan ? round(plan.durationSeconds, 3) : 0,

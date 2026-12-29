@@ -198,10 +198,109 @@ export function setPlanDrone(plan, key) {
 }
 
 /**
- * De la cámara a lo que se fotografía en un mapa o un corredor: la distancia al objetivo
- * ("Target Distance" de Dronelink, por ejemplo hasta un techo) o, sin ella, la altura.
+ * De la cámara a lo que se fotografía en un mapa o un corredor: hasta el techo si la altura se cuenta
+ * desde ahí, la distancia al objetivo ("Target Distance" de Dronelink) o, sin ella, la altura.
  */
-export const captureDistance = (c) => (c.targetDistance > 0 ? c.targetDistance : c.altitude);
+export const captureDistance = (c) => (RoofAltitude.of(c) !== null ? c.altitude - c.roofAltitude : c.targetDistance > 0 ? c.targetDistance : c.altitude);
+
+const cm = (x) => Math.round(x * 100) / 100;
+
+/**
+ * La altura contada desde un techo, en los mapas y las órbitas: 15 m son 15 m sobre el techo y no sobre
+ * donde se despega. `roofAltitude` es a qué altura queda ese techo sobre el despegue (0 = se despega de
+ * él, null = apagado). `altitude` sigue siendo sobre el despegue, que es lo que se vuela; solo cambia
+ * cómo se muestra y se escribe. `roofFrom` solo está cuando se movió la H y todavía no se midió el
+ * despegue nuevo: es la H desde la que vale `roofAltitude`. Igual que RoofAltitude.kt de la app.
+ */
+export const RoofAltitude = {
+  TYPES: ["map", "orbit"],
+  /** Lo más bajo y lo más alto que vuela, sobre el despegue (m), y lo más cerca que pasa del techo. */
+  LOWEST: 5,
+  HIGHEST: 120,
+  CLOSEST: 5,
+  /** Hasta dónde puede quedar un techo por debajo o por encima del despegue (m). */
+  REACH: 100,
+  /** El despegue y el techo a menos de esto son el mismo techo (m). */
+  SAME: 0.7,
+  /** Sin medida, un techo de una planta despegando del suelo (m). */
+  GUESS: 3.5,
+
+  of: (c) => (RoofAltitude.TYPES.includes(c.type) && Number.isFinite(c.roofAltitude) ? c.roofAltitude : null),
+
+  /** De cuánto a cuánto puede ir la altura sobre un techo que está `roof` m sobre el despegue. */
+  range: (roof) => [cm(Math.max(RoofAltitude.CLOSEST, RoofAltitude.LOWEST - roof)), cm(RoofAltitude.HIGHEST - roof)],
+
+  /** El componente con sus alturas contadas desde el techo, para mostrarlas; el mismo si está apagado. */
+  over(c) {
+    const roof = RoofAltitude.of(c);
+    if (!roof) return c;
+    const shown = { ...c, altitude: cm(c.altitude - roof) };
+    for (const key of ["finalAltitude", "poiAltitude"]) if (Number.isFinite(c[key])) shown[key] = cm(c[key] - roof);
+    return shown;
+  },
+
+  /** El componente con los números que se ven y sin el techo, para llevar sus ajustes a otro sitio. */
+  bare: (c) => (RoofAltitude.of(c) === null ? c : { ...RoofAltitude.over(c), roofAltitude: null, roofFrom: null, ...("targetDistance" in c ? { targetDistance: null } : {}) }),
+
+  /** Escribe una altura como se ve, contada desde el techo si está encendido. Cambia `c`. */
+  write(c, key, shown) {
+    c[key] = shown === null ? null : cm(shown + (RoofAltitude.of(c) ?? 0));
+    return RoofAltitude.sync(c);
+  },
+
+  /**
+   * Pone el techo a `roof` m sobre el despegue, o apaga la opción con null. Los números que se ven se
+   * quedan: al encenderla, 15 m pasan a ser 15 m sobre el techo; al corregirla, el dron sube o baja con
+   * él; al apagarla, vuelven a ser sobre el despegue. El objetivo de una órbita es un sitio: al
+   * encenderla o apagarla no se mueve. Cambia `c` y lo devuelve.
+   */
+  set(c, roof) {
+    const before = RoofAltitude.of(c);
+    const next = roof === null ? null : cm(Math.min(RoofAltitude.REACH, Math.max(-RoofAltitude.REACH, roof)));
+    const [low, high] = next === null ? [RoofAltitude.LOWEST, RoofAltitude.HIGHEST] : RoofAltitude.range(next);
+    for (const key of ["altitude", "finalAltitude"]) {
+      if (Number.isFinite(c[key])) c[key] = cm(Math.min(high, Math.max(low, c[key] - (before ?? 0))) + (next ?? 0));
+    }
+    if (before !== null && next !== null && Number.isFinite(c.poiAltitude)) c.poiAltitude = cm(c.poiAltitude + next - before);
+    c.roofAltitude = next;
+    c.roofFrom = null;
+    if (next !== null && "terrainFollow" in c) c.terrainFollow = false;
+    if ("targetDistance" in c && (next !== null || before !== null)) c.targetDistance = null;
+    return RoofAltitude.sync(c);
+  },
+
+  /** Se despega `step` m más arriba: el techo queda eso más abajo, y el vuelo también. Cambia `c`. */
+  follow(c, step) {
+    const roof = c.roofAltitude - step;
+    return RoofAltitude.set(c, Math.abs(roof) < RoofAltitude.SAME ? 0 : roof);
+  },
+
+  /**
+   * La H de `plan` estaba en `before` y se movió: hasta medir el despegue nuevo no se sabe a qué altura
+   * quedan los techos, y se apunta desde dónde valen. Si volvió a su sitio, valen otra vez.
+   */
+  moved(plan, before) {
+    const now = takeoffOf(plan);
+    for (const c of plan.components) {
+      if (RoofAltitude.of(c) === null) continue;
+      const from = c.roofFrom ?? before;
+      c.roofFrom = from && now && Geo.distance(from, now) > 0.1 ? from : null;
+    }
+  },
+
+  /** La distancia al objetivo de un mapa, que las versiones de antes usan para la separación de las fotos. */
+  sync(c) {
+    if (c.type === "map" && RoofAltitude.of(c) !== null) c.targetDistance = cm(c.altitude - c.roofAltitude);
+    return c;
+  },
+
+  /** Un componente leído de un archivo: sin techo si no se entiende, si sigue el terreno o si volaría por debajo de él. */
+  clean(c) {
+    if (!Number.isFinite(c.roofAltitude) || Math.abs(c.roofAltitude) > RoofAltitude.REACH || c.terrainFollow === true || c.altitude <= c.roofAltitude) c.roofAltitude = null;
+    c.roofFrom = c.roofAltitude === null ? null : pointFrom(c.roofFrom);
+    return RoofAltitude.sync(c);
+  },
+};
 
 // Opciones de cada parámetro: [valor en el JSON, texto]. Son las mismas que los enum de Mission.kt.
 
@@ -833,7 +932,8 @@ export const MapPlanner = {
       passes.forEach((it, pass) => {
         // Las pasadas oblicuas se corren hacia atrás para que la cámara mire al área.
         const oblique = it.facing !== undefined;
-        const area = oblique ? MapPlanner.shifted(mission.boundary, it.facing, -MapPlanner.obliqueShift(mission.altitude, it.pitch)) : mission.boundary;
+        const aim = RoofAltitude.of(mission) === null ? mission.altitude : captureDistance(mission);
+        const area = oblique ? MapPlanner.shifted(mission.boundary, it.facing, -MapPlanner.obliqueShift(aim, it.pitch)) : mission.boundary;
         let passLegs = MapPlanner.gridLegs(area, it.direction, spacings[pass].line);
         if (oblique) passLegs = passLegs.map((leg) => ({ ...leg, heading: it.facing, gimbalPitch: it.pitch }));
         uncut.push(passLegs);
@@ -2020,6 +2120,9 @@ export function newMapComponent(boundary = []) {
     terrainFollow: false,
     // De la cámara a lo que se fotografía (m), para el GSD y la separación; null = la altura.
     targetDistance: null,
+    // A qué altura sobre el despegue está el techo desde el que se cuenta la altura (ver RoofAltitude); null = apagado.
+    roofAltitude: null,
+    roofFrom: null,
     boundary,
     frontOverlap: 75,
     sideOverlap: 70,
@@ -2067,6 +2170,9 @@ export function newOrbitComponent(center = null) {
     name: null,
     enabled: true,
     altitude: 20,
+    // A qué altura sobre el despegue está el techo desde el que se cuenta la altura (ver RoofAltitude); null = apagado.
+    roofAltitude: null,
+    roofFrom: null,
     center,
     radius: 30,
     finalAltitude: null,
@@ -2387,9 +2493,10 @@ export function normalizeComponent(json) {
   component.enabled = component.enabled !== false;
   // Un número que falta o no es un número toma el de siempre; los que pueden faltar quedan en null.
   for (const [key, value] of Object.entries(base)) if (typeof value === "number") component[key] = finite(component[key], value);
-  for (const key of ["finalAltitude", "finalRadius", "startBearing", "poiAltitude", "captureSpeed", "targetDistance"]) if (key in base) component[key] = optionalNumber(component[key]);
+  for (const key of ["finalAltitude", "finalRadius", "startBearing", "poiAltitude", "captureSpeed", "targetDistance", "roofAltitude"]) if (key in base) component[key] = optionalNumber(component[key]);
   if ("terrainFollow" in base) component.terrainFollow = component.terrainFollow === true;
   if ("targetDistance" in base && !(component.targetDistance > 0)) component.targetDistance = null;
+  if ("roofAltitude" in base) RoofAltitude.clean(component);
   if (type === "map") {
     component.boundary = pointsFrom(json.boundary);
     component.start = pointFrom(component.start);
@@ -4010,6 +4117,7 @@ export const PlanTransform = {
     const turn = (bearing) => r6((((bearing + rotate) % 360) + 360) % 360);
     const size = (meters) => r6(meters * k);
     for (const c of copy.components) {
+      if (c.roofFrom) c.roofFrom = move(c.roofFrom);
       switch (c.type) {
         case "map":
           c.boundary = c.boundary.map((p) => move(p));
@@ -4927,11 +5035,12 @@ export function compass(heading) {
 
 /** Resumen de un componente, como "10 m | 0.1 ha | Grid | 75% | 70%" en Dronelink. */
 export function componentSummary(component) {
-  const text = componentDetails(component);
-  if (!TerrainFollow.follows(component)) return text;
-  // Siempre empieza por la altura: siguiendo el terreno, es sobre el suelo.
+  const text = componentDetails(RoofAltitude.over(component));
+  const above = TerrainFollow.follows(component) ? " sobre el suelo" : RoofAltitude.of(component) !== null ? " sobre el techo" : "";
+  if (!above) return text;
+  // Siempre empieza por la altura.
   const altitude = text.split(" · ")[0];
-  return `${altitude} sobre el suelo${text.slice(altitude.length)}`;
+  return `${altitude}${above}${text.slice(altitude.length)}`;
 }
 
 function componentDetails(component) {

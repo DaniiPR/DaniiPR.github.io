@@ -288,6 +288,28 @@ test("un mapa con zonas excluidas: se guardan, se rodean y se avisa lo que no se
   await assert.rejects(bad([hole.slice(0, 2)]), /al menos 3 puntos/);
 });
 
+test("altura sobre un techo: se guarda, se explica, y avisa si después cambia el despegue", async () => {
+  const { store, tools } = setup();
+  const [street, roof] = [[CENTER[0] - 0.0002, CENTER[1]], CENTER];
+  const orbit = { type: "orbit", center: CENTER, radius: 25, altitude: 26, roofAltitude: 11 };
+  const made = await call(tools, "crear_mision", { nombre: "Techo", despegue: street, componentes: [orbit] });
+  assert.deepEqual(made.estimado.avisos, []);
+  const saved = async () => (await store.get(made.mision_id)).mission.components[0];
+  const id = (await saved()).id;
+  // Lo que se manda junto ya cuenta desde ese despegue.
+  assert.deepEqual((await call(tools, "estimar_mision", { despegue: roof, componentes: [orbit] })).estimado.avisos, []);
+
+  const moved = await call(tools, "cambiar_mision", { mision_id: made.mision_id, despegue: roof });
+  assert.match(moved.estimado.avisos.join(), /cuenta su altura desde un techo y el despegue cambió/);
+  assert.deepEqual((await saved()).roofFrom, street);
+  const fixed = await call(tools, "cambiar_componente", { mision_id: made.mision_id, componente_id: id, cambios: { altitude: 15, roofAltitude: 0 } });
+  assert.deepEqual(fixed.estimado.avisos, []);
+  assert.deepEqual([(await saved()).altitude, (await saved()).roofAltitude, (await saved()).roofFrom], [15, 0, null]);
+
+  const bad = (extra) => call(tools, "estimar_mision", { componentes: [{ ...orbit, ...extra }] });
+  await assert.rejects(bad({ altitude: 9 }), /debe pasar de roofAltitude/);
+});
+
 test("estimar_mision no guarda nada; con mision_id puede probar otros componentes", async () => {
   const { store, tools } = setup();
   const proposal = await call(tools, "estimar_mision", { componentes: [{ type: "orbit", center: CENTER, radius: 50 }] });

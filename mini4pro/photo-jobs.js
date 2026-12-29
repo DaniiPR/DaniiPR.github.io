@@ -1,6 +1,6 @@
 // Ordenar las fotos de la tarjeta: las separa por trabajo (el mismo sitio, el mismo día), les busca el
 // nombre de la misión que se voló ahí y dice qué falta por copiar. Solo cuentas, sin pantalla ni archivos.
-import { Geo, planPoints } from "./planner.js?v=20261226a";
+import { Geo, planPoints } from "./planner.js?v=20261229e";
 
 /** Más lejos que esto (m) de lo ya fotografiado es otro sitio. */
 const NEAR = 120;

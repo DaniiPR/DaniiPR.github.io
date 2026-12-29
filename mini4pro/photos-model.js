@@ -1,6 +1,6 @@
 // De las fotos del vuelo al modelo 3D, todo en este navegador: lee dónde se tomó cada una, las alinea (gcp-align.js) y hace la
 // malla con textura (dense-worker.js). También usa las capturas de un video, aunque no traigan posición: son las que ven las paredes.
-import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261226a";
+import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261229e";
 import { HEAD_BYTES, jpegInfo, photoCamera, pngInfo } from "./gcp-photos.js?v=20261227g";
 import { metresPerDegree } from "./geodesy.js?v=20261227g";
 import { alignable, alignPhotos, unplaced } from "./gcp-align.js?v=20261229d";

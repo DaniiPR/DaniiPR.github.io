@@ -1,9 +1,9 @@
 // «Levantar un techo» en la pantalla: se toca la casa en el mapa y el panel arma la misión completa.
 // Las cuentas están en roof-job.js y los contornos de los edificios en buildings.js. Lo mismo que
 // ui/RoofJobActivity.kt en la app.
-import { Geo, MapPlanner, cameraFor, formatDuration, newPlan, num, planPoints, projection, takeoffOf } from "./planner.js?v=20261226a";
-import { contains, createBuildings, shifted } from "./buildings.js?v=20261228a";
-import { RoofJob } from "./roof-job.js?v=20261228d";
+import { Geo, MapPlanner, cameraFor, formatDuration, newPlan, num, planPoints, projection, takeoffOf } from "./planner.js?v=20261229e";
+import { contains, createBuildings, shifted } from "./buildings.js?v=20261229e";
+import { RoofJob } from "./roof-job.js?v=20261229e";
 
 const OPTIONS_KEY = "mini4pro.techo.2";
 /** Más lejos que esto las casas no se distinguen: no se piden sus contornos. */
@@ -122,7 +122,7 @@ export function createRoofJob(app) {
   /** El LiDAR se trae la primera vez que hace falta. Recuerda lo que ya bajó. */
   let reader = null;
   const readerOf = () =>
-    (reader ??= Promise.all([import("./roof-site.js?v=20261228d"), import("./lidar-source.js?v=20261228d")]).then(([{ roofSite }, { loadHeights, remembered }]) => {
+    (reader ??= Promise.all([import("./roof-site.js?v=20261229e"), import("./lidar-source.js?v=20261228d")]).then(([{ roofSite }, { loadHeights, remembered }]) => {
       const read = remembered();
       return { roofSite, load: (center, half) => loadHeights(...center, half, read) };
     }));

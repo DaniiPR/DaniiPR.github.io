@@ -1,7 +1,7 @@
 // Los contornos de los edificios de OpenStreetMap, para escoger una casa tocándola en vez de marcar
 // sus esquinas. Sin pantalla: baja los de un cuadro del mapa y recuerda los que ya bajó. Igual que
 // Buildings.kt de la app.
-import { Geo, projection } from "./planner.js?v=20261226a";
+import { Geo, projection } from "./planner.js?v=20261229e";
 
 /** Los servidores públicos de Overpass, en orden: si uno no contesta se prueba el otro. */
 const SERVERS = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"];

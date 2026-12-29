@@ -30,6 +30,7 @@ import {
   PHOTO_SIZES,
   PHOTO_TYPES,
   PlanPlanner,
+  RoofAltitude,
   SHUTTER_VALUES,
   SPACING_MODES,
   TRAVEL_HEADINGS,
@@ -83,7 +84,7 @@ import { isMissionId } from "./store.mjs";
 export const SITE = "https://daniipr.github.io/mini4pro/";
 
 /** Versión del conector: súbela al cambiar algo y vuelve a empaquetar (node mini4pro/mcp/pack.mjs). */
-export const VERSION = "1.0.16";
+export const VERSION = "1.0.17";
 
 /** Lo que dura una batería normal del Mini 4 Pro y cuánto se usa de ella (como MissionRunner en la app). */
 const BATTERY_MINUTES = 28;
@@ -140,6 +141,13 @@ const COMMON = {
   enabled: bool("Si se vuela (false = se salta y no cuenta)"),
 };
 const altitude = (min = 5) => num(min, 120, "m", "Altura sobre el despegue (o sobre el suelo con terrainFollow)");
+const roofAltitude = num(
+  -RoofAltitude.REACH,
+  RoofAltitude.REACH,
+  "m",
+  "Para volar a tantos metros sobre un techo: a qué altura está ese techo sobre el despegue (0 = se despega de él; null = no se usa). altitude sigue siendo sobre el despegue: a 15 m sobre un techo de 11 m, altitude 26 y roofAltitude 11. El editor muestra 15 m sobre el techo, y el GSD y la separación salen de esos 15 m",
+  { nullable: true },
+);
 const terrainFollow = bool("La altura es sobre el suelo de cada punto (datos de terreno), no sobre el despegue");
 const captureMode = choice(CAPTURE_MODES, "Qué graba: fotos, video o nada");
 const photoSize = choice(PHOTO_SIZES, "48 MP (lo más seguido: una foto cada 5 s) o 12 MP (cada 2 s)");
@@ -193,6 +201,7 @@ export const SPEC = {
     ),
     altitude: altitude(),
     terrainFollow,
+    roofAltitude,
     targetDistance,
     frontOverlap: overlap("Traslape entre fotos seguidas"),
     sideOverlap: overlap("Traslape entre líneas"),
@@ -243,6 +252,7 @@ export const SPEC = {
     center: point("Centro de la órbita"),
     radius: num(5, 500, "m", "Radio"),
     altitude: altitude(),
+    roofAltitude,
     finalRadius: num(5, 500, "m", "Radio al terminar, para una espiral (null = igual)", { nullable: true }),
     finalAltitude: num(5, 120, "m", "Altura al terminar, para una espiral (null = igual)", { nullable: true }),
     clockwise: bool("Sentido horario"),
@@ -661,6 +671,18 @@ export function buildComponent(input, existing = null, where = "componente") {
     throw new ToolError(`${where}: maxAltitude debe ser mayor que minAltitude`);
   }
 
+  if (input.roofAltitude !== undefined) component.roofFrom = null;
+  if (Number.isFinite(component.roofAltitude)) {
+    if (component.terrainFollow) {
+      if (input.terrainFollow && input.roofAltitude) throw new ToolError(`${where}: usa terrainFollow o roofAltitude, no los dos`);
+      component[input.roofAltitude !== undefined ? "terrainFollow" : "roofAltitude"] = input.roofAltitude !== undefined ? false : null;
+    }
+    if (Number.isFinite(component.roofAltitude) && component.altitude <= component.roofAltitude) {
+      throw new ToolError(`${where}: altitude es sobre el despegue y debe pasar de roofAltitude (${component.roofAltitude} m): a 15 m sobre ese techo son ${component.roofAltitude + 15} m`);
+    }
+    if (Number.isFinite(component.roofAltitude) && input.targetDistance) notes.push("con roofAltitude no cuenta targetDistance: es la altura sobre el techo");
+  }
+
   const missing = missingGeometry(component);
   if (missing) throw new ToolError(`${where}: a ${type} le falta ${missing}`);
   return { component: normalizeComponent(component), notes };
@@ -673,7 +695,11 @@ function readPlanFields(input, plan) {
     plan.name = name;
   }
   if (input.al_terminar !== undefined) plan.finishAction = readValue(PLAN_SPEC.al_terminar, String(input.al_terminar).toUpperCase(), "al_terminar");
-  if (input.despegue !== undefined) plan.takeoff = readValue(PLAN_SPEC.despegue, input.despegue, "despegue");
+  if (input.despegue !== undefined) {
+    const before = takeoffOf(plan);
+    plan.takeoff = readValue(PLAN_SPEC.despegue, input.despegue, "despegue");
+    RoofAltitude.moved(plan, before);
+  }
   if (input.velocidad_traslado !== undefined) plan.transitSpeed = readValue(PLAN_SPEC.velocidad_traslado, input.velocidad_traslado, "velocidad_traslado");
 }
 
@@ -752,6 +778,9 @@ export function estimate(plan) {
           ? "No hay nada que volar: los componentes están apagados (enabled false)"
           : "Todavía no hay nada que volar: falta marcar el área, la línea o los puntos de algún componente",
     );
+  }
+  for (const { component: c, number } of result.items) {
+    if (c.enabled && c.roofFrom) warnings.push(`«${componentName(c)} ${number}» cuenta su altura desde un techo y el despegue cambió: pon altitude y roofAltitude desde el nuevo, o abre la misión en la web para que lo mida`);
   }
   for (const violation of ZonePlanner.violations(plan, result)) warnings.push(`${violation.message}: la app no la deja volar así`);
   warnings.push(...GroundControl.review(plan).warnings);
@@ -840,9 +869,9 @@ const POINT_SCHEMA = { type: "array", items: { type: "number" }, minItems: 2, ma
 
 /** Los campos principales de cada tipo, para la descripción de las herramientas. */
 const MAIN_FIELDS = {
-  map: ["boundary", "rectangle", "exclusions", "altitude", "frontOverlap", "sideOverlap", "direction", "pattern", "gimbalPitch", "maxSpeed", "photoSize", "terrainFollow"],
+  map: ["boundary", "rectangle", "exclusions", "altitude", "frontOverlap", "sideOverlap", "direction", "pattern", "gimbalPitch", "maxSpeed", "photoSize", "terrainFollow", "roofAltitude"],
   corridor: ["path", "width", "altitude", "frontOverlap", "sideOverlap", "gimbalPitch"],
-  orbit: ["center", "radius", "altitude", "finalAltitude", "finalRadius", "rotations", "clockwise", "speed", "heading", "gimbalPitch", "captureMode", "photoInterval", "hyperlapse"],
+  orbit: ["center", "radius", "altitude", "roofAltitude", "finalAltitude", "finalRadius", "rotations", "clockwise", "speed", "heading", "gimbalPitch", "captureMode", "photoInterval", "hyperlapse"],
   waypoints: ["points", "altitude", "speed", "curve", "heading", "poi", "gimbalPitch", "captureMode", "hyperlapse"],
   photo: ["position", "altitude", "heading", "gimbalPitch", "photoType"],
   pano: ["position", "altitude", "panoType", "heading"],
@@ -1058,7 +1087,7 @@ const DEFINITIONS = [
 
 export const INSTRUCTIONS = `Planificador de misiones para el DJI Mini 4 Pro: el mismo de la web ${SITE} y de la app Mini4Pro del teléfono. Las misiones se guardan en GitHub y aparecen en la web y en el teléfono al sincronizar.
 - Coordenadas siempre [latitud, longitud] en grados decimales (no [lon, lat] como GeoJSON). Distancias y alturas en metros, velocidades en m/s, ángulos en grados (rumbo 0 = norte, 90 = este; cámara 0 = horizonte, -90 = abajo).
-- La altura es sobre el despegue (o sobre el suelo con terrainFollow). La FAA permite hasta 120 m.
+- La altura es sobre el despegue (o sobre el suelo con terrainFollow). Si piden metros sobre un techo, suma la altura del techo sobre el despegue y ponla también en roofAltitude. La FAA permite hasta 120 m.
 - Una misión es una lista de componentes que se vuelan en orden: map, corridor, orbit, waypoints, photo, pano, facade, commands, zone y gcp (los dos últimos no se vuelan). Usa describir_componentes para los campos.
 - Para un área sin coordenadas, pídelas al usuario o usa buscar_lugar (con contorno para el borde de un parque o una finca). rectangle {center, width, length, rotation} arma un área rectangular.
 - Antes de crear algo grande, estimar_mision compara opciones sin guardar. Después de crear o cambiar, lee "avisos" y cuéntaselos al usuario, con el enlace para abrir la misión en la web.
@@ -1260,14 +1289,10 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
     },
 
     async estimar_mision(args) {
-      let plan;
-      if (args.mision_id !== undefined) {
-        plan = (await load(args.mision_id)).mission;
-        if (args.componentes !== undefined) plan.components = readComponents(args.componentes).components;
-      } else {
-        plan = newPlan("Propuesta", readComponents(args.componentes ?? []).components);
-      }
+      const plan = args.mision_id !== undefined ? (await load(args.mision_id)).mission : newPlan("Propuesta", []);
+      // Primero el despegue: los componentes que se mandan ya cuentan sus alturas desde él.
       readPlanFields(args, plan);
+      if (args.componentes !== undefined) plan.components = readComponents(args.componentes).components;
       return { guardada: false, nombre: plan.name, estimado: estimate(plan) };
     },
 

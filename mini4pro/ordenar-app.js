@@ -1,8 +1,8 @@
 // La pantalla de ordenar fotos: lee la tarjeta, enseña cada trabajo en el mapa y copia cada uno a su
 // carpeta. Las cuentas están en photo-jobs.js. De la tarjeta nunca se borra ni se cambia nada.
-import { PhotoCoverage, normalizePlan } from "./planner.js?v=20261226a";
+import { PhotoCoverage, normalizePlan } from "./planner.js?v=20261229e";
 import { cameraSeconds, readExifTime } from "./ppk.js?v=20261226a";
-import { folderName, jobsOf, kindOf, missing, missionPlaces, proposeFolders, timeFromDate, timeFromName } from "./photo-jobs.js?v=20261228a";
+import { folderName, jobsOf, kindOf, missing, missionPlaces, proposeFolders, timeFromDate, timeFromName } from "./photo-jobs.js?v=20261229e";
 
 const LOCALE = "es-PR";
 const $ = (id) => document.getElementById(id);

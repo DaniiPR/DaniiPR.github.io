@@ -50,6 +50,7 @@ import {
   anchorOf,
   cameraFor,
   captureInterval,
+  RoofAltitude,
   captureDistance,
   MissionSplit,
   minPhotoInterval,
@@ -123,20 +124,20 @@ import {
   importGpx,
   importLitchiCsv,
   PhotoCoverage,
-} from "./planner.js?v=20261226a";
+} from "./planner.js?v=20261229e";
 import { editedAt, foldersOf, moveToFolder, stampAfter } from "./folders.js?v=20261226a";
-import { createFolders, createTemplates } from "./library.js?v=20261226a";
-import { GitHubSync, TOKEN_HELP_URL, adoptState, readState, syncAll } from "./sync.js?v=20261226a";
-import { syncTemplates } from "./templates.js?v=20261226a";
-import { createTimeline } from "./timeline.js?v=20261226a";
-import { createExclusionEditor, exclusionLayers } from "./exclusions-ui.js?v=20261226a";
-import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261226a";
-import { FaaCeiling, FaaTiles } from "./faa.js?v=20261226a";
-import { createFaaSource } from "./faa-source.js?v=20261226a";
-import { createFaaLayer } from "./faa-layer.js?v=20261226a";
-import { createControlPoints } from "./control-points.js?v=20261227g";
-import { createRoofJob } from "./roof-ui.js?v=20261228d";
-import { keepOffline } from "./keep.js?v=20261229d";
+import { createFolders, createTemplates } from "./library.js?v=20261229e";
+import { GitHubSync, TOKEN_HELP_URL, adoptState, readState, syncAll } from "./sync.js?v=20261229e";
+import { syncTemplates } from "./templates.js?v=20261229e";
+import { createTimeline } from "./timeline.js?v=20261229e";
+import { createExclusionEditor, exclusionLayers } from "./exclusions-ui.js?v=20261229e";
+import { ensureTerrain, terrain, terrainLoading } from "./terrain.js?v=20261229e";
+import { FaaCeiling, FaaTiles } from "./faa.js?v=20261229e";
+import { createFaaSource } from "./faa-source.js?v=20261229e";
+import { createFaaLayer } from "./faa-layer.js?v=20261229e";
+import { createControlPoints } from "./control-points.js?v=20261229e";
+import { createRoofJob } from "./roof-ui.js?v=20261229e";
+import { keepOffline } from "./keep.js?v=20261229e";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
@@ -401,7 +402,7 @@ function pinIcon(kind, text, label) {
 function startPin(item, draggable = false) {
   const off = item.component.enabled ? "" : " off";
   return L.marker(item.result.path[0], {
-    icon: pinIcon(`start${off}${draggable ? " draggable" : ""}`, String(item.number), altitudeText(startAltitude(item.component))),
+    icon: pinIcon(`start${off}${draggable ? " draggable" : ""}`, String(item.number), altitudeText(startAltitude(RoofAltitude.over(item.component)))),
     draggable,
     interactive: draggable,
     keyboard: false,
@@ -410,7 +411,7 @@ function startPin(item, draggable = false) {
 }
 
 function endMarker(item) {
-  const label = altitudeText(endAltitude(item.component));
+  const label = altitudeText(endAltitude(RoofAltitude.over(item.component)));
   return L.marker(item.result.path.at(-1), {
     icon: L.divIcon({ className: "", html: `<div class="end-dot"></div><span class="end-label">${label}</span>`, iconSize: [12, 12], iconAnchor: [6, 6] }),
     interactive: false,
@@ -782,6 +783,8 @@ function openPlan(id, plan = null, componentId = null) {
   showView(componentId);
   const points = planPoints(current);
   if (points.length) fitTo(points);
+  // Lo que se quedó sin medir la otra vez, por ejemplo sin internet.
+  roofsFollow();
 }
 
 /** Muestra el plan (null) o uno de sus componentes. */
@@ -880,6 +883,7 @@ function redo() {
 function afterHistoryJump() {
   save();
   showView(selectedId);
+  roofsFollow();
 }
 
 /** Cambio en el mapa (esquinas, centro, despegue): se puede deshacer y redibuja todo. */
@@ -1315,7 +1319,13 @@ function drawTakeoffHandle() {
     title: "Despegue: arrástralo a donde vas a despegar",
   });
   const wasAuto = !current.takeoff;
-  draggable(marker, (point) => (current.takeoff = point), { done: () => wasAuto && !selectedId && buildPanel() });
+  const before = at();
+  draggable(marker, (point) => (current.takeoff = point), {
+    done() {
+      if (wasAuto && !selectedId) buildPanel();
+      roofsFollow(before);
+    },
+  });
   addHandle(marker, at);
 }
 
@@ -2044,9 +2054,11 @@ function setChoice(obj, key, value, { rebuild = false, onChange } = {}) {
  * si está dentro de los límites; si no, se avisa en amarillo y al salir del campo se corrige.
  * Con `optional`, vacío vale null. Con `scale`, se muestra el valor guardado multiplicado (por
  * ejemplo m/s × 3,6 = km/h); `min` y `max` van en las unidades que se muestran. Con `handles`,
- * también se redibujan los puntos del mapa (cuando el valor se ve en ellos, como el rumbo).
+ * también se redibujan los puntos del mapa (cuando el valor se ve en ellos, como el rumbo). `limits`
+ * da [min, max] cuando dependen de otro valor.
  */
-function numberParam(params, obj, { key, label, unit = "", min, max, step = 1, decimals = 0, scale = 1, slider = false, optional = false, placeholder = "", help, handles = false }) {
+function numberParam(params, obj, { key, label, unit = "", min, max, limits, step = 1, decimals = 0, scale = 1, slider = false, optional = false, placeholder = "", help, handles = false }) {
+  if (limits) [min, max] = limits();
   const el = document.createElement("div");
   el.className = `param${placeholder.length > 14 ? " long-placeholder" : ""}`;
   el.innerHTML = `
@@ -2101,6 +2113,14 @@ function numberParam(params, obj, { key, label, unit = "", min, max, step = 1, d
   show(obj[key]);
   fieldSetters[key] = show;
   helpUpdaters.push(showHelp);
+  if (limits) {
+    helpUpdaters.push(() => {
+      [min, max] = limits();
+      if (!range || (Number(range.min) === min && Number(range.max) === max)) return;
+      Object.assign(range, { min, max });
+      range.value = shown(obj[key]) ?? min;
+    });
+  }
 
   input.addEventListener("focus", begin);
   input.addEventListener("input", () => {
@@ -2223,7 +2243,7 @@ function selectParam(params, obj, { key, label, options, unset = false, help, re
 }
 
 /** Un interruptor de sí o no. `help` puede ser una función: se actualiza cuando cambia la misión. */
-function toggleParam(params, obj, { key, label, help, rebuild = false }) {
+function toggleParam(params, obj, { key, label, help, rebuild = false, onChange, change }) {
   const el = document.createElement("label");
   el.className = "param toggle";
   el.innerHTML = `
@@ -2236,7 +2256,7 @@ function toggleParam(params, obj, { key, label, help, rebuild = false }) {
   const input = el.querySelector("input");
   input.id = `param-${key}`;
   input.checked = Boolean(obj[key]);
-  input.addEventListener("change", () => setChoice(obj, key, input.checked, { rebuild }));
+  input.addEventListener("change", () => (change ? change(input.checked) : setChoice(obj, key, input.checked, { rebuild, onChange })));
   params.append(el);
 }
 
@@ -2434,8 +2454,10 @@ function buildPlanBody(body) {
   note(body, "La H es el despegue: arrástrala a donde vas a despegar. Cada componente empieza en el punto más cerca de donde viene el dron, salvo que muevas su pin.");
   if (current.takeoff) {
     buttonParam(body, "Volver al despegue automático", () => {
+      const before = takeoffOf(current);
       editGeometry(() => (current.takeoff = null));
       buildPanel();
+      roofsFollow(before);
     }).title = "La H vuelve junto al primer componente";
   }
 }
@@ -3217,18 +3239,19 @@ function buildMapParams(params, c) {
 
   section(params, "VUELO");
   terrainToggle(params, c);
-  numberParam(params, c, {
+  roofToggle(params, c);
+  numberParam(params, shownAltitudes(c), {
     key: "altitude",
     label: altitudeLabel(c),
     unit: "m",
-    min: 5,
-    max: 120,
+    limits: () => altitudeLimits(c),
     slider: true,
     help: () => {
       const [w, h] = MapPlanner.footprint(cameraFor(c), captureDistance(c));
       return withTerrain(c, `GSD ${num(plan().gsdCmPerPx, 2)} cm/px · cada foto cubre ${num(w)} × ${num(h)} m${targetNote(c)}`);
     },
   });
+  roofParam(params, c);
   terrainChart(params, c);
   numberParam(params, c, {
     key: "maxSpeed",
@@ -3362,7 +3385,7 @@ function buildMapParams(params, c) {
       max: -20,
       slider: true,
       help: () =>
-        `Cada pasada de lado vuela ${num(MapPlanner.obliqueShift(c.altitude, MapPlanner.obliquePitch(c)))} m hacia atrás para que la cámara mire al área`,
+        `Cada pasada de lado vuela ${num(MapPlanner.obliqueShift(RoofAltitude.over(c).altitude, MapPlanner.obliquePitch(c)))} m hacia atrás para que la cámara mire al área`,
     });
   }
   const direction = numberParam(params, c, {
@@ -3458,9 +3481,11 @@ const TARGET_DISTANCE_HELP =
   "De la cámara a lo que fotografías. Para un techo 8 m más alto que el despegue volando a 30 m: 22 m. Vacía = la altura. Cambia el GSD y, con traslape, la separación de fotos y líneas";
 
 /** Lo que dice la ayuda de la altura cuando hay distancia al objetivo. */
-const targetNote = (c) => (c.targetDistance > 0 ? ` (a ${num(c.targetDistance, 1)} m del objetivo)` : "");
+const targetNote = (c) => (c.targetDistance > 0 && RoofAltitude.of(c) === null ? ` (a ${num(c.targetDistance, 1)} m del objetivo)` : "");
 
 function targetDistanceParam(params, c) {
+  // Contando la altura desde el techo, es esa altura.
+  if (RoofAltitude.of(c) !== null) return;
   numberParam(params, c, {
     key: "targetDistance",
     label: "Distancia al objetivo",
@@ -4010,7 +4035,9 @@ function hyperlapseParams(params, c) {
 function buildOrbitParams(params, c) {
   section(params, "ÓRBITA");
   numberParam(params, c, { key: "radius", label: "Radio", unit: "m", min: 5, max: 500, slider: true });
-  numberParam(params, c, { key: "altitude", label: "Altura sobre el despegue", unit: "m", min: 5, max: 120, slider: true });
+  roofToggle(params, c);
+  numberParam(params, shownAltitudes(c), { key: "altitude", label: altitudeLabel(c), unit: "m", limits: () => altitudeLimits(c), slider: true });
+  roofParam(params, c);
   choiceParam(params, c, {
     key: "clockwise",
     label: "Sentido",
@@ -4057,7 +4084,7 @@ function buildOrbitParams(params, c) {
   });
 
   section(params, "ESPIRAL (OPCIONAL)");
-  numberParam(params, c, { key: "finalAltitude", label: "Altura final", unit: "m", min: 5, max: 120, optional: true, placeholder: "Igual" });
+  numberParam(params, shownAltitudes(c), { key: "finalAltitude", label: "Altura final", unit: "m", limits: () => altitudeLimits(c), optional: true, placeholder: "Igual" });
   numberParam(params, c, { key: "finalRadius", label: "Radio final", unit: "m", min: 5, max: 500, optional: true, placeholder: "Igual" });
 
   section(params, "RUMBO Y GIMBAL");
@@ -4065,7 +4092,7 @@ function buildOrbitParams(params, c) {
   if (c.heading === "custom") {
     numberParam(params, c, { key: "headingAngle", label: "Rumbo", unit: "°", min: 0, max: 359, slider: true, help: () => "0° = norte · 90° = este" });
   }
-  numberParam(params, c, {
+  numberParam(params, shownAltitudes(c), {
     key: "poiAltitude",
     label: "Altura del objetivo",
     unit: "m",
@@ -4074,7 +4101,9 @@ function buildOrbitParams(params, c) {
     optional: true,
     placeholder: "Sin objetivo",
     help: () =>
-      c.poiAltitude === null ? "Con un objetivo en el centro, el gimbal lo sigue solo" : `El gimbal apunta al objetivo: ${num(OrbitPlanner.gimbalPitch(c))}°`,
+      c.poiAltitude === null
+        ? "Con un objetivo en el centro, el gimbal lo sigue solo"
+        : `El gimbal apunta al objetivo: ${num(OrbitPlanner.gimbalPitch(c))}°${RoofAltitude.of(c) === null ? "" : ". 0 m es el techo; más abajo, con el signo menos"}`,
   });
   numberParam(params, c, {
     key: "gimbalPitch",
@@ -4446,10 +4475,239 @@ function terrainToggle(params, c) {
       ? "Usa el suelo sin árboles ni edificios (datos cada 10 m): deja margen para lo que haya encima"
       : "Sube y baja con el suelo para mantener siempre la misma altura sobre él",
     rebuild: true,
+    // Es sobre el suelo o sobre el techo, no las dos.
+    onChange: () => RoofAltitude.of(c) !== null && RoofAltitude.set(c, null),
   });
 }
 
-const altitudeLabel = (c) => (c.terrainFollow ? "Altura sobre el suelo" : "Altura sobre el despegue");
+const altitudeLabel = (c) => (c.terrainFollow ? "Altura sobre el suelo" : RoofAltitude.of(c) !== null ? "Altura sobre el techo" : "Altura sobre el despegue");
+
+// ---------- Altura sobre el techo ----------
+
+/** De cuánto a cuánto va la altura que se ve. */
+const altitudeLimits = (c) => (RoofAltitude.of(c) === null ? [5, 120] : RoofAltitude.range(c.roofAltitude));
+
+/** Las alturas de un mapa o una órbita como se ven, contadas desde el techo si está encendido. */
+function shownAltitudes(c) {
+  if (RoofAltitude.of(c) === null) return c;
+  const property = (key) => ({ get: () => RoofAltitude.over(c)[key], set: (value) => RoofAltitude.write(c, key, value) });
+  return Object.defineProperties({}, Object.fromEntries(["altitude", "finalAltitude", "poiAltitude"].map((key) => [key, property(key)])));
+}
+
+/** Lo que mide el techo con el LiDAR se trae la primera vez que hace falta. Recuerda lo que ya bajó. */
+let roofLevel = null;
+function roofLevelOf() {
+  roofLevel ??= import("./roof-level.js?v=20261229e").then(({ RoofLevel, createRoofLevel }) => ({ rules: RoofLevel, ...createRoofLevel() }));
+  roofLevel.catch(() => (roofLevel = null));
+  return roofLevel;
+}
+
+/** Lo que dijo el LiDAR de cada mapa u órbita: id → { key, state, roof, top, onRoof, done }. */
+const roofLooks = new Map();
+
+/** Lo último que se midió del techo de `c` desde el despegue de ahora; si algo se movió, lo mide otra vez. */
+function roofLook(c) {
+  const takeoff = takeoffOf(current);
+  const place = clone({ type: c.type, boundary: c.boundary, center: c.center, radius: c.radius, finalRadius: c.finalRadius });
+  const key = JSON.stringify([place, takeoff]);
+  const last = roofLooks.get(c.id);
+  if (last?.key === key) return last;
+  const mine = { key, state: "loading", roof: null, top: null, onRoof: false };
+  roofLooks.set(c.id, mine);
+  mine.done = (async () => {
+    // Mientras se arrastra algo no se pide en cada paso.
+    if (last) await new Promise((resolve) => setTimeout(resolve, 600));
+    if (roofLooks.get(c.id) !== mine) return;
+    try {
+      const { measure, rules } = await roofLevelOf();
+      const found = await measure(place, takeoff);
+      Object.assign(mine, found, { rules, state: !found ? "none" : found.roof === null ? "unseen" : "ready" });
+    } catch (error) {
+      console.warn("LiDAR:", error);
+      mine.state = "failed";
+    }
+    if (roofLooks.get(c.id) === mine) helpUpdaters.forEach((update) => update());
+  })();
+  return mine;
+}
+
+/** El mapa o la órbita que espera la medida para encender la opción. */
+let roofWaiting = null;
+
+/** Enciende «Contar la altura desde el techo»: primero lo mide, y si no se puede pone uno de una planta para corregirlo. */
+async function roofOn(c) {
+  if (c.type === "map" ? c.boundary.length < 3 : !c.center) {
+    toast(c.type === "map" ? "Primero marca el área en el mapa" : "Primero marca el centro en el mapa", true);
+    return buildPanel();
+  }
+  const id = c.id;
+  const plan = current.id;
+  if (roofLooks.get(id)?.state === "failed") roofLooks.delete(id);
+  roofWaiting = id;
+  roofLook(c);
+  buildPanel();
+  const here = () => (current?.id === plan ? current.components.find((other) => other.id === id) : null);
+  let look = null;
+  while (roofWaiting === id && here() && (look = roofLook(here())).state === "loading") await look.done;
+  if (roofWaiting !== id) return;
+  roofWaiting = null;
+  const target = here();
+  if (!target) return;
+  remember();
+  // El techo se mide desde la H: queda fija para que se vea desde dónde.
+  current.takeoff ??= takeoffOf(current);
+  RoofAltitude.set(target, look.state === "ready" ? look.roof : RoofAltitude.GUESS);
+  save();
+  refresh();
+  buildPanel();
+}
+
+function roofToggle(params, c) {
+  const on = RoofAltitude.of(c) !== null;
+  toggleParam(params, { roof: on || roofWaiting === c.id }, {
+    key: "roof",
+    label: "Contar la altura desde el techo",
+    help: () => {
+      if (roofWaiting === c.id) return "Midiendo el techo con el LiDAR…";
+      return on ? `Vuela a ${num(c.altitude)} m sobre el despegue` : "15 m son 15 m sobre el techo, no sobre donde despegas";
+    },
+    change(value) {
+      if (value) return roofOn(c);
+      const waiting = roofWaiting === c.id;
+      roofWaiting = null;
+      if (waiting) return buildPanel();
+      remember();
+      RoofAltitude.set(c, null);
+      save();
+      refresh();
+      buildPanel();
+    },
+  });
+}
+
+/** A qué altura queda el techo sobre el despegue, lo que dice el LiDAR y si algo queda muy cerca del dron. */
+function roofParam(params, c) {
+  if (RoofAltitude.of(c) === null) return;
+  const KEYS = ["altitude", "finalAltitude", "poiAltitude", "roofAltitude"].filter((key) => key in c);
+  const now = () => Object.fromEntries(KEYS.map((key) => [key, c[key]]));
+  let start = now();
+  let left = JSON.stringify(start);
+  const field = {
+    get roofAltitude() {
+      return c.roofAltitude;
+    },
+    // Siempre desde como estaba: al escribir «100» no se pierde la altura por los límites de cada paso.
+    set roofAltitude(value) {
+      if (JSON.stringify(now()) !== left) start = now();
+      RoofAltitude.set(Object.assign(c, start), value);
+      left = JSON.stringify(now());
+      for (const key of KEYS.slice(0, -1)) fieldSetters[key]?.(RoofAltitude.over(c)[key]);
+    },
+  };
+  const said = (look) => `${num(look.roof, 1)} m con la H ${look.onRoof ? "en un techo" : "en el suelo"}`;
+  const differs = (look) => look.state === "ready" && Math.abs(look.roof - c.roofAltitude) >= 0.25;
+  numberParam(params, field, {
+    key: "roofAltitude",
+    label: "Techo sobre el despegue",
+    unit: "m",
+    min: -RoofAltitude.REACH,
+    max: RoofAltitude.REACH,
+    step: 0.1,
+    decimals: 1,
+    help: () => {
+      const look = roofLook(c);
+      return {
+        loading: "Midiendo el techo con el LiDAR…",
+        ready: differs(look) ? `El LiDAR dice ${said(look)}` : `Medido con el LiDAR, con la H ${look.onRoof ? "en un techo" : "en el suelo"}. Si despegas de otro sitio, mueve la H`,
+        unseen: "El LiDAR no ve un techo ahí: escribe su altura",
+        none: "Aquí no hay LiDAR: escribe la altura del techo",
+        failed: "No se pudo leer el LiDAR: escribe la altura del techo o mide otra vez",
+      }[look.state];
+    },
+  });
+  const again = buttonParam(params, "", () => {
+    const look = roofLook(c);
+    if (look.state !== "ready") {
+      roofLooks.delete(c.id);
+      return roofsFollow();
+    }
+    editGeometry(() => RoofAltitude.set(c, look.roof));
+    buildPanel();
+  });
+  const warning = document.createElement("div");
+  warning.className = "section-note warn";
+  params.append(warning);
+  helpUpdaters.push(() => {
+    const look = roofLook(c);
+    const moved = Boolean(c.roofFrom);
+    again.hidden = moved && roofsBusy ? true : !(moved || differs(look) || look.state === "failed");
+    again.textContent = look.state === "ready" ? `Usar ${num(look.roof, 1)} m` : "Medir otra vez";
+    const short = look.rules?.short(c, look.roof) ?? null;
+    const free = look.rules?.tight(c, look.top) ?? null;
+    let text = "";
+    if (moved) {
+      text = roofsBusy ? "Moviste la H: midiendo el despegue nuevo…" : "Moviste la H y falta medir desde ahí: escribe a qué altura queda el techo antes de volar";
+    } else if (short !== null) {
+      text = `El LiDAR ve el techo ${num(look.roof - c.roofAltitude, 1)} m más alto: ${short > 0 ? `pasarías a ${num(short, 1)} m de él` : "el vuelo quedaría por debajo de él"}`;
+    } else if (["unseen", "none", "failed"].includes(look.state) && c.roofAltitude === RoofAltitude.GUESS) {
+      text = `Sin medirlo puse ${num(RoofAltitude.GUESS, 1)} m, un techo de una planta: escribe su altura de verdad antes de volar`;
+    } else if (free !== null) {
+      text =
+        free > 0
+          ? `Pasa a ${num(free, 1)} m de lo más alto que hay ahí: un árbol, un poste u otro techo. Súbelo o revísalo`
+          : `Hay algo ${num(-free, 1)} m más alto que el vuelo: un árbol, un poste u otro techo. Súbelo`;
+    }
+    warning.textContent = text;
+    warning.hidden = !text;
+  });
+}
+
+/** Se está midiendo cuánto más alto o más bajo quedó la H. */
+let roofsBusy = false;
+let roofsTurn = 0;
+
+/**
+ * La H se movió (estaba en `before`): los techos quedan más altos o más bajos que el despegue, y el vuelo
+ * sube o baja lo mismo. Lo que no se pueda medir queda apuntado en la misión (`roofFrom`), con un aviso,
+ * y se intenta otra vez al abrirla.
+ */
+async function roofsFollow(before = null) {
+  const plan = current;
+  const waiting = () => plan.components.filter((c) => c.roofFrom);
+  if (before && plan.components.some((c) => RoofAltitude.of(c) !== null)) {
+    RoofAltitude.moved(plan, before);
+    save();
+  }
+  const turn = ++roofsTurn;
+  roofsBusy = waiting().length > 0;
+  helpUpdaters.forEach((update) => update());
+  if (!roofsBusy) return;
+  const after = takeoffOf(plan);
+  let steps = new Map();
+  try {
+    const { step } = await roofLevelOf();
+    steps = new Map(await Promise.all(waiting().map(async (c) => [c.id, await step(c.roofFrom, after)])));
+  } catch (error) {
+    console.warn("LiDAR:", error);
+  }
+  // Se movió otra vez, se deshizo o se abrió otra misión.
+  if (turn !== roofsTurn) return;
+  roofsBusy = false;
+  if (current !== plan || Geo.distance(takeoffOf(plan) ?? [0, 0], after) > 0.1) return;
+  const known = waiting().filter((c) => Number.isFinite(steps.get(c.id)));
+  if (!known.length) {
+    helpUpdaters.forEach((update) => update());
+    return toast("Moviste la H y no se pudo medir desde ahí: revisa a qué altura queda el techo", true, 6000);
+  }
+  const step = steps.get(known[0].id);
+  for (const c of known) RoofAltitude.follow(c, steps.get(c.id));
+  save();
+  refresh();
+  buildPanel();
+  if (!step) return;
+  const meters = `${num(Math.abs(step), 1)} m`;
+  toast(step < 0 ? `Despegas ${meters} más abajo: el vuelo sube lo mismo para seguir igual sobre el techo` : `Despegas ${meters} más alto: el vuelo baja lo mismo para seguir igual sobre el techo`, false, 5000);
+}
 
 /**
  * El suelo bajo la ruta del componente y la altura del dron, sobre el despegue: {profile} cada
@@ -5076,7 +5334,8 @@ function transformDialog() {
         current.components = result.components;
         current.takeoff = result.takeoff;
       });
-      toast("Misión movida: puedes deshacerlo (Ctrl+Z)");
+      const roofs = current.components.some((c) => RoofAltitude.of(c) !== null);
+      toast(roofs ? "Misión movida. El techo de ahí puede estar a otra altura: ábrelo y revísalo" : "Misión movida: puedes deshacerlo (Ctrl+Z)", false, roofs ? 5000 : 2500);
     },
   });
 }
@@ -5403,7 +5662,7 @@ async function openReport() {
   const layer = map.hasLayer(baseLayers.esri) ? baseLayers.esri : baseLayers.bing;
   const flight = comparison?.planId === plan.id && comparison.result ? comparison.log : null;
   try {
-    const { openReportView } = await import("./report-app.js?v=20261226a");
+    const { openReportView } = await import("./report-app.js?v=20261229e");
     if (current !== plan) return;
     await openReportView(plan, {
       terrain,
@@ -5928,7 +6187,7 @@ function showPreviewFrame(follow = false) {
 
   const c = state.component;
   if (state.kind === "route" && (c?.type === "map" || c?.type === "corridor") && c.gimbalPitch <= -60) {
-    const [w, h] = MapPlanner.footprint(cameraFor(c), Math.max(1, state.altitude));
+    const [w, h] = MapPlanner.footprint(cameraFor(c), Math.max(1, state.altitude - (RoofAltitude.of(c) ?? 0)));
     const local = projection(state.position);
     const a = rad(state.heading);
     const corner = (x, y) => local.toGeo({ x: x * Math.cos(a) + y * Math.sin(a), y: -x * Math.sin(a) + y * Math.cos(a) });
