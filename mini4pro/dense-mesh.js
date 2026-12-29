@@ -255,6 +255,9 @@ export function roofsOf({ w, h, first, many, level }, voxel, least = 1) {
   return out;
 }
 
+/** De un poste se midió por lo menos esta parte de su altura. Con menos, lo que hay arriba es una hoja o un pedazo de rama. */
+const POST = 0.3;
+
 /**
  * Rellena lo que ninguna foto vio: pegado a una pared se queda al nivel de lo más bajo del borde. En celdas. `floors` y `roofs`, lo
  * de `floorsOf` y `roofsOf`: con ellos, una palma encima del techo no cuenta como techo. Da {fill, holes, bare}; de cada hueco del
@@ -314,23 +317,32 @@ export function fillTop({ top, w, h }, voxel, floors = null, roofs = null, stand
   empty.cells.forEach((group, i) => {
     for (const c of group) if (from[c] >= 0) out[c] = bare[c] = Math.min(bare[from[c]], levels[i]);
   });
-  // Un cable no tiene pared debajo; un poste sí.
+  // Un cable no tiene pared debajo, ni la punta de una hoja; un poste sí, y de él se midió algo más que la punta.
   const wide = cells(0.2);
   const opened = maximumDisk(minimumDisk(out, w, h, wide), w, h, wide);
   const thin = components(out.map((v, i) => (v - opened[i] > 0.5 / voxel ? 1 : 0)), w, h, true);
   const cable = new Uint8Array(w * h);
+  const tall = stand && maximumDisk(Float32Array.from(stand), w, h, cells(0.15));
   for (const group of thin.cells) {
     let [x0, x1, y0, y1] = [w, 0, h, 0];
     for (const c of group) {
       const [x, y] = [c % w, Math.floor(c / w)];
       [x0, x1, y0, y1] = [Math.min(x0, x), Math.max(x1, x), Math.min(y0, y), Math.max(y1, y)];
     }
-    if (Math.max(x1 - x0, y1 - y0) * voxel > 1) for (const c of group) cable[c] = 1;
+    let floats = Math.max(x1 - x0, y1 - y0) * voxel > 1;
+    if (!floats && stand) {
+      let [drop, seen] = [0, 0];
+      for (const c of group) {
+        drop += out[c] - opened[c];
+        seen += Math.min(tall[c], out[c] - opened[c]);
+      }
+      floats = drop * voxel > group.length && seen < POST * drop;
+    }
+    if (floats) for (const c of group) cable[c] = 1;
   }
   const base = nearest(dilate(cable, w, h, 1).map((v, c) => v & (1 - cable[c])), w, h, cable);
   if (stand) {
     // Una verja también es larga y angosta, pero cerca de cada punto se midió buena parte de su altura.
-    const tall = maximumDisk(Float32Array.from(stand), w, h, cells(0.15));
     const [reach, step] = [cells(0.5), cells(0.06)];
     const wall = [];
     for (let c = 0; c < out.length; c += 1) {
