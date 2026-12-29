@@ -3,12 +3,13 @@
 import { openGpu } from "./bvh-gpu.js?v=20261227f";
 import { createStereo } from "./dense-gpu.js?v=20261227f";
 import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, within } from "./dense.js?v=20261227f";
-import { bricksOf, closeBlocks, evenRoofs, fillTop, floorsOf, padded, press, roofsOf, shaded, siteOf, standing, topOf } from "./dense-mesh.js?v=20261227h";
+import { bricksOf, closeBlocks, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, padded, press, roofsOf, shaded, siteOf, standing, topOf } from "./dense-mesh.js?v=20261229b";
 import { BEST, createPainter } from "./paint-gpu.js?v=20261227f";
 import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261227f";
 import { heightGrid } from "./roof-outline.js?v=20261227j";
-import { smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261227f";
-import { addThin, THIN } from "./dense-thin.js?v=20261227f";
+import { facing, PASSES, smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261229b";
+import { guidedOn } from "./smooth-gpu.js?v=20261229b";
+import { addThin, THIN } from "./dense-thin.js?v=20261229b";
 import { writeGlb } from "./glb.js?v=20261227f";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
 
@@ -38,10 +39,10 @@ async function eachPhoto(files, size, use) {
   }
 }
 
-/** Saca la superficie de todos los bloques, repartidos entre varios hilos, y la junta en una sola malla. */
-async function surface(field, blocks, voxel) {
+/** Saca la superficie de todos los bloques, repartidos entre varios hilos, y la junta en una sola malla. `from(b)`: {leaves, open} de `evened`. */
+async function surface(field, blocks, voxel, from) {
   const threads = Math.max(1, (navigator.hardwareConcurrency || 4) - 1);
-  const pool = Array.from({ length: threads }, () => new Worker(new URL("./dense-surface.js?v=20261227h", import.meta.url), { type: "module" }));
+  const pool = Array.from({ length: threads }, () => new Worker(new URL("./dense-surface.js?v=20261229b", import.meta.url), { type: "module" }));
   const parts = new Array(blocks.length);
   let next = 0;
   let done = 0;
@@ -54,7 +55,7 @@ async function surface(field, blocks, voxel) {
           const pad = padded(field, blocks, b);
           done += 1;
           if (!pad) continue;
-          worker.postMessage({ b, pad, place: field.list[b], size: field.size, voxel, error: voxel * 0.25 }, [pad.buffer]);
+          worker.postMessage({ b, pad, ...from(b), place: field.list[b], size: field.size, voxel, error: voxel * 0.25 }, [pad.buffer]);
           return;
         }
         ok();
@@ -246,7 +247,11 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   const { pieces, joined: posts, has } = addThin(field, blocks, thin, voxel, shaded(filled, top.w, top.h, voxel), shade);
   thin.length = 0;
   lap("thin");
-  let mesh = await surface(field, blocks, voxel);
+  // Solo lo que está justo encima o debajo de una copa: engordar la pared de al lado la movería.
+  const crown = shaded(filled, top.w, top.h, voxel, 0.1, 1.5);
+  const eaves = eavesOf(roofs, top.w, top.h, voxel);
+  const over = (ground, b, m) => leavesOf(ground, top.w, top.h, voxel, field.list[b], m);
+  let mesh = await surface(field, blocks, voxel, (b) => ({ leaves: over(crown, b), open: over(eaves, b, 0) }));
   blocks.length = 0;
   lap("surface");
   // Al aligerarla, la malla queda en triángulos grandes que en un techo plano suben o bajan hasta medio centímetro: el relieve sale de aquí.
@@ -262,7 +267,11 @@ async function build(gpu, { files, poses, cameras, cloud, area, faces = 600000 }
   lighter(faces * 2.5);
   lap("lighter");
   mesh = compact(mesh.position, withoutCrumbs(mesh.position, mesh.index, { keep: (x, y, z) => has(Math.round(x / voxel), Math.round(y / voxel), Math.round(z / voxel)) }));
-  smoothMesh(mesh.position, mesh.index, neighbours(mesh.index), { most: 2 * voxel });
+  const beside = neighbours(mesh.index);
+  // Una hoja es tan fina que moverla dos celdas la encoge.
+  const limit = Float32Array.from({ length: mesh.position.length / 3 }, (_, v) => (inCrown(crown, top.w, top.h, voxel, ...[0, 1, 2].map((c) => mesh.position[v * 3 + c] / voxel)) ? voxel : 2 * voxel));
+  const toward = await guidedOn(gpu, facing(mesh.position, mesh.index), beside, PASSES);
+  smoothMesh(mesh.position, mesh.index, beside, { most: 2 * voxel, limit, normal: toward });
   lap("smooth");
   lighter(faces);
   // El techo y el suelo debajo de una copa, no la copa.

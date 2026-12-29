@@ -1,6 +1,6 @@
 // Aplica un retoque (mesh-tools.js) a un GLB, en otro hilo, y entrega el GLB completo, la copia ligera para el diseño y lo que tiene.
 import { readModel, writeGlb } from "./glb.js?v=20261227f";
-import { byPart, closeHoles, facts, imageBytes, imageSize, smoothed, withImages, withoutPieces } from "./mesh-tools.js?v=20261227h";
+import { byPart, closeHoles, facts, imageBytes, imageSize, smoothed, withImages, withoutPieces } from "./mesh-tools.js?v=20261229b";
 import { buildBvh } from "./bvh.js?v=20261225a";
 import { openGpu } from "./bvh-gpu.js?v=20261227f";
 import { charts, colorsOf, daylight, matches, openness, scatter, skies } from "./unshade.js?v=20261227h";
