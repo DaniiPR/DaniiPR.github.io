@@ -194,6 +194,10 @@ test("lee del JPEG el tamaño, el giro, la lente y el XMP de DJI", () => {
   assert.equal(unrotatedHead(head, { ...info, orientation: 1 }), null);
   assert.equal(jpegInfo(new Uint8Array([1, 2, 3, 4]).buffer), null);
   assert.equal(photoCamera(info, null, 0.7), null);
+  // A cuánto iba: DJI lo da al norte, al este y hacia abajo.
+  assert.equal(c.speed, null);
+  const moving = { ...info, xmp: `${info.xmp} drone-dji:FlightXSpeed="+1.5" drone-dji:FlightYSpeed="-0.3" drone-dji:FlightZSpeed="+0.2"` };
+  assert.deepEqual(photoCamera(moving, PhotoCoverage.fromXmp(moving.xmp), 0.7).speed, [-0.3, 1.5, -0.2]);
   // Un archivo cortado no la rompe.
   for (let n = 0; n < head.byteLength; n += 7) jpegInfo(head.slice(0, n));
 });

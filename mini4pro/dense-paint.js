@@ -3,17 +3,32 @@
 /** El vecino de cada lado de cada triángulo (-1 si no hay): lado k, de la esquina k a la k + 1. */
 export function neighbours(index) {
   const out = new Int32Array(index.length).fill(-1);
-  const open = new Map();
+  let count = 0;
+  for (let e = 0; e < index.length; e += 1) if (index[e] >= count) count = index[e] + 1;
+  // Los lados que esperan pareja, en una fila por cada vértice (el menor de los dos). `far`: el otro.
+  const first = new Int32Array(count).fill(-1);
+  const after = new Int32Array(index.length);
+  const far = new Uint32Array(index.length);
   for (let e = 0; e < index.length; e += 1) {
-    const [a, b] = [index[e], index[e % 3 === 2 ? e - 2 : e + 1]];
-    const key = a < b ? a * 4294967296 + b : b * 4294967296 + a;
-    const other = open.get(key);
-    if (other === undefined) open.set(key, e);
-    else {
-      out[e] = Math.floor(other / 3);
-      out[other] = Math.floor(e / 3);
-      open.delete(key);
+    let a = index[e];
+    let b = index[e % 3 === 2 ? e - 2 : e + 1];
+    if (a > b) [a, b] = [b, a];
+    let before = -1;
+    let other = first[a];
+    while (other >= 0 && far[other] !== b) {
+      before = other;
+      other = after[other];
     }
+    if (other < 0) {
+      far[e] = b;
+      after[e] = first[a];
+      first[a] = e;
+      continue;
+    }
+    out[e] = Math.floor(other / 3);
+    out[other] = Math.floor(e / 3);
+    if (before < 0) first[a] = after[other];
+    else after[before] = after[other];
   }
   return out;
 }
@@ -113,26 +128,38 @@ export function finer({ position, index }, long, { over = 0, rounds = 5 } = {}) 
 export function smoothNormals(position, index, near, rounds = 3) {
   const n = index.length / 3;
   let now = new Float32Array(n * 4);
-  for (let t = 0; t < n; t += 1) {
-    const [a, b, c] = [index[t * 3] * 3, index[t * 3 + 1] * 3, index[t * 3 + 2] * 3];
-    const u = [0, 1, 2].map((k) => position[b + k] - position[a + k]);
-    const v = [0, 1, 2].map((k) => position[c + k] - position[a + k]);
-    now[t * 4] = u[1] * v[2] - u[2] * v[1];
-    now[t * 4 + 1] = u[2] * v[0] - u[0] * v[2];
-    now[t * 4 + 2] = u[0] * v[1] - u[1] * v[0];
+  for (let t = 0, e = 0; t < n * 4; t += 4, e += 3) {
+    const a = index[e] * 3;
+    const b = index[e + 1] * 3;
+    const c = index[e + 2] * 3;
+    const ux = position[b] - position[a];
+    const uy = position[b + 1] - position[a + 1];
+    const uz = position[b + 2] - position[a + 2];
+    const vx = position[c] - position[a];
+    const vy = position[c + 1] - position[a + 1];
+    const vz = position[c + 2] - position[a + 2];
+    now[t] = uy * vz - uz * vy;
+    now[t + 1] = uz * vx - ux * vz;
+    now[t + 2] = ux * vy - uy * vx;
   }
   for (let r = 0; r < rounds; r += 1) {
     const next = Float32Array.from(now);
-    for (let e = 0; e < near.length; e += 1) {
-      if (near[e] < 0) continue;
-      const t = Math.floor(e / 3) * 4;
-      for (let k = 0; k < 3; k += 1) next[t + k] += now[near[e] * 4 + k];
+    for (let t = 0, e = 0; t < n * 4; t += 4) {
+      for (const end = e + 3; e < end; e += 1) {
+        if (near[e] < 0) continue;
+        const o = near[e] * 4;
+        next[t] += now[o];
+        next[t + 1] += now[o + 1];
+        next[t + 2] += now[o + 2];
+      }
     }
     now = next;
   }
-  for (let t = 0; t < n; t += 1) {
-    const long = Math.hypot(now[t * 4], now[t * 4 + 1], now[t * 4 + 2]) || 1;
-    for (let k = 0; k < 3; k += 1) now[t * 4 + k] /= long;
+  for (let t = 0; t < n * 4; t += 4) {
+    const long = Math.sqrt(now[t] * now[t] + now[t + 1] * now[t + 1] + now[t + 2] * now[t + 2]) || 1;
+    now[t] /= long;
+    now[t + 1] /= long;
+    now[t + 2] /= long;
   }
   return now;
 }
@@ -154,15 +181,25 @@ export function vertexNormals(normal, index, count) {
  */
 export function withoutGhosts(rated, best, gains) {
   const out = Uint32Array.from(rated);
-  const tones = [];
+  const tones = new Float64Array(best);
+  const sorted = new Float64Array(best);
+  // Las cuentas ya hechas, que son millones: el logaritmo de cada claridad, y cuánto se le cree a una foto según lo que se aparta.
+  const logs = Float64Array.from({ length: 8192 }, (_, i) => Math.log((i + 0.5) / 4096 + 0.05));
+  const trusts = Float64Array.from({ length: 1024 }, (_, i) => Math.exp(-(((i + 0.5) / 1024 / 0.3) ** 2)));
   for (let t = 0; t < rated.length; t += best * 2) {
-    tones.length = 0;
-    for (let k = 0; k < best && rated[t + k * 2]; k += 1) tones.push(Math.log((rated[t + k * 2 + 1] / 65535) * gains[(rated[t + k * 2] & 65535) - 1] + 0.05));
-    if (tones.length < 3) continue;
-    const middle = Float64Array.from(tones).sort()[tones.length >> 1];
-    for (let k = 0; k < tones.length; k += 1) {
+    let n = 0;
+    for (; n < best && rated[t + n * 2]; n += 1) {
+      const tone = logs[Math.min(8191, (rated[t + n * 2 + 1] / 65535) * gains[(rated[t + n * 2] & 65535) - 1] * 4096) | 0];
+      tones[n] = tone;
+      let at = n;
+      for (; at > 0 && sorted[at - 1] > tone; at -= 1) sorted[at] = sorted[at - 1];
+      sorted[at] = tone;
+    }
+    if (n < 3) continue;
+    const middle = sorted[n >> 1];
+    for (let k = 0; k < n; k += 1) {
       const word = rated[t + k * 2];
-      const trust = Math.max(0.1, Math.exp(-(((tones[k] - middle) / 0.3) ** 2)));
+      const trust = Math.max(0.1, trusts[Math.min(1023, Math.abs(tones[k] - middle) * 1024) | 0]);
       out[t + k * 2] = ((Math.max(1, Math.round((word >>> 16) * trust)) << 16) | (word & 65535)) >>> 0;
     }
   }
@@ -181,10 +218,16 @@ export function choose(rated, near, best, rounds = 12, love = 0.3) {
     }
     label[t] -= 1;
   }
+  // Lo que escoge un triángulo depende de sus vecinos: si ninguno cambió desde la última vez, escogería lo mismo.
+  const settled = new Uint8Array(n);
   for (let r = 0; r < rounds; r += 1) {
     let moved = 0;
     for (let t = 0; t < n; t += 1) {
+      if (settled[t]) continue;
+      settled[t] = 1;
       if (!top[t]) continue;
+      const [a, b, c] = [near[t * 3], near[t * 3 + 1], near[t * 3 + 2]];
+      const [x, y, z] = [a < 0 ? -2 : label[a], b < 0 ? -2 : label[b], c < 0 ? -2 : label[c]];
       let pick = label[t];
       let most = -Infinity;
       for (let k = 0; k < best; k += 1) {
@@ -192,7 +235,9 @@ export function choose(rated, near, best, rounds = 12, love = 0.3) {
         if (!word) break;
         const photo = (word & 65535) - 1;
         let value = (word >>> 16) / top[t];
-        for (let e = t * 3; e < t * 3 + 3; e += 1) if (near[e] >= 0 && label[near[e]] === photo) value += love;
+        if (x === photo) value += love;
+        if (y === photo) value += love;
+        if (z === photo) value += love;
         if (value > most) {
           most = value;
           pick = photo;
@@ -201,6 +246,9 @@ export function choose(rated, near, best, rounds = 12, love = 0.3) {
       if (pick !== label[t]) {
         label[t] = pick;
         moved += 1;
+        if (a >= 0) settled[a] = 0;
+        if (b >= 0) settled[b] = 0;
+        if (c >= 0) settled[c] = 0;
       }
     }
     if (moved < n * 0.001) break;
@@ -219,87 +267,112 @@ export function joined(label, rated, near, best, least = 80, rounds = 6) {
     for (let k = t * best * 2; k < (t + 1) * best * 2 && rated[k]; k += 2) if ((rated[k] & 65535) - 1 === photo) return rated[k] >>> 16;
     return 0;
   };
+  // El parche que se está mirando, y las fotos de los de al lado con cuántos lados toca cada una.
+  const list = new Int32Array(out.length);
+  const photos = [];
+  const touch = [];
+  // Después de la primera vuelta solo se miran los parches a los que les cambió algo al lado.
+  let look = new Uint8Array(out.length).fill(1);
   for (let r = 0; r < rounds; r += 1) {
     const done = new Uint8Array(out.length);
+    const after = new Uint8Array(out.length);
     let moved = 0;
     for (let s = 0; s < out.length; s += 1) {
       const mine = out[s];
-      if (done[s] || mine < 0) continue;
-      const list = [s];
-      const beside = new Map();
+      if (!look[s] || done[s] || mine < 0) continue;
+      let n = 1;
+      list[0] = s;
+      photos.length = touch.length = 0;
       done[s] = 1;
-      for (let i = 0; i < list.length; i += 1) {
-        for (let e = list[i] * 3; e < list[i] * 3 + 3; e += 1) {
+      for (let i = 0; i < n; i += 1) {
+        for (let e = list[i] * 3, end = e + 3; e < end; e += 1) {
           const o = near[e];
           if (o < 0 || out[o] < 0) continue;
           if (out[o] !== mine) {
-            if (list.length < least) beside.set(out[o], (beside.get(out[o]) || 0) + 1);
+            if (n >= least) continue;
+            const k = photos.indexOf(out[o]);
+            if (k >= 0) touch[k] += 1;
+            else {
+              photos.push(out[o]);
+              touch.push(1);
+            }
           } else if (!done[o]) {
             done[o] = 1;
-            list.push(o);
+            list[n] = o;
+            n += 1;
           }
         }
       }
-      if (list.length >= least || !beside.size) continue;
-      const now = list.reduce((sum, t) => sum + score(t, mine), 0);
-      const sides = [...beside.values()].reduce((a, b) => a + b, 0);
+      if (n >= least || !photos.length) continue;
+      let now = 0;
+      for (let i = 0; i < n; i += 1) now += score(list[i], mine);
+      const sides = touch.reduce((a, b) => a + b, 0);
       let [pick, most] = [mine, 0];
-      for (const [photo, touch] of beside) {
+      for (let k = 0; k < photos.length; k += 1) {
         let sum = 0;
-        for (const t of list) {
-          const one = score(t, photo);
+        for (let i = 0; i < n; i += 1) {
+          const one = score(list[i], photos[k]);
           if (!one) {
             sum = 0;
             break;
           }
           sum += one;
         }
-        if (sum > 0.45 * now && sum / now + touch / sides > most) [pick, most] = [photo, sum / now + touch / sides];
+        if (sum > 0.45 * now && sum / now + touch[k] / sides > most) [pick, most] = [photos[k], sum / now + touch[k] / sides];
       }
       if (pick === mine) continue;
-      for (const t of list) out[t] = pick;
+      for (let i = 0; i < n; i += 1) {
+        out[list[i]] = pick;
+        after[list[i]] = 1;
+        for (let e = list[i] * 3, end = e + 3; e < end; e += 1) if (near[e] >= 0) after[near[e]] = 1;
+      }
       moved += 1;
     }
     if (!moved) break;
+    look = after;
   }
   return out;
 }
 
 /** Cuánto aclarar u oscurecer cada foto para que lo que ven dos a la vez salga igual. */
 export function gainsOf(rated, best, photos) {
-  const sums = new Map();
-  for (let t = 0; t < rated.length / best / 2; t += 1) {
-    for (let k = 1; k < best; k += 1) {
-      const [p, q] = [t * best * 2, (t * best + k) * 2];
-      if (!rated[q]) break;
-      const [a, b] = [rated[p + 1] / 65535, rated[q + 1] / 65535];
-      // Lo quemado y lo negro no dicen nada.
-      if (a < 0.06 || b < 0.06 || a > 0.94 || b > 0.94) continue;
-      const [i, j] = [(rated[p] & 65535) - 1, (rated[q] & 65535) - 1];
+  // La suma y la cuenta de cada pareja de fotos, y las parejas en el orden en que salieron.
+  const [sum, count] = [new Float64Array(photos * photos), new Uint32Array(photos * photos)];
+  const pairs = [];
+  // Lo quemado y lo negro no dicen nada.
+  const [least, most] = [Math.ceil(0.06 * 65535), Math.floor(0.94 * 65535)];
+  const logs = Float64Array.from({ length: 65536 }, (_, v) => Math.log(v / 65535));
+  for (let t = 0; t < rated.length; t += best * 2) {
+    const a = rated[t + 1];
+    if (a < least || a > most) continue;
+    const i = (rated[t] & 65535) - 1;
+    for (let q = t + 2; q < t + best * 2 && rated[q]; q += 2) {
+      const b = rated[q + 1];
+      if (b < least || b > most) continue;
+      const j = (rated[q] & 65535) - 1;
       const key = i < j ? i * photos + j : j * photos + i;
-      const s = sums.get(key) || [0, 0];
-      s[0] += Math.max(-0.5, Math.min(0.5, i < j ? Math.log(b / a) : Math.log(a / b)));
-      s[1] += 1;
-      sums.set(key, s);
+      if (!count[key]) pairs.push(key);
+      sum[key] += Math.max(-0.5, Math.min(0.5, i < j ? logs[b] - logs[a] : logs[a] - logs[b]));
+      count[key] += 1;
     }
   }
   const links = Array.from({ length: photos }, () => []);
-  for (const [key, [sum, count]] of sums) {
-    if (count < 30) continue;
+  for (const key of pairs) {
+    if (count[key] < 30) continue;
     const [i, j] = [Math.floor(key / photos), key % photos];
-    const w = Math.min(count, 3000);
-    links[i].push([j, sum / count, w]);
-    links[j].push([i, -sum / count, w]);
+    const w = Math.min(count[key], 3000);
+    links[i].push([j, sum[key] / count[key], w]);
+    links[j].push([i, -sum[key] / count[key], w]);
   }
   const g = new Float64Array(photos);
   for (let r = 0; r < 200; r += 1) {
     for (let i = 0; i < photos; i += 1) {
-      let [sum, all] = [0, 200];
+      let [total, all] = [0, 200];
       for (const [j, d, w] of links[i]) {
-        sum += w * (g[j] + d);
+        total += w * (g[j] + d);
         all += w;
       }
-      g[i] = sum / all;
+      g[i] = total / all;
     }
   }
   return Float32Array.from(g, (v) => Math.exp(Math.max(-0.4, Math.min(0.4, v))));
@@ -336,53 +409,82 @@ export function exposed(gains, rated, best, still, size) {
  * El color parejo de los triángulos que ninguna foto vio (`label` -1): sigue suave desde lo que tienen al lado. `colors`: [r, g, b,
  * peso] por vértice, sumados. Da por triángulo 0xRRGGBB, en pasos de 4 para que muchos compartan el mismo.
  */
-export function hiddenColors(colors, index, label, rounds = 80) {
-  const hidden = [];
-  for (let t = 0; t < label.length; t += 1) if (label[t] < 0) hidden.push(t * 3);
+export function hiddenColors(colors, index, label, rounds = 80, smooth = 12) {
+  let many = 0;
+  for (let t = 0; t < label.length; t += 1) if (label[t] < 0) many += 1;
   const out = new Uint32Array(label.length);
-  if (!hidden.length) return out;
-  const used = new Map();
-  const corner = Uint32Array.from({ length: hidden.length * 3 }, (_, i) => {
-    const v = index[hidden[Math.floor(i / 3)] + (i % 3)];
-    if (!used.has(v)) used.set(v, used.size);
-    return used.get(v);
-  });
-  const n = used.size;
-  let now = new Float32Array(n * 4);
-  let next = new Float32Array(n * 4);
-  const fixed = new Uint8Array(n);
-  for (const [v, i] of used) if (colors[v * 4 + 3] > 1e-9) {
-    for (let k = 0; k < 3; k += 1) now[i * 4 + k] = colors[v * 4 + k] / colors[v * 4 + 3];
-    now[i * 4 + 3] = fixed[i] = 1;
+  if (!many) return out;
+  // Solo los vértices de esos triángulos, con número propio.
+  const own = new Int32Array(colors.length / 4).fill(-1);
+  const corner = new Uint32Array(many * 3);
+  const used = new Uint32Array(corner.length);
+  let n = 0;
+  for (let t = 0, c = 0; t < label.length; t += 1) {
+    if (label[t] >= 0) continue;
+    for (let k = t * 3; k < t * 3 + 3; k += 1, c += 1) {
+      const v = index[k];
+      if (own[v] < 0) {
+        used[n] = v;
+        own[v] = n;
+        n += 1;
+      }
+      corner[c] = own[v];
+    }
   }
-  for (let r = 0; r < rounds; r += 1) {
-    next.fill(0);
-    for (let c = 0; c < corner.length; c += 3) {
-      const a = corner[c] * 4;
-      const b = corner[c + 1] * 4;
-      const d = corner[c + 2] * 4;
+  const now = new Float32Array(n * 4);
+  const next = new Float32Array(n * 4);
+  // Cuántas vueltas le quedan a cada vértice por cambiar: desde que le llega el color, `smooth`. Los que vio una foto no cambian.
+  const left = new Uint8Array(n).fill(smooth);
+  for (let i = 0; i < n; i += 1) {
+    const [v, o] = [used[i] * 4, i * 4];
+    if (!(colors[v + 3] > 1e-9)) continue;
+    for (let k = 0; k < 3; k += 1) now[o + k] = colors[v + k] / colors[v + 3];
+    now[o + 3] = 1;
+    left[i] = 0;
+  }
+  // Los triángulos a los que todavía les cambia algo.
+  const live = corner.slice();
+  for (let r = 0, size = live.length; r < rounds && size; r += 1) {
+    let kept = 0;
+    for (let c = 0; c < size; c += 3) {
+      const [p, q, s] = [live[c], live[c + 1], live[c + 2]];
+      if (!(left[p] || left[q] || left[s])) continue;
+      live[kept] = p;
+      live[kept + 1] = q;
+      live[kept + 2] = s;
+      kept += 3;
+      const [a, b, d] = [p * 4, q * 4, s * 4];
+      // Mientras el color no llega, no hay nada que repartir.
+      if (!(now[a + 3] || now[b + 3] || now[d + 3])) continue;
       for (let k = 0; k < 4; k += 1) {
-        next[a + k] += now[b + k] + now[d + k];
-        next[b + k] += now[a + k] + now[d + k];
-        next[d + k] += now[a + k] + now[b + k];
+        const x = now[a + k];
+        const y = now[b + k];
+        const z = now[d + k];
+        next[a + k] += y + z;
+        next[b + k] += x + z;
+        next[d + k] += x + y;
       }
     }
-    for (let i = 0; i < n; i += 1) {
-      const w = next[i * 4 + 3];
-      if (fixed[i]) for (let k = i * 4; k < i * 4 + 4; k += 1) next[k] = now[k];
-      else if (w > 0) for (let k = i * 4; k < i * 4 + 4; k += 1) next[k] /= w;
+    size = kept;
+    for (let i = 0, o = 0; i < n; i += 1, o += 4) {
+      const w = next[o + 3];
+      if (!w) continue;
+      if (left[i]) {
+        for (let k = o; k < o + 4; k += 1) now[k] = next[k] / w;
+        left[i] -= 1;
+      }
+      next[o] = next[o + 1] = next[o + 2] = next[o + 3] = 0;
     }
-    [now, next] = [next, now];
   }
-  hidden.forEach((t, i) => {
+  for (let t = 0, c = 0; t < label.length; t += 1) {
+    if (label[t] >= 0) continue;
+    const [a, b, d] = [corner[c] * 4, corner[c + 1] * 4, corner[c + 2] * 4];
+    const w = now[a + 3] + now[b + 3] + now[d + 3];
     let word = 0;
-    for (let k = 0; k < 3; k += 1) {
-      const [a, b, d] = [corner[i * 3] * 4, corner[i * 3 + 1] * 4, corner[i * 3 + 2] * 4];
-      const w = now[a + 3] + now[b + 3] + now[d + 3];
-      word = word * 256 + (w ? Math.min(252, Math.round((((now[a + k] * now[a + 3] + now[b + k] * now[b + 3] + now[d + k] * now[d + 3]) / w) * 255) / 4) * 4) : 128);
-    }
-    out[t / 3] = word;
-  });
+    for (let k = 0; k < 3; k += 1) word = word * 256 + (w ? Math.min(252, Math.round((((now[a + k] * now[a + 3] + now[b + k] * now[b + 3] + now[d + k] * now[d + 3]) / w) * 255) / 4) * 4) : 128);
+    out[t] = word;
+    c += 3;
+  }
   return out;
 }
 

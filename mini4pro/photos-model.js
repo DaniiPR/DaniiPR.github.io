@@ -1,9 +1,9 @@
 // De las fotos del vuelo al modelo 3D, todo en este navegador: lee dónde se tomó cada una, las alinea (gcp-align.js) y hace la
 // malla con textura (dense-worker.js). También usa las capturas de un video, aunque no traigan posición: son las que ven las paredes.
 import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261229e";
-import { HEAD_BYTES, jpegInfo, photoCamera, pngInfo } from "./gcp-photos.js?v=20261227g";
+import { HEAD_BYTES, jpegInfo, photoCamera, pngInfo } from "./gcp-photos.js?v=20261229g";
 import { metresPerDegree } from "./geodesy.js?v=20261227g";
-import { alignable, alignPhotos, unplaced } from "./gcp-align.js?v=20261229d";
+import { alignable, alignPhotos, unplaced } from "./gcp-align.js?v=20261229g";
 
 /** Con menos no sale un modelo que sirva. */
 export const LEAST_PHOTOS = 5;
@@ -35,9 +35,9 @@ export function denseJob(photos, { photos: placed, cloud }) {
     files: use.map((p) => p.file),
     poses: use.map((p) => ({ R: Array.from(placed.get(p.id).pose.R), C: Array.from(placed.get(p.id).pose.C) })),
     cameras: use.map((p) => {
-      const { lens, by, loose } = placed.get(p.id);
+      const { lens, by, loose, speed } = placed.get(p.id);
       const { width, height } = p.camera ?? p.info;
-      return { lens: Array.from(lens), size: [Math.floor(width / by), Math.floor(height / by)], by, loose: Boolean(loose) };
+      return { lens: Array.from(lens), size: [Math.floor(width / by), Math.floor(height / by)], by, loose: Boolean(loose), speed: speed ?? null };
     }),
     cloud: { points: cloud.points, start, photo, color: cloud.color },
   };
@@ -105,7 +105,7 @@ export function modelFromPhotos(files, { onProgress = () => {}, again = null, ar
     const before = again ? 0 : ALIGNING;
     onProgress("measure", before, { job: placed.job });
     const made = new Promise((ok, no) => {
-      worker = new Worker(new URL("./dense-worker.js?v=20261229d", import.meta.url), { type: "module" });
+      worker = new Worker(new URL("./dense-worker.js?v=20261229g", import.meta.url), { type: "module" });
       worker.onmessage = ({ data }) => {
         if (data.type === "progress") onProgress(data.step, before + (1 - before) * data.part);
         else if (data.type === "error") no(new Error(data.message));

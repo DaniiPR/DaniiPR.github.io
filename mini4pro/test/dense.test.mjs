@@ -2,11 +2,12 @@
 // vio, un cable y un poste. Corre con: node --test mini4pro/test/dense.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, within } from "../dense.js";
-import { bricksOf, closeBlocks, eavesOf, evened, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, padded, press, roofsOf, shaded, siteOf, surfaceOf, topOf } from "../dense-mesh.js";
+import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, slidesOf, within } from "../dense.js";
+import { bricksOf, closeBlocks, crossed, eavesOf, evened, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, padOf, press, rimOf, roofsOf, shaded, siteOf, surfaceOf, topOf } from "../dense-mesh.js";
 import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, shelves, smoothNormals, vertexNormals, withoutGhosts } from "../dense-paint.js";
 import { smoothMesh, withoutCrumbs } from "../dense-smooth.js";
 import { addThin } from "../dense-thin.js";
+import { poseAtRow, poseOf, project } from "../align.js";
 import { denseJob } from "../photos-model.js";
 
 const N = 64;
@@ -147,10 +148,10 @@ function modelOf() {
   const position = [];
   const index = [];
   const shared = new Map();
+  const through = crossed(field, blocks);
   field.list.forEach((at, b) => {
-    const pad = padded(field, blocks, b);
-    if (!pad) return;
-    const part = surfaceOf(evened(pad), at, field.size);
+    if (!through[b]) return;
+    const part = surfaceOf(evened(padOf(blocks[b], rimOf(field, blocks, b))), at, field.size);
     const id = Array.from(part.key, (key, v) => {
       if (key >= 0 && shared.has(key)) return shared.get(key);
       position.push(...[0, 1, 2].map((c) => field.origin[c] + part.position[v * 3 + c] * VOXEL));
@@ -249,7 +250,7 @@ test("debajo de la copa de un árbol queda aire, y debajo de la casa no", () => 
     return block;
   });
   const top = topOf(field, blocks);
-  const floors = floorsOf(field, blocks, top, VOXEL);
+  const floors = floorsOf(top, VOXEL);
   const cell = (x, y) => Math.round((y - field.origin[1]) / VOXEL) * top.w + Math.round((x - field.origin[0]) / VOXEL);
   near(floors[cell(4, 4)] * VOXEL + field.origin[2], 0, 0.06, "suelo debajo de la copa");
   assert.ok(Number.isNaN(floors[cell(11, 4)]) && Number.isNaN(floors[cell(7.5, 4)]));
@@ -640,11 +641,47 @@ test("de la alineación pasan solo las fotos alineadas, cada una con su lente, y
   const pose = above(0, 0, 10);
   // La 9 es un cuadro de video, sin posición: su tamaño sale del archivo.
   photos[2] = { id: 9, file: "f9", camera: null, info: { width: 3840, height: 2160 } };
-  const aligned = { photos: new Map([[7, { pose, by: 2, lens: [1, 2, 3] }], [9, { pose, by: 2, lens: [4, 5, 6], loose: true }]]), cloud: { points: Float32Array.of(0, 0, 0, 1, 1, 1), start: [0, 2, 5], seenBy: [7, 9, 9, 8, 7] } };
+  const aligned = { photos: new Map([[7, { pose, by: 2, lens: [1, 2, 3], speed: [0, 2, 0] }], [9, { pose, by: 2, lens: [4, 5, 6], loose: true }]]), cloud: { points: Float32Array.of(0, 0, 0, 1, 1, 1), start: [0, 2, 5], seenBy: [7, 9, 9, 8, 7] } };
   const job = denseJob(photos, aligned);
   assert.deepEqual(job.files, ["f7", "f9"]);
-  assert.deepEqual(job.cameras, [{ lens: [1, 2, 3], size: [2016, 1512], by: 2, loose: false }, { lens: [4, 5, 6], size: [1920, 1080], by: 2, loose: true }]);
+  assert.deepEqual(job.cameras, [{ lens: [1, 2, 3], size: [2016, 1512], by: 2, loose: false, speed: [0, 2, 0] }, { lens: [4, 5, 6], size: [1920, 1080], by: 2, loose: true, speed: null }]);
   assert.deepEqual([job.cloud.start, job.cloud.photo], [[0, 2, 4], [0, 1, 1, 0]]);
+});
+
+test("lo que se corrió la foto mientras se leía se deshace al enderezarla", () => {
+  // Una foto un poco inclinada, sobre un suelo plano, de un dron que iba a 3 m/s y subiendo.
+  const lens = [1500, 1000, 750, 0, 0, 0, 0, 0.02];
+  const camera = { lens, size: [2000, 1500], speed: [3, 0.5, 0.4] };
+  const pose = poseOf({ center: [0, 0, 20], yaw: 30, pitch: -75 });
+  const points = [];
+  for (let x = -6; x <= 6; x += 1) for (let y = -4; y <= 9; y += 1) points.push(x, y, 0);
+  const n = points.length / 3;
+  const cloud = { points: Float64Array.from(points), start: Array.from({ length: n + 1 }, (_, i) => i), photo: new Array(n).fill(0) };
+  const [slide] = slidesOf([pose], [camera], cloud);
+  let most = 0;
+  for (const place of [[0, 0, 0], [5, 6, 0], [-5, -3, 0], [3, -4, 0]]) {
+    const ideal = project(pose, lens, place);
+    // Lo que hace SLID en la tarjeta.
+    const q = [(ideal[0] - 1000) / 1500, (ideal[1] - 750) / 1500];
+    const push = (ideal[1] / 1500 - 0.5) * (slide[4] * q[0] + slide[5] * q[1] + slide[6]);
+    const seen = [0, 1].map((k) => (q[k] - (slide[k] - slide[2] * q[k]) * push) * 1500 + [1000, 750][k]);
+    const real = project(poseAtRow({ pose, lens, speed: camera.speed, tall: 1500 }, ideal[1]), lens, place);
+    most = Math.max(most, Math.hypot(real[0] - ideal[0], real[1] - ideal[1]));
+    near(Math.hypot(seen[0] - real[0], seen[1] - real[1]), 0, 0.02, "queda donde se vio (px)");
+  }
+  assert.ok(most > 1, `sin corregir faltarían ${most.toFixed(2)} px`);
+  // Sin velocidad, sin lectura o sin puntos, no se corre nada.
+  for (const other of [{ ...camera, speed: null }, { ...camera, lens: lens.slice(0, 7) }]) assert.ok(slidesOf([pose], [other], cloud)[0].every((v) => v === 0));
+  assert.ok(slidesOf([pose], [camera], { points: [], start: [0], photo: [] })[0].every((v) => v === 0));
+});
+
+test("solo se saca superficie de los bloques donde se juntan aire y algo macizo", () => {
+  const field = { list: [[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0], [4, 0, 0]], size: [5, 1, 1], at: Int32Array.of(0, 1, 2, 3, 4) };
+  const blocks = [127, 127, -127, -127, -128].map((v) => new Int8Array(N ** 3).fill(v));
+  // El primero solo tiene aire al lado; el cuarto, macizo y lo que nadie vio.
+  assert.deepEqual([...crossed(field, blocks)], [0, 1, 1, 0, 0]);
+  blocks[3][5] = 40;
+  assert.deepEqual([...crossed(field, blocks)], [0, 1, 1, 1, 1]);
 });
 
 test("un techo con una hoja encima queda cerrado y a su altura, aunque abajo haya marquesina", () => {
@@ -672,8 +709,8 @@ test("un techo con una hoja encima queda cerrado y a su altura, aunque abajo hay
     return block;
   });
   const top = topOf(field, blocks);
-  const roofs = roofsOf(field, blocks, top, VOXEL);
-  const floors = floorsOf(field, blocks, top, VOXEL, roofs);
+  const roofs = roofsOf(top, VOXEL);
+  const floors = floorsOf(top, VOXEL, roofs);
   const cell = (x, y) => Math.round((y - field.origin[1]) / VOXEL) * top.w + Math.round((x - field.origin[0]) / VOXEL);
   const tall = (v) => v * VOXEL + field.origin[2];
   near(tall(roofs[cell(8, 5)]), 3, 0.06, "el techo a cielo abierto");
@@ -741,8 +778,8 @@ test("debajo de una palma el pretil queda macizo hasta el techo, y el techo, sin
   const { field, blocks, voxel, cell, at } = palm();
   const top = topOf(field, blocks);
   const site = siteOf(top, voxel);
-  const roofs = roofsOf(field, blocks, top, voxel);
-  const floors = floorsOf(field, blocks, top, voxel, roofs);
+  const roofs = roofsOf(top, voxel);
+  const floors = floorsOf(top, voxel, roofs);
   const filled = fillTop(top, voxel, floors, roofs);
   const shade = shaded(filled, top.w, top.h, voxel, 0.8, 1.5);
   const list = evenRoofs({ roofs, floors, fill: filled.fill, shade }, top.w, top.h, voxel);

@@ -1,17 +1,17 @@
 // Los puntos de detalle de una foto (los mismos de align-features.js) y los que se parecen entre dos fotos, en la tarjeta gráfica.
 // La foto se desenfoca, se buscan los extremos y se escriben las firmas allá; aquí solo se reparten los que se quedan. La usa
 // align-card.js, que atiende a todos los hilos con una sola tarjeta abierta.
-import { spread } from "./align-features.js?v=20261227e";
 
 const LAYERS = 3;
 const SIGMA = 1.6;
 const OCTAVES = 5;
 /** Los extremos que caben en la lista de una foto. */
 const ROOM = 1 << 17;
+const USUAL = 1 << 14;
 /** Cuántos detalles se comparan en cada tanda, para no tener la tarjeta ocupada mucho tiempo seguido. */
-const BATCH = 1024;
+const BATCH = 4096;
 /** Cuántas fotos se leen a la vez, y cuántas parejas se comparan: mientras una espera sus resultados, la tarjeta sigue con otra. */
-const LANES = { find: 3, pairs: 8 };
+const LANES = { find: 4, pairs: 8 };
 
 const JOB = /* wgsl */ `
 struct Job { w: i32, h: i32, start: u32, aside: u32, goal: u32, r: i32, octave: u32, least: f32, k: array<vec4f, 4> }
@@ -128,7 +128,6 @@ const TURN = 6.283185307179586;
 const BINS = 36;
 var<private> bins: array<f32, 36>;
 var<private> soft: array<f32, 36>;
-var<private> cells: array<f32, 324>;
 /** Los mismos números que en align-features.js, para que salgan los mismos giros. */
 fn direction(y: f32, x: f32) -> f32 {
   let ax = abs(x); let ay = abs(y);
@@ -180,7 +179,10 @@ fn slope(s: Spot, p: i32, q: i32) -> vec2f {
   }
   signs[id.x] = Sign(select(0u, 1u, first.x >= 0.0) + select(0u, 1u, second.x >= 0.0), first.y, second.y, 0.0);
 }
-@compute @workgroup_size(16) fn write(@builtin(global_invocation_id) id: vec3u) {
+// En la memoria del grupo: la de cada uno por su lado es mucho más lenta para sumar aquí y allá.
+var<workgroup> cells: array<f32, 2592>;
+@compute @workgroup_size(8) fn write(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_index) lane: u32) {
+  let mine = i32(lane) * 324;
   let n = id.x >> 1u;
   let two = id.x & 1u;
   if (n >= many.x || two >= signs[n].count) { return; }
@@ -191,11 +193,12 @@ fn slope(s: Spot, p: i32, q: i32) -> vec2f {
   let cs = cos(angle) / cell; let sn = sin(angle) / cell;
   let center = vec2f(s.ox, s.oy);
   let mid = vec2i(floor(center + 0.5));
-  for (var i = 0; i < 324; i++) { cells[i] = 0.0; }
-  for (var v = -r; v <= r; v++) {
+  for (var i = 0; i < 324; i++) { cells[mine + i] = 0.0; }
+  // La foto ya está desenfocada: con uno de cada dos píxeles sale casi la misma firma.
+  for (var v = -r; v <= r; v += 2) {
     let q = s.y + mid.y + v;
     if (q < 1 || q >= s.h - 1) { continue; }
-    for (var u = -r; u <= r; u++) {
+    for (var u = -r; u <= r; u += 2) {
       let p = s.x + mid.x + u;
       if (p < 1 || p >= s.w - 1) { continue; }
       let e = vec2f(f32(mid.x + u), f32(mid.y + v)) - center;
@@ -215,26 +218,26 @@ fn slope(s: Spot, p: i32, q: i32) -> vec2f {
       let base = (i.y * 6 + i.x) * 9 + io;
       let m00 = m * (1.0 - t.y) * (1.0 - t.x); let m01 = m * (1.0 - t.y) * t.x;
       let m10 = m * t.y * (1.0 - t.x); let m11 = m * t.y * t.x;
-      cells[base] += m00 * (1.0 - to); cells[base + 1] += m00 * to;
-      cells[base + 9] += m01 * (1.0 - to); cells[base + 10] += m01 * to;
-      cells[base + 54] += m10 * (1.0 - to); cells[base + 55] += m10 * to;
-      cells[base + 63] += m11 * (1.0 - to); cells[base + 64] += m11 * to;
+      cells[mine + base] += m00 * (1.0 - to); cells[mine + base + 1] += m00 * to;
+      cells[mine + base + 9] += m01 * (1.0 - to); cells[mine + base + 10] += m01 * to;
+      cells[mine + base + 54] += m10 * (1.0 - to); cells[mine + base + 55] += m10 * to;
+      cells[mine + base + 63] += m11 * (1.0 - to); cells[mine + base + 64] += m11 * to;
     }
   }
   var norm = 0.0;
   for (var j = 0; j < 16; j++) {
     let base = (((j >> 2) + 1) * 6 + (j & 3) + 1) * 9;
-    cells[base] += cells[base + 8];
-    for (var o = 0; o < 8; o++) { norm += cells[base + o] * cells[base + o]; }
+    cells[mine + base] += cells[mine + base + 8];
+    for (var o = 0; o < 8; o++) { norm += cells[mine + base + o] * cells[mine + base + o]; }
   }
   let cap = 0.2 * sqrt(norm);
   var sum = 1e-9;
-  for (var k = 0; k < 128; k++) { sum += min(cap, cells[(((k >> 5) + 1) * 6 + ((k >> 3) & 3) + 1) * 9 + (k & 7)]); }
+  for (var k = 0; k < 128; k++) { sum += min(cap, cells[mine + (((k >> 5) + 1) * 6 + ((k >> 3) & 3) + 1) * 9 + (k & 7)]); }
   for (var word = 0; word < 32; word++) {
     var out = 0u;
     for (var b = 0; b < 4; b++) {
       let k = word * 4 + b;
-      let value = min(cap, cells[(((k >> 5) + 1) * 6 + ((k >> 3) & 3) + 1) * 9 + (k & 7)]);
+      let value = min(cap, cells[mine + (((k >> 5) + 1) * 6 + ((k >> 3) & 3) + 1) * 9 + (k & 7)]);
       out |= min(255u, u32(floor(512.0 * sqrt(value / sum) + 0.5))) << (8u * u32(b));
     }
     codes[id.x * 32u + u32(word)] = out;
@@ -311,17 +314,102 @@ struct Pair { best: i32, first: u32, second: u32, none: u32 }
 /** De a cuántos puntos seguidos se descartan juntos al comparar dos fotos. */
 const BUNCH = 16;
 /**
+ * Los `limit` puntos más fuertes, bien repartidos por la foto, como spread de align-features.js pero sin hacer un objeto de cada uno:
+ * son miles por foto, y este hilo atiende a todos. `ints` y `floats` son la misma lista, de a 8 números por punto. Da sus lugares.
+ */
+export function strongest(ints, floats, n, width, height, limit) {
+  const [nx, ny] = [12, 9];
+  const bits = new Uint32Array(floats.buffer, floats.byteOffset, n * 8);
+  // El más fuerte primero: en un solo número van la fuerza, que en bits se ordena igual, y el lugar.
+  const keys = new Float64Array(n);
+  for (let i = 0; i < n; i += 1) keys[i] = (4294967295 - bits[i * 8 + 6]) * ROOM + i;
+  keys.sort();
+  const order = Uint32Array.from(keys, (k) => k % ROOM);
+  // La tarjeta los apunta en cualquier orden: entre los igual de fuertes manda el sitio, para que salga lo mismo cada vez.
+  const before = (p, q) => ints[p * 8 + 2] - ints[q * 8 + 2] || ints[p * 8 + 1] - ints[q * 8 + 1] || ints[p * 8] - ints[q * 8];
+  for (let i = 1; i < n; i += 1) {
+    for (let k = i; k > 0 && bits[order[k] * 8 + 6] === bits[order[k - 1] * 8 + 6] && before(order[k], order[k - 1]) < 0; k -= 1) [order[k], order[k - 1]] = [order[k - 1], order[k]];
+  }
+  const box = new Uint8Array(n);
+  const count = new Uint32Array(nx * ny);
+  for (let i = 0; i < n; i += 1) {
+    const scale = 2 ** (ints[i * 8 + 2] >> 2);
+    const x = (ints[i * 8] + floats[i * 8 + 3]) * scale + 0.5;
+    const y = (ints[i * 8 + 1] + floats[i * 8 + 4]) * scale + 0.5;
+    box[i] = Math.min(ny - 1, Math.floor((y / height) * ny)) * nx + Math.min(nx - 1, Math.floor((x / width) * nx));
+    count[box[i]] += 1;
+  }
+  // A cada zona le toca lo mismo, y lo que no usan las vacías se lo reparten las demás.
+  const from = new Int32Array(nx * ny).fill(-1);
+  const room = new Uint32Array(nx * ny);
+  let total = 0;
+  Array.from(count, (_, b) => b).sort((a, b) => count[a] - count[b]).forEach((b, i) => {
+    room[b] = Math.min(count[b], Math.max(0, Math.ceil((limit - total) / (nx * ny - i))));
+    from[b] = total;
+    total += room[b];
+  });
+  const out = new Uint32Array(total);
+  const put = new Uint32Array(nx * ny);
+  for (const i of order) if (put[box[i]] < room[box[i]]) out[from[box[i]] + put[box[i]]++] = i;
+  return out;
+}
+
+/**
+ * Los puntos de una foto, de lo que da la tarjeta: {count, x, y, size, angle, code}, como findFeatures. Uno puede salir dos veces, con
+ * dos giros.
+ */
+export function gathered({ x, y, size, signs }) {
+  const m = x.length;
+  const [counts, angles, code] = [new Uint32Array(signs, 0, m * 4), new Float32Array(signs, 0, m * 4), new Uint8Array(signs, m * 16)];
+  let count = 0;
+  for (let i = 0; i < m; i += 1) count += counts[i * 4];
+  const out = { count, x: new Float32Array(count), y: new Float32Array(count), size: new Float32Array(count), angle: new Float32Array(count), code: new Uint8Array(count * 128) };
+  for (let i = 0, at = 0; i < m; i += 1) {
+    for (let t = 0; t < counts[i * 4]; t += 1, at += 1) {
+      out.x[at] = x[i];
+      out.y[at] = y[i];
+      out.size[at] = size[i];
+      out.angle[at] = angles[i * 4 + 1 + t];
+      out.code.set(code.subarray((i * 2 + t) * 128, (i * 2 + t + 1) * 128), at * 128);
+    }
+  }
+  return out;
+}
+
+/** Los puntos de una foto como los guarda la tarjeta (keep). */
+export function packed(features) {
+  const { count, x, y, size, angle, code } = features;
+  const spots = new Float32Array(count * 4);
+  for (let i = 0; i < count; i += 1) {
+    spots[i * 4] = x[i];
+    spots[i * 4 + 1] = y[i];
+    spots[i * 4 + 2] = size[i];
+    spots[i * 4 + 3] = angle[i];
+  }
+  return { count, spots, code: code.length === count * 128 ? code : code.slice(0, count * 128), bunches: bunchesOf(features) };
+}
+
+/**
  * Dónde queda cada montón de BUNCH puntos seguidos: su centro, lo que hay hasta el más lejano (con un poco de más, por el redondeo) y el
  * tamaño del menor y del mayor. De a 8 números, como los lee la tarjeta.
  */
 export function bunchesOf({ count, x, y, size }) {
   const out = new Float32Array(Math.ceil(count / BUNCH) * 8);
   for (let from = 0, at = 0; from < count; from += BUNCH, at += 8) {
-    const [xs, ys, sizes] = [x, y, size].map((list) => list.subarray(from, Math.min(count, from + BUNCH)));
-    const middle = (list) => (Math.min(...list) + Math.max(...list)) / 2;
-    const [u, v] = [middle(xs), middle(ys)];
-    const reach = xs.reduce((most, px, i) => Math.max(most, Math.hypot(px - u, ys[i] - v)), 0);
-    out.set([u, v, reach * 1.001 + 0.5, Math.min(...sizes), Math.max(...sizes)], at);
+    const to = Math.min(count, from + BUNCH);
+    let [x0, x1, y0, y1, small, large] = [Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity];
+    for (let i = from; i < to; i += 1) {
+      x0 = Math.min(x0, x[i]);
+      x1 = Math.max(x1, x[i]);
+      y0 = Math.min(y0, y[i]);
+      y1 = Math.max(y1, y[i]);
+      small = Math.min(small, size[i]);
+      large = Math.max(large, size[i]);
+    }
+    const [u, v] = [(x0 + x1) / 2, (y0 + y1) / 2];
+    let reach = 0;
+    for (let i = from; i < to; i += 1) reach = Math.max(reach, Math.hypot(x[i] - u, y[i] - v));
+    out.set([u, v, reach * 1.001 + 0.5, small, large], at);
   }
   return out;
 }
@@ -497,10 +585,10 @@ function seats(list) {
 
 /**
  * Abre la tarjeta gráfica, o da null si no hay. Lo que da:
- * - find(gris, ancho, alto, {limit}): los puntos de la foto, como findFeatures. warped(gris, ancho, alto, warp, {limit}): los de su
+ * - find(gris, ancho, alto, {limit}): los puntos de la foto, para `gathered`. warped(gris, ancho, alto, warp, {limit}): los de su
  *   vista desde arriba, con el `warp` de lookDown.
  * - lookAlikes(a, b): como el de align-locate.js.
- * - keep(clave, puntos): los deja en la tarjeta para match(clave, clave, {a, b, band, low, high, turn}), que da {go, back}.
+ * - keep(clave, packed(puntos)): los deja en la tarjeta para match(clave, clave, {a, b, band, low, high, turn}), que da {go, back}.
  * - drop(): los suelta. close().
  */
 export async function openFinder(gpu = globalThis.navigator?.gpu) {
@@ -622,31 +710,36 @@ export async function openFinder(gpu = globalThis.navigator?.gpu) {
     });
     pass.end();
     device.queue.submit([encoder.finish()]);
-    const [total] = new Uint32Array(await read("count", [[found, 16]]));
-    const n = Math.min(total, ROOM);
-    if (!n) return { count: 0, x: new Float32Array(0), y: new Float32Array(0), size: new Float32Array(0), angle: new Float32Array(0), code: new Uint8Array(0) };
-    const raw = (await read("list", [[found, 16 + n * 32]])).slice(16);
-    const [ints, floats] = [new Int32Array(raw), new Float32Array(raw)];
-    const all = Array.from({ length: n }, (_, i) => {
-      const at = i * 8;
-      const [x, y, place] = [ints[at], ints[at + 1], ints[at + 2]];
-      const [ox, oy, os, strength] = [floats[at + 3], floats[at + 4], floats[at + 5], floats[at + 6]];
-      const [octave, layer] = [place >> 2, place & 3];
-      const scale = 2 ** octave;
-      return { x, y, layer, octave, ox, oy, os, strength, sigma: SIGMA * step ** (layer + os), X: (x + ox) * scale + 0.5, Y: (y + oy) * scale + 0.5 };
-    });
-    // La tarjeta los apunta en cualquier orden: en el de siempre, el resultado es el mismo cada vez.
-    all.sort((p, q) => p.octave - q.octave || p.layer - q.layer || p.y - q.y || p.x - q.x || p.strength - q.strength);
-    const points = spread(all, width, height, limit);
-    const m = points.length;
+    // Casi siempre caben en lo que se trae de una vez: preguntar primero cuántos son es otra vuelta a la tarjeta.
+    let list = await read("list", [[found, 16 + USUAL * 32]]);
+    const n = Math.min(new Uint32Array(list, 0, 1)[0], ROOM);
+    if (!n) return { x: new Float32Array(0), y: new Float32Array(0), size: new Float32Array(0), signs: new ArrayBuffer(0) };
+    if (n > USUAL) list = await read("list", [[found, 16 + n * 32]]);
+    const [ints, floats] = [new Int32Array(list, 16, n * 8), new Float32Array(list, 16, n * 8)];
+    const chosen = strongest(ints, floats, n, width, height, limit);
+    const m = chosen.length;
     const spots = buffer("spots", m * 32, STORAGE | COPY_DST);
     const told = new ArrayBuffer(m * 32);
     const [si, sf] = [new Int32Array(told), new Float32Array(told)];
-    points.forEach((p, i) => {
-      const o = octaves[p.octave];
-      si.set([p.x, p.y, o.from + p.layer * o.w * o.h, o.w, o.h], i * 8);
-      sf.set([p.sigma, p.ox, p.oy], i * 8 + 5);
-    });
+    const [x, y, size] = [new Float32Array(m), new Float32Array(m), new Float32Array(m)];
+    for (let i = 0; i < m; i += 1) {
+      const at = chosen[i] * 8;
+      const [px, py, place, ox, oy] = [ints[at], ints[at + 1], ints[at + 2], floats[at + 3], floats[at + 4]];
+      const o = octaves[place >> 2];
+      const scale = 2 ** (place >> 2);
+      const sigma = SIGMA * step ** ((place & 3) + floats[at + 5]);
+      si[i * 8] = px;
+      si[i * 8 + 1] = py;
+      si[i * 8 + 2] = o.from + (place & 3) * o.w * o.h;
+      si[i * 8 + 3] = o.w;
+      si[i * 8 + 4] = o.h;
+      sf[i * 8 + 5] = sigma;
+      sf[i * 8 + 6] = ox;
+      sf[i * 8 + 7] = oy;
+      x[i] = (px + ox) * scale + 0.5;
+      y[i] = (py + oy) * scale + 0.5;
+      size[i] = sigma * scale;
+    }
     device.queue.writeBuffer(spots, 0, told);
     const many = buffer("many", 16, UNIFORM | COPY_DST);
     device.queue.writeBuffer(many, 0, Uint32Array.of(m, 0, 0, 0));
@@ -659,25 +752,10 @@ export async function openFinder(gpu = globalThis.navigator?.gpu) {
     go.dispatchWorkgroups(Math.ceil(m / 16));
     go.setPipeline(signs.write);
     go.setBindGroup(0, group(signs.write, many, image, spots, sign, codes));
-    go.dispatchWorkgroups(Math.ceil(m / 8));
+    go.dispatchWorkgroups(Math.ceil(m / 4));
     go.end();
     device.queue.submit([second.finish()]);
-    const back = await read("signs", [[sign, m * 16], [codes, m * 256]]);
-    const [counts, angles, code] = [new Uint32Array(back, 0, m * 4), new Float32Array(back, 0, m * 4), new Uint8Array(back, m * 16)];
-    let count = 0;
-    for (let i = 0; i < m; i += 1) count += counts[i * 4];
-    const out = { count, x: new Float32Array(count), y: new Float32Array(count), size: new Float32Array(count), angle: new Float32Array(count), code: new Uint8Array(count * 128) };
-    let at = 0;
-    points.forEach((p, i) => {
-      for (let t = 0; t < counts[i * 4]; t += 1, at += 1) {
-        out.x[at] = p.X;
-        out.y[at] = p.Y;
-        out.size[at] = p.sigma * 2 ** p.octave;
-        out.angle[at] = angles[i * 4 + 1 + t];
-        out.code.set(code.subarray((i * 2 + t) * 128, (i * 2 + t + 1) * 128), at * 128);
-      }
-    });
-    return out;
+    return { x, y, size, signs: await read("signs", [[sign, m * 16], [codes, m * 256]]) };
   }
 
   async function resemble({ buffer, read }, a, b, ratio) {
@@ -709,22 +787,14 @@ export async function openFinder(gpu = globalThis.navigator?.gpu) {
   }
 
   const held = new Map();
-  function keep(key, features) {
-    const { count, x, y, size, angle, code } = features;
-    const flat = new Float32Array(count * 4);
-    for (let i = 0; i < count; i += 1) {
-      flat[i * 4] = x[i];
-      flat[i * 4 + 1] = y[i];
-      flat[i * 4 + 2] = size[i];
-      flat[i * 4 + 3] = angle[i];
-    }
-    const groups = bunchesOf(features);
-    const [spots, codes, bunches] = [count * 16, count * 128, groups.byteLength].map((size) => block(size, STORAGE | COPY_DST));
-    device.queue.writeBuffer(spots, 0, flat);
-    device.queue.writeBuffer(codes, 0, code, 0, count * 128);
-    device.queue.writeBuffer(bunches, 0, groups);
+  function keep(key, { count, spots, code, bunches }) {
+    const list = [spots, code, bunches].map((data) => {
+      const to = block(data.byteLength, STORAGE | COPY_DST);
+      device.queue.writeBuffer(to, 0, data);
+      return to;
+    });
     for (const old of held.get(key)?.list ?? []) old.destroy();
-    held.set(key, { count, list: [spots, codes, bunches] });
+    held.set(key, { count, list });
   }
 
   async function pair({ buffer, read }, one, two, { a, b, band, low, high, turn: angle, ratio = 0.85 }) {

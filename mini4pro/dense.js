@@ -1,6 +1,6 @@
 // Las cuentas del modelo 3D denso que no necesitan la tarjeta gráfica: con qué vecinas se compara cada foto y entre qué
 // distancias se busca.
-import { components, dilate, erode, fillHoles } from "./grid.js?v=20261229d";
+import { components, dilate, erode, fillHoles } from "./grid.js?v=20261229g";
 
 /**
  * Las mejores vecinas de cada foto: las que ven los mismos puntos desde un ángulo que deja medir bien (ni casi desde el mismo sitio,
@@ -57,6 +57,53 @@ export function rangesOf(poses, { points, start, photo }) {
     return [Math.max(0.8, list[Math.floor(list.length * 0.003)] * 0.6), list[Math.floor(list.length * 0.99)] * 1.3, list[list.length >> 1]];
   });
 }
+
+/**
+ * Cuánto se corre lo que ve cada foto porque el dron avanzaba mientras se leía (ver align.js), para deshacerlo al enderezarla:
+ * [lo que avanzó en toda la lectura, a la derecha, abajo y al frente de la foto (m), 0, y el plano de lo que tiene delante (1 entre
+ * la distancia, según el rayo x, y, 1), 0]. Con un plano basta: un techo a 5 m del suelo queda a 2 mm de su sitio.
+ */
+export function slidesOf(poses, cameras, { points, start, photo }) {
+  const sums = poses.map(() => new Float64Array(9));
+  for (let p = 0; p + 1 < start.length; p += 1) {
+    for (let o = start[p]; o < start[p + 1]; o += 1) {
+      const i = photo[o];
+      if (!cameras[i].speed || !cameras[i].lens[7]) continue;
+      const { R, C } = poses[i];
+      const [dx, dy, dz] = [points[p * 3] - C[0], points[p * 3 + 1] - C[1], points[p * 3 + 2] - C[2]];
+      const near = 1 / (R[6] * dx + R[7] * dy + R[8] * dz);
+      if (!(near > 0)) continue;
+      const [x, y] = [(R[0] * dx + R[1] * dy + R[2] * dz) * near, (R[3] * dx + R[4] * dy + R[5] * dz) * near];
+      [x * x, x * y, x, y * y, y, 1, x * near, y * near, near].forEach((v, k) => (sums[i][k] += v));
+    }
+  }
+  return poses.map(({ R }, i) => {
+    const out = new Float32Array(8);
+    const [xx, xy, x, yy, y, n, xz, yz, z] = sums[i];
+    if (n < 20) return out;
+    const { speed, lens } = cameras[i];
+    for (let k = 0; k < 3; k += 1) out[k] = (R[k * 3] * speed[0] + R[k * 3 + 1] * speed[1] + R[k * 3 + 2] * speed[2]) * lens[7];
+    // El plano que mejor pasa por esos puntos.
+    const [a, b, c, d, e] = [xx - (x * x) / n, xy - (x * y) / n, yy - (y * y) / n, xz - (x * z) / n, yz - (y * z) / n];
+    const det = a * c - b * b;
+    const flat = det > 1e-9 * a * c;
+    out[4] = flat ? (d * c - b * e) / det : 0;
+    out[5] = flat ? (a * e - b * d) / det : 0;
+    out[6] = (z - out[4] * x - out[5] * y) / n;
+    return out;
+  });
+}
+
+/**
+ * En WGSL: el rayo por donde se vio de verdad lo que está en el rayo `q` de la foto enderezada. `slide`: lo de slidesOf; `at` y
+ * `tall`: el centro y el alto de la foto en rayos.
+ */
+export const SLID = /* wgsl */ `
+fn slid(q: vec2f, move_: vec4f, plane: vec4f, at: f32, tall: f32) -> vec2f {
+  let late = clamp((q.y + at) / tall, 0.0, 1.0) - 0.5;
+  return q - (move_.xy - move_.z * q) * late * max(dot(plane.xyz, vec3f(q, 1.0)), 0.0);
+}
+`;
 
 /**
  * A qué tamaño se trabaja: la foto entera casi no mejora la malla, y muchas fotos no caben en la tarjeta. `distances`: lo lejos que

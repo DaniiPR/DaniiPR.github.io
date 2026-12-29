@@ -99,6 +99,17 @@ test("una verja con huecos se rellena hasta el piso; un cable no",()=>{
   near(fence[30*w+48],46,.01,'verja');near(cable[30*w+48],10,.01,'debajo del cable');
 });
 
+test("un poste se rellena hasta el piso; la punta de una hoja, no",()=>{
+  const [w,h,voxel]=[80,40,.05],top=new Float32Array(w*h).fill(10),stand=new Uint16Array(w*h).fill(3);
+  // Dos cosas de 10 cm de ancho a 5 m de alto: de una se midió casi todo lo que baja, y de la otra solo la punta.
+  for(const [x0,seen] of [[20,70],[60,4]])for(let y=20;y<22;y+=1)for(let x=x0;x<x0+2;x+=1){top[y*w+x]=110;stand[y*w+x]=seen;}
+  const {fill}=fillTop({top,w,h},voxel,null,null,stand);
+  near(fill[20*w+20],110,.01,'el poste');near(fill[20*w+60],10,.01,'debajo de la hoja');
+  // Lo bajo se rellena como siempre: ahí no hay cómo dar una sombra larga que no existe.
+  for(let y=20;y<22;y+=1)for(let x=60;x<62;x+=1)top[y*w+x]=26;
+  near(fillTop({top,w,h},voxel,null,null,stand).fill[20*w+60],26,.01,'lo bajo');
+});
+
 /** Un patio de 12 × 12 m con una caja de 3 × 3 × 2 m en medio. */
 function yard(){
   const side=(a,b,c,d)=>({position:Float32Array.from([a,b,c,d].flat()),index:Uint32Array.from([0,1,2,0,2,3])});

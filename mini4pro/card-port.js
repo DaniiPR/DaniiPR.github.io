@@ -1,4 +1,9 @@
-// Cómo se le pide trabajo por un puerto al hilo que tiene la tarjeta gráfica abierta (align-card.js).
+// Cómo se le pide trabajo por un puerto al hilo que tiene la tarjeta gráfica abierta (align-card.js). Ese hilo atiende a todos: lo que
+// se puede hacer antes o después lo hace el que pide, y las respuestas se entregan sin copiarlas.
+import { gathered, packed } from "./align-gpu.js?v=20261229g";
+
+/** La memoria de lo que se manda, para entregarla sin copiarla. */
+const buffersOf = (out) => [...new Set(Object.values(out ?? {}).map((v) => (v instanceof ArrayBuffer ? v : v?.buffer)).filter((b) => b instanceof ArrayBuffer))];
 
 /** Atiende un puerto: a cada {id, name, given} contesta {id, out} o {id, error}. */
 export function serve(port, opened) {
@@ -6,7 +11,8 @@ export function serve(port, opened) {
     try {
       const card = await opened;
       if (!card) throw new Error("No hay tarjeta gráfica.");
-      port.postMessage({ id, out: name === "open" ? true : await card[name](...given) });
+      const out = name === "open" ? true : await card[name](...given);
+      port.postMessage({ id, out }, buffersOf(out));
     } catch (error) {
       port.postMessage({ id, error: error?.message || String(error) });
     }
@@ -29,5 +35,11 @@ export function cardOver(port) {
       port.postMessage({ id: next, name, given });
       next += 1;
     });
-  return Object.fromEntries(["open", "find", "warped", "lookAlikes", "keep", "match", "drop"].map((name) => [name, ask(name)]));
+  const all = Object.fromEntries(["open", "find", "warped", "lookAlikes", "keep", "match", "drop"].map((name) => [name, ask(name)]));
+  return {
+    ...all,
+    find: async (...given) => gathered(await all.find(...given)),
+    warped: async (...given) => gathered(await all.warped(...given)),
+    keep: (key, features) => all.keep(key, packed(features)),
+  };
 }

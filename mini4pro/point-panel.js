@@ -1,5 +1,5 @@
 // «Fotos de un punto»: se toca el modelo y salen los recortes de las fotos que mejor lo ven. Al tocar uno, la foto entera, para acercarse.
-import { cropOf, photosSeeing, WIDE } from "./point-photos.js?v=20261229d";
+import { cropOf, photosSeeing, WIDE } from "./point-photos.js?v=20261229g";
 
 /** Cuántas fotos se abren a la vez: cada una de 48 MP ocupa como 200 MB abierta. */
 const TOGETHER = 3;

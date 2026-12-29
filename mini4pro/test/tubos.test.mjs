@@ -1,7 +1,7 @@
 // Los tubos del techo: encontrarlos en lo que ven las fotos, dejar el techo plano debajo y guardarlos aparte. node --test mini4pro/test/tubos.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CUT, CUTS, bareRoof, cutsOf, flattenUnder, lineMap, pipesFrom, probesOn, traceLines, tubesOf } from "../dense-pipes.js";
+import { CUT, CUTS, bareRoof, cutsOf, flattenUnder, lineMap, pipesFrom, probesOn, sunFrom, traceLines, tryLines, tubesOf } from "../dense-pipes.js";
 import { TUBES, readGlb, readModel, rejoined, withoutTubes, writeGlb } from "../glb.js";
 import { sizedGlb } from "../model-size.js";
 import { outlinesDxf } from "../roof-outline.js";
@@ -58,8 +58,15 @@ function lineOf({ long, angle = 0.4, from = [2, 3], roof, pipe = null, shadow = 
   return spots;
 }
 
+/** Los tubos de unas líneas, con los pasos de dense-pipes-worker.js. */
+function found(spots) {
+  const { few, runs } = tryLines(spots);
+  const sun = few.length ? sunFrom(few) : null;
+  return pipesFrom(runs(sun), spots, sun);
+}
+
 test("un tubo blanco en un techo blanco se reconoce por su lado oscuro y su sombra, con su largo y su grueso", () => {
-  const { pipes, sun } = pipesFrom(lineOf({ long: 3, roof: () => 0.8, pipe: { r: 0.0125, gap: 0, lit: 0.8, dim: 0.35 } }));
+  const { pipes, sun } = found(lineOf({ long: 3, roof: () => 0.8, pipe: { r: 0.0125, gap: 0, lit: 0.8, dim: 0.35 } }));
   assert.equal(pipes.length, 1);
   near(pipes[0].length, 3, 0.2, "largo");
   near(pipes[0].diameter, 0.025, 0.01, "grueso");
@@ -68,10 +75,21 @@ test("un tubo blanco en un techo blanco se reconoce por su lado oscuro y su somb
   for (const [x, y] of pipes[0].points) near(-(x - 2) * Math.sin(0.4) + (y - 3) * Math.cos(0.4), 0, 0.015, "eje");
 });
 
+test("con las líneas repartidas en varios montones salen los mismos tubos", () => {
+  const lines = [{ long: 3, roof: () => 0.8, pipe: { r: 0.0125, gap: 0, lit: 0.8, dim: 0.35 } }, { long: 2, roof: () => 0.8, pipe: { r: 0.02, gap: 0, lit: 0.8, dim: 0.35 } }];
+  const spots = () => lines.flatMap((line, i) => lineOf(line).map((s) => ({ ...s, line: i, x: s.x + i * 4 })));
+  const [whole, split] = [spots(), spots()];
+  const parts = [1, 0].map((i) => tryLines(split.filter((s) => s.line === i)));
+  const sun = sunFrom(parts.flatMap((part) => part.few).sort((a, b) => a.line - b.line));
+  const { pipes } = found(whole);
+  assert.equal(pipes.length, 2);
+  assert.deepEqual(pipesFrom(parts.flatMap((part) => part.runs(sun)), split, sun).pipes, pipes);
+});
+
 test("una grieta, una raya pintada o una sombra quieta no son un tubo", () => {
   const crack = (_, off) => (Math.abs(off) < 0.012 ? 0.3 : 0.8);
   const edge = (_, off) => (off < 0 ? 0.35 : 0.8);
-  for (const roof of [crack, edge]) assert.deepEqual(pipesFrom(lineOf({ long: 3, roof })).pipes, []);
+  for (const roof of [crack, edge]) assert.deepEqual(found(lineOf({ long: 3, roof })).pipes, []);
 });
 
 test("en un techo manchado también sale, aunque no haya sol", () => {
@@ -79,18 +97,18 @@ test("en un techo manchado también sale, aunque no haya sol", () => {
   const stains = Array.from({ length: 40 }, () => Array.from({ length: 60 }, () => 0.35 + 0.45 * next()));
   const roof = (at, off) => stains[Math.min(39, Math.floor(at / 0.12))][Math.floor((off + 0.16) / 0.0055) % 60];
   const pipe = { r: 0.0175, gap: 0, lit: 0.62, dim: 0.15 };
-  const { pipes } = pipesFrom(lineOf({ long: 3, roof, pipe, shadow: false }));
+  const { pipes } = found(lineOf({ long: 3, roof, pipe, shadow: false }));
   assert.equal(pipes.length, 1);
   near(pipes[0].length, 3, 0.4, "largo");
   near(pipes[0].diameter, 0.035, 0.012, "grueso");
-  assert.deepEqual(pipesFrom(lineOf({ long: 3, roof })).pipes, []);
+  assert.deepEqual(found(lineOf({ long: 3, roof })).pipes, []);
 });
 
 test("las costillas de un techo de metal no son tubos", () => {
   const pipe = { r: 0.0125, gap: 0, lit: 0.8, dim: 0.35 };
   const rib = (i) => lineOf({ long: 2, angle: 0, from: [2, 3 + 0.4 * i], roof: () => 0.8, pipe }).map((s) => ({ ...s, line: i }));
-  assert.equal(pipesFrom([rib(0), rib(1)].flat()).pipes.length, 2);
-  const { pipes } = pipesFrom([0, 1, 2, 3, 4].flatMap(rib));
+  assert.equal(found([rib(0), rib(1)].flat()).pipes.length, 2);
+  const { pipes } = found([0, 1, 2, 3, 4].flatMap(rib));
   // Las de las orillas no tienen otra a cada lado.
   assert.ok(pipes.length <= 2, String(pipes.length));
 });

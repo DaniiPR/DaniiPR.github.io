@@ -1,7 +1,7 @@
 // Retoques de una malla ya hecha, de las fotos o de Metashape: contar lo que tiene, quitar pedazos sueltos, cerrar huecos, alisar y
 // reducir. Trabaja con lo que da `readModel` (glb.js); las texturas se quedan como están. En metros, con la altura hacia arriba.
-import { neighbours } from "./dense-paint.js?v=20261229d";
-import { smoothMesh } from "./dense-smooth.js?v=20261229d";
+import { neighbours } from "./dense-paint.js?v=20261229g";
+import { smoothMesh } from "./dense-smooth.js?v=20261229g";
 
 /** El mismo número para los vértices que están en el mismo sitio: por las orillas de las fotos cada uno está varias veces. */
 export function weld(position) {

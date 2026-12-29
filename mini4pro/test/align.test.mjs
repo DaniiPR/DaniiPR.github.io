@@ -4,8 +4,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { findFeatures } from "../align-features.js";
 import { openFinder } from "../align-gpu.js";
-import { anglesOf, arrange, comparePhotos, comparePhotosWith, createShare, cutPoints, heightsOf, intersect, lookDown, mainGroup, pairsOf, poseOf, probesOf, project, reachOf, solve, trusted, unproject } from "../align.js";
+import { anglesOf, arrange, comparePhotos, comparePhotosWith, createShare, cutPoints, heightsOf, intersect, lookDown, longest, mainGroup, pairsOf, poseAtRow, poseOf, probesOf, project, projectMoving, reachOf, trusted, unproject } from "../align.js";
 import { landmarksOf, locate, planFit } from "../align-locate.js";
+import { solve } from "../solver.js";
 import { pyramids } from "../align-view.js";
 import { cardOver, serve } from "../card-port.js";
 import { camerasOf, isHidden, missingTargets, placeTargets, possibleTargets, toCamerasCsv, unplaced, whereIn } from "../gcp-align.js";
@@ -80,7 +81,7 @@ const camera = { width: WIDTH * 2, height: HEIGHT * 2 };
 
 test("resuelve sistemas de cualquier tamaño, también los que no caen justos en un bloque", () => {
   const random = dice(3);
-  for (const n of [1, 2, 47, 48, 49, 97, 130]) {
+  for (const n of [1, 2, 47, 48, 49, 97, 130, 201, 243, 340]) {
     const A = new Float64Array(n * n);
     const x = Float64Array.from({ length: n }, random);
     const b = new Float64Array(n);
@@ -90,6 +91,8 @@ test("resuelve sistemas de cualquier tamaño, también los que no caen justos en
     for (let i = 0; i < n; i += 1) assert.ok(Math.abs(b[i] - x[i]) < 1e-9, `${n}: ${b[i]} y no ${x[i]}`);
   }
   assert.equal(solve(Float64Array.from([-1]), new Float64Array(1), 1), false, "si no se puede, lo dice");
+  const flat = Float64Array.from({ length: 260 * 260 }, (_, i) => (i % 261 ? 0 : i === 261 * 200 ? -1 : 1));
+  assert.equal(solve(flat, new Float64Array(260), 260), false, "tampoco con muchas");
 });
 
 test("proyectar y volver da el mismo rayo, y lo que está muy de lado no cae dentro de la foto", () => {
@@ -378,6 +381,39 @@ test("el ajuste repartido entre varios hilos da lo mismo que en uno solo", async
   out.poses.forEach(({ C }, i) => assert.ok(Math.hypot(...[...C].map((v, k) => v - result.out.poses[i].C[k])) < 1e-6, `foto ${i}`));
 });
 
+test("si el dron avanzaba mientras se leía la foto, el ajuste mide cuánto tarda y lo corrige", async () => {
+  const random = dice(41);
+  const reading = 0.024;
+  const lens = [...LENS, reading];
+  // Va y viene, a 2.5 m/s.
+  const speeds = world.real.map((_, i) => [0.2, i % 2 ? -2.5 : 2.5, 0]);
+  const moving = world.real.map((pose, i) => ({ pose, lens, speed: speeds[i], tall: HEIGHT }));
+  const seen = world.seen.map((f, i) => {
+    const at = f.spots.map((s) => projectMoving(moving[i], world.spots[s].at));
+    return { spots: f.spots, count: f.count, x: Float32Array.from(at, (p) => p[0] + (random() - 0.5) * 0.4), y: Float32Array.from(at, (p) => p[1] + (random() - 0.5) * 0.4) };
+  });
+  const photos = world.photos.map((p, i) => ({ ...p, speed: speeds[i] }));
+  const out = await arrange({ photos, seen, pairs: result.pairs, model: "FC8482" });
+  assert.ok(Math.abs(out.lenses[0][7] - reading) < 0.0015, `lectura de ${(out.lenses[0][7] * 1000).toFixed(1)} ms`);
+  const blind = await arrange({ photos: world.photos, seen, pairs: result.pairs, model: "FC8482" });
+  assert.ok(out.error < 0.2 && blind.error > out.error * 1.3, `error de ${out.error} px, y ${blind.error} sin contarlo`);
+  // La fila del medio se leyó desde la pose; la última, medio recorrido después.
+  assert.deepEqual([...poseAtRow(moving[0], HEIGHT / 2).C], [...moving[0].pose.C]);
+  const last = poseAtRow(moving[0], HEIGHT).C;
+  assert.ok(Math.abs(last[1] - moving[0].pose.C[1] - 1.25 * reading) < 1e-12);
+});
+
+test("la foto que comparte pocos puntos también entra al ajuste", () => {
+  // Cuatro fotos comparten 500 puntos; la quinta, solo 20, y de a dos.
+  const tracks = [...Array.from({ length: 500 }, () => [0, 1, 2, 3]), ...Array.from({ length: 20 }, () => [3, 4])];
+  const start = Uint32Array.from([0, ...tracks.map((_, i) => tracks.slice(0, i + 1).flat().length)]);
+  const photo = Uint16Array.from(tracks.flat());
+  const all = { start, photo, feature: Uint32Array.from(photo, (_, i) => i) };
+  const seen = (out) => [0, 1, 2, 3, 4].map((k) => out.photo.filter((p) => p === k).length);
+  assert.deepEqual(seen(longest(all, 100, 5, 0)), [100, 100, 100, 100, 0]);
+  assert.deepEqual(seen(longest(all, 100, 5, 12)), [100, 100, 100, 112, 12]);
+});
+
 test("las partes del ajuste llevan todos los puntos, una sola vez y con trabajo parecido", () => {
   const random = dice(5);
   const start = [0];
@@ -411,13 +447,29 @@ test("con los parecidos de la tarjeta gráfica quedan los mismos pares", async (
 
 test("los hilos le piden cosas a la tarjeta por su puerto, y lo que falla no detiene lo demás", async () => {
   const [far, near] = [new MessageChannel(), new MessageChannel()];
-  const card = { find: async (n) => ({ count: n }), match: async () => { throw new Error("no cabe"); } };
+  // Tres puntos: el segundo con dos giros y el tercero con ninguno.
+  const raw = (n) => {
+    const signs = new ArrayBuffer(3 * 16 + 3 * 256);
+    [[1, 0.5, 0], [2, 1, 2], [0, 0, 0]].forEach(([count, a, b], i) => {
+      new Uint32Array(signs, i * 16, 1)[0] = count;
+      new Float32Array(signs, i * 16 + 4, 2).set([a, b]);
+      new Uint8Array(signs, 48 + i * 256, 256).fill(i * 2 + 1, 0, 128).fill(i * 2 + 2, 128);
+    });
+    return { x: Float32Array.of(n, 2, 3), y: Float32Array.of(4, 5, 6), size: Float32Array.of(7, 8, 9), signs };
+  };
+  let kept = null;
+  const card = { find: async (n) => raw(n), keep: async (key, what) => void (kept = { key, ...what }), match: async () => { throw new Error("no cabe"); } };
   serve(far.port1, Promise.resolve(card));
   serve(near.port1, Promise.resolve(null));
   const one = cardOver(far.port2);
   const none = cardOver(near.port2);
   assert.equal(await one.open(), true);
-  assert.deepEqual(await Promise.all([one.find(3), one.match().catch((e) => e.message), one.find(5)]), [{ count: 3 }, "no cabe", { count: 5 }]);
+  const [three, wrong, five] = await Promise.all([one.find(3), one.match().catch((e) => e.message), one.find(5)]);
+  assert.equal(wrong, "no cabe");
+  assert.deepEqual([three.count, [...three.x], [...three.y], [...three.size], [...three.angle]], [3, [3, 2, 2], [4, 5, 5], [7, 8, 8], [0.5, 1, 2]]);
+  assert.deepEqual([three.code[0], three.code[128], three.code[256], three.code.length, five.x[0]], [1, 3, 4, 384, 5]);
+  await one.keep("a", three);
+  assert.deepEqual([kept.key, kept.count, [...kept.spots.subarray(4, 8)], kept.code.length, kept.bunches.length], ["a", 3, [2, 5, 8, 1], 384, 8]);
   await assert.rejects(none.open(), /No hay tarjeta/);
   for (const { port1, port2 } of [far, near]) for (const port of [port1, port2]) port.close();
   assert.equal(await openFinder(null), null);

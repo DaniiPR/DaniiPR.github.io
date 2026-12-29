@@ -1,5 +1,7 @@
 // A qué distancia está cada píxel de una foto, comparándola con sus vecinas en la tarjeta gráfica (WebGPU). Prueba planos
 // pequeños en cada píxel y se queda con el que hace que todas las fotos se vean iguales ahí (PatchMatch).
+import { SLID } from "./dense.js?v=20261229g";
+import { PHOTO, photoOnCard } from "./photo-texture.js?v=20261229g";
 
 /** Fotos vecinas con las que se compara cada una. */
 export const VIEWS = 8;
@@ -30,15 +32,19 @@ const STEREO = COMMON + /* wgsl */ `
 @group(0) @binding(3) var<storage, read_write> planes: array<vec4f>;
 @group(0) @binding(4) var<storage, read_write> costs: array<f32>;
 @group(0) @binding(5) var<storage, read_write> before: array<vec4f>;
+// Las vecinas que mejor ven cada píxel, una por bit.
+@group(0) @binding(6) var<storage, read_write> chosen: array<u32>;
 
+const ALL = 0xffffffffu;
 const SIDE = 6;
 const STEP = 2;
 const N = SIDE * SIDE;
 var<private> mine: array<f32, N>;
 var<private> weight: array<f32, N>;
-var<private> total: f32;
-var<private> mean: f32;
-var<private> spread: f32;
+// Lo mismo con todas las muestras (x) y con la mitad (y).
+var<private> total: vec2f;
+var<private> mean: vec2f;
+var<private> spread: vec2f;
 var<private> state: u32;
 
 fn random() -> f32 {
@@ -55,33 +61,45 @@ fn look(p: vec2f, layer: i32) -> f32 {
 fn prepare(p: vec2i) {
   let center = vec2f(p) + 0.5;
   let here = look(center, 0);
-  total = 0.0;
-  mean = 0.0;
-  var square = 0.0;
+  total = vec2f(0.0);
+  mean = vec2f(0.0);
+  var square = vec2f(0.0);
   for (var i = 0; i < N; i++) {
     let d = vec2f(f32(i % SIDE), f32(i / SIDE)) * f32(STEP) - f32(STEP * (SIDE - 1)) * 0.5;
     let v = look(center + d, 0);
     let w = exp(-abs(v - here) / 18.0 - dot(d, d) / 60.0);
     mine[i] = v;
     weight[i] = w;
-    total += w;
-    mean += w * v;
-    square += w * v * v;
+    let both = vec2f(w, select(0.0, w, ((i % SIDE + i / SIDE) & 1) == 0));
+    total += both;
+    mean += both * v;
+    square += both * v * v;
   }
   mean /= total;
   spread = square / total - mean * mean;
 }
 
-/** De 0 (idénticas) a 2: el promedio de las tres vecinas que mejor casan, porque a las otras algo les puede tapar la vista. */
-fn compare(p: vec2i, plane: vec4f) -> f32 {
+/** Las cuatro vecinas que mejor casaron en el último compare. */
+var<private> four: u32;
+
+/**
+ * De 0 (idénticas) a 2: el promedio de las tres vecinas que mejor casan, porque a las otras algo les puede tapar la vista. Solo mira
+ * las que están en los bits de \`among\`. Con \`part\` = 1 usa una muestra sí y otra no, como un tablero: para probar basta.
+ */
+fn compare(p: vec2i, plane: vec4f, among: u32, part: i32) -> f32 {
   let r0 = ray(p);
   let slope = dot(plane.xyz, r0);
   if (slope > -0.05 || plane.w < job.near || plane.w > job.far) { return 2.0; }
   let away = plane.w * slope;
   let corner = r0 + vec3f(vec2f(-f32(STEP * (SIDE - 1)) * 0.5 / job.focal), 0.0);
   let step = f32(STEP) / job.focal;
-  var best = vec3f(2.0);
-  for (var k = 0u; k < job.count; k++) {
+  let many = select(N, N / 2, part == 1);
+  var best = vec4f(2.0);
+  var who = vec4u(31u);
+  var left = among & ((1u << job.count) - 1u);
+  while (left != 0u) {
+    let k = firstTrailingBit(left);
+    left &= left - 1u;
     let v = job.views[k];
     let t = vec3f(v.a.w, v.b.w, v.c.w) / away;
     let turn = mat3x3f(vec3f(v.a.x, v.b.x, v.c.x), vec3f(v.a.y, v.b.y, v.c.y), vec3f(v.a.z, v.b.z, v.c.z));
@@ -96,7 +114,8 @@ fn compare(p: vec2i, plane: vec4f) -> f32 {
     var sum = 0.0;
     var square = 0.0;
     var both = 0.0;
-    for (var i = 0; i < N; i++) {
+    for (var n = 0; n < many; n++) {
+      let i = select(n, 2 * n + ((n / (SIDE / 2)) & 1), part == 1);
       let q = from0 + dx * f32(i % SIDE) + dy * f32(i / SIDE);
       let s = look(q.xy / q.z * job.focal + half, i32(k) + 1);
       let w = weight[i];
@@ -104,16 +123,18 @@ fn compare(p: vec2i, plane: vec4f) -> f32 {
       square += w * s * s;
       both += w * s * mine[i];
     }
-    sum /= total;
-    let other = square / total - sum * sum;
-    let joint = both / total - sum * mean;
+    sum /= total[part];
+    let other = square / total[part] - sum * sum;
+    let joint = both / total[part] - sum * mean[part];
     // Un poco de ruido supuesto: donde no hay nada que ver, ningún plano parece perfecto.
-    let e = clamp(1.0 - joint / sqrt((spread + job.grain) * (other + job.grain)), 0.0, 2.0);
-    if (e < best.x) { best = vec3f(e, best.xy); }
-    else if (e < best.y) { best = vec3f(best.x, e, best.y); }
-    else if (e < best.z) { best.z = e; }
+    let e = clamp(1.0 - joint / sqrt((spread[part] + job.grain) * (other + job.grain)), 0.0, 2.0);
+    if (e < best.x) { best = vec4f(e, best.xyz); who = vec4u(k, who.xyz); }
+    else if (e < best.y) { best = vec4f(best.x, e, best.yz); who = vec4u(who.x, k, who.yz); }
+    else if (e < best.z) { best = vec4f(best.xy, e, best.z); who = vec4u(who.xy, k, who.z); }
+    else if (e < best.w) { best.w = e; who.w = k; }
   }
-  return dot(best, vec3f(0.4, 0.35, 0.25));
+  four = (1u << who.x) | (1u << who.y) | (1u << who.z) | (1u << who.w);
+  return dot(best.xyz, vec3f(0.4, 0.35, 0.25));
 }
 
 fn facing(n: vec3f, r: vec3f) -> vec3f {
@@ -137,7 +158,8 @@ fn start(@builtin(global_invocation_id) id: vec3u) {
   prepare(p);
   let plane = anyPlane(p);
   planes[at] = plane;
-  costs[at] = compare(p, plane);
+  costs[at] = compare(p, plane, ALL, 0);
+  chosen[at] = four;
 }
 
 /** Pasa los planos de la copia chica a la del doble de tamaño. */
@@ -153,10 +175,12 @@ fn enlarge(@builtin(global_invocation_id) id: vec3u) {
   prepare(p);
   let plane = vec4f(old.xyz, clamp(old.w * dot(old.xyz, center) / dot(old.xyz, ray(p)), job.near, job.far));
   planes[at] = plane;
-  costs[at] = compare(p, plane);
+  costs[at] = compare(p, plane, ALL, 0);
+  chosen[at] = four;
 }
 
-const AROUND = array<vec2i, 8>(vec2i(1, 0), vec2i(-1, 0), vec2i(0, 1), vec2i(0, -1), vec2i(5, 0), vec2i(-5, 0), vec2i(0, 5), vec2i(0, -5));
+/** De qué vecinos se prueba el plano: a cada uno de los cuatro lados, el que mejor casó de estos seis. */
+const AROUND = array<vec2i, 6>(vec2i(1, 0), vec2i(3, 0), vec2i(5, 0), vec2i(2, 1), vec2i(2, -1), vec2i(9, 0));
 
 /** Una vuelta para la mitad de los píxeles, como las casillas de un color en un tablero: prueba lo de sus vecinos y cambios al azar. */
 @compute @workgroup_size(8, 8)
@@ -168,29 +192,48 @@ fn improve(@builtin(global_invocation_id) id: vec3u) {
   prepare(p);
   let r = ray(p);
   var plane = planes[at];
-  var cost = costs[at];
-  for (var i = 0; i < 8; i++) {
-    let q = p + AROUND[i];
-    if (any(q < vec2i(0)) || any(q >= job.size)) { continue; }
-    let other = planes[q.y * job.size.x + q.x];
+  var mask = chosen[at];
+  var cost = compare(p, plane, mask, 1);
+  for (var side = 0; side < 4; side++) {
+    // Ver cuánto le salió a cada uno no cuesta casi nada; probar su plano, sí.
+    var o = -1;
+    var q = p;
+    var least = 9.0;
+    for (var i = 0; i < 6; i++) {
+      let d = select(AROUND[i], AROUND[i].yx, side > 1) * select(1, -1, (side & 1) == 1);
+      let s = p + d;
+      if (any(s < vec2i(0)) || any(s >= job.size)) { continue; }
+      let c = costs[s.y * job.size.x + s.x];
+      if (c < least) { least = c; o = s.y * job.size.x + s.x; q = s; }
+    }
+    if (o < 0) { continue; }
+    let other = planes[o];
     let z = other.w * dot(other.xyz, ray(q)) / dot(other.xyz, r);
     let test = vec4f(other.xyz, z);
-    let e = compare(p, test);
-    if (e < cost) { cost = e; plane = test; }
+    // Con las vecinas que le sirvieron a ese píxel basta para saber si su plano también vale aquí.
+    let e = compare(p, test, chosen[o], 1);
+    if (e < cost) { cost = e; plane = test; mask = chosen[o]; }
   }
   for (var i = 0; i < 4; i++) {
     var test = plane;
     let reach = 0.03 * pow(0.3, f32(i));
     if (i != 2) { test.w = plane.w * (1.0 + (random() - 0.5) * reach); }
     if (i != 1) { test = vec4f(facing(plane.xyz + (vec3f(random(), random(), random()) - 0.5) * reach * 20.0, r), test.w); }
-    let e = compare(p, test);
+    let e = compare(p, test, mask, 1);
     if (e < cost) { cost = e; plane = test; }
   }
-  let fresh = anyPlane(p);
-  let e = compare(p, fresh);
-  if (e < cost) { cost = e; plane = fresh; }
+  if (job.level > 0.5) {
+    let fresh = anyPlane(p);
+    let e = compare(p, fresh, ALL, 1);
+    if (e < cost) { cost = e; plane = fresh; }
+  }
+  if (all(plane == planes[at])) { return; }
+  // El que ganó con la mitad de las muestras se queda si también gana con todas, y contra todas las vecinas.
+  let sure = compare(p, plane, ALL, 0);
+  if (sure >= costs[at]) { return; }
+  costs[at] = sure;
+  chosen[at] = four;
   planes[at] = plane;
-  costs[at] = cost;
 }
 `;
 
@@ -303,6 +346,20 @@ fn trim(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
+/** Una distancia de cada tantas, para no traer la foto entera. */
+const PICK = /* wgsl */ `
+@group(0) @binding(0) var<uniform> job: vec4i;
+@group(0) @binding(1) var depths: texture_2d<u32>;
+@group(0) @binding(2) var<storage, read_write> out: array<u32>;
+
+@compute @workgroup_size(8, 8)
+fn pick(@builtin(global_invocation_id) id: vec3u) {
+  let p = vec2i(id.xy);
+  if (any(p >= job.xy)) { return; }
+  out[p.y * job.x + p.x] = textureLoad(depths, p * job.z + job.z / 2, 0).r;
+}
+`;
+
 /** Lado de un bloque del volumen, en celdas. */
 export const BRICK = 64;
 /** Bloques que se llenan a la vez: dos arreglos de 64 MB. Cualquier tarjeta acepta hasta 128 MB en uno solo. */
@@ -401,18 +458,20 @@ fn squeeze(@builtin(global_invocation_id) id: vec3u) {
 const TINY = 4;
 
 /** Endereza la foto (le quita la curva del lente) y la reduce, y hace las copias más chicas. */
-const FLATTEN = /* wgsl */ `
-struct Lens { size: vec2f, focal: f32, k1: f32, f: f32, cx: f32, cy: f32, k2: f32, p1: f32, p2: f32, w: f32, h: f32 }
+const FLATTEN = /* wgsl */ `${SLID}${PHOTO}
+struct Lens { size: vec2f, focal: f32, k1: f32, f: f32, cx: f32, cy: f32, k2: f32, p1: f32, p2: f32, w: f32, h: f32, slide: vec4f, plane: vec4f, planar: f32 }
 @group(0) @binding(0) var<uniform> lens: Lens;
 @group(0) @binding(1) var photo: texture_2d<f32>;
 @group(0) @binding(2) var smooth_: sampler;
+@group(0) @binding(3) var blue: texture_2d<f32>;
+@group(0) @binding(4) var red: texture_2d<f32>;
 
 @vertex fn whole(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   return vec4f(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1), 0.0, 1.0);
 }
 
 fn tone(p: vec2f) -> f32 {
-  let q = (p - 0.5 * lens.size) / lens.focal;
+  let q = slid((p - 0.5 * lens.size) / lens.focal, lens.slide, lens.plane, lens.cy / lens.f, lens.h / lens.f);
   let r = dot(q, q);
   let d = 1.0 + r * (lens.k1 + r * lens.k2);
   let x = q.x * d + 2.0 * lens.p1 * q.x * q.y + lens.p2 * (r + 2.0 * q.x * q.x);
@@ -420,7 +479,7 @@ fn tone(p: vec2f) -> f32 {
   let at = vec2f((x * lens.f + lens.cx) / lens.w, (y * lens.f + lens.cy) / lens.h);
   // Lo que la cámara no alcanzó a ver queda negro parejo, que no casa con nada.
   if (any(at < vec2f(0.0)) || any(at > vec2f(1.0))) { return 0.0; }
-  return dot(textureSampleLevel(photo, smooth_, at, 0.0).rgb, vec3f(0.299, 0.587, 0.114));
+  return grayOf(photo, smooth_, at, lens.planar);
 }
 
 @fragment fn flatten(@builtin(position) p: vec4f) -> @location(0) vec4f {
@@ -433,13 +492,13 @@ fn tone(p: vec2f) -> f32 {
 @fragment fn shrink(@builtin(position) p: vec4f) -> @location(0) vec4f {
   var sum = vec4f(0.0);
   for (var i = 0; i < 64; i++) {
-    let q = ((p.xy + (vec2f(f32(i % 8), f32(i / 8)) - 3.5) / 8.0) * ${TINY}.0 - 0.5 * lens.size) / lens.focal;
+    let q = slid(((p.xy + (vec2f(f32(i % 8), f32(i / 8)) - 3.5) / 8.0) * ${TINY}.0 - 0.5 * lens.size) / lens.focal, lens.slide, lens.plane, lens.cy / lens.f, lens.h / lens.f);
     let r = dot(q, q);
     let d = 1.0 + r * (lens.k1 + r * lens.k2);
     let x = q.x * d + 2.0 * lens.p1 * q.x * q.y + lens.p2 * (r + 2.0 * q.x * q.x);
     let y = q.y * d + lens.p1 * (r + 2.0 * q.y * q.y) + 2.0 * lens.p2 * q.x * q.y;
     let at = vec2f((x * lens.f + lens.cx) / lens.w, (y * lens.f + lens.cy) / lens.h);
-    if (all(at > vec2f(0.0)) && all(at < vec2f(1.0))) { sum += vec4f(textureSampleLevel(photo, smooth_, at, 0.0).rgb, 1.0); }
+    if (all(at > vec2f(0.0)) && all(at < vec2f(1.0))) { sum += vec4f(colorOf(photo, blue, red, smooth_, at, lens.planar), 1.0); }
   }
   return sum / 64.0;
 }
@@ -483,12 +542,13 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
   const [stereo, packing, checking] = [compute(STEREO), compute(PACK), compute(CHECK)];
   const flattening = device.createShaderModule({ code: FLATTEN });
   const draw = (entryPoint, format = GRAY) => device.createRenderPipelineAsync({ layout: "auto", vertex: { module: flattening, entryPoint: "whole" }, fragment: { module: flattening, entryPoint, targets: [{ format }] }, primitive: { topology: "triangle-list" } });
-  const [start, enlarge, improve, pack, check, trimming, fusing, squeezing, flatten, halve, shrink, quarter] = await Promise.all([stereo("start"), stereo("enlarge"), stereo("improve"), packing("pack"), checking("check"), compute(TRIM)("trim"), compute(FUSE)("fuse"), compute(SQUEEZE)("squeeze"), draw("flatten"), draw("halve"), draw("shrink", "rgba8unorm"), draw("quarter", "rgba8unorm")]);
+  const [start, enlarge, improve, pack, check, trimming, picking, fusing, squeezing, flatten, halve, shrink, quarter] = await Promise.all([stereo("start"), stereo("enlarge"), stereo("improve"), packing("pack"), checking("check"), compute(TRIM)("trim"), compute(PICK)("pick"), compute(FUSE)("fuse"), compute(SQUEEZE)("squeeze"), draw("flatten"), draw("halve"), draw("shrink", "rgba8unorm"), draw("quarter", "rgba8unorm")]);
 
   const stack = device.createTexture({ size: [width, height, VIEWS + 1], mipLevelCount: LEVELS, format: GRAY, usage: T.TEXTURE_BINDING | T.COPY_DST });
   const deep = device.createTexture({ size: [width, height, VIEWS + 1], format: "r16uint", usage: T.TEXTURE_BINDING | T.COPY_DST });
   const planes = [0, 1].map(() => device.createBuffer({ size: width * height * 16, usage: B.STORAGE | B.COPY_SRC }));
   const costs = device.createBuffer({ size: width * height * 4, usage: B.STORAGE | B.COPY_SRC });
+  const chosen = device.createBuffer({ size: width * height * 4, usage: B.STORAGE });
   const packed = device.createBuffer({ size: stride * height * 2, usage: B.STORAGE | B.COPY_SRC });
   const photos = new Map();
   /** Cada foto en colores, 16 veces más chica: su tono sin los detalles. */
@@ -499,16 +559,19 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
   const trimmed = new Map();
   const spare = [];
 
-  function setPhoto(id, bitmap, lens, [w, h]) {
-    const full = device.createTexture({ size: [bitmap.width, bitmap.height], format: "rgba8unorm", usage: T.TEXTURE_BINDING | T.COPY_DST | T.RENDER_ATTACHMENT });
-    device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: full }, [bitmap.width, bitmap.height]);
-    const uniform = device.createBuffer({ size: 48, usage: B.UNIFORM | B.COPY_DST });
-    device.queue.writeBuffer(uniform, 0, new Float32Array([width, height, focal, lens[3], lens[0], lens[1], lens[2], lens[4], lens[5], lens[6], w, h]));
+  /** `photo`: como la da createOpeners. */
+  function setPhoto(id, photo, { lens, size: [w, h], slide }) {
+    const full = photoOnCard(device, photo);
+    const uniform = device.createBuffer({ size: 96, usage: B.UNIFORM | B.COPY_DST });
+    device.queue.writeBuffer(uniform, 0, new Float32Array([width, height, focal, lens[3], lens[0], lens[1], lens[2], lens[4], lens[5], lens[6], w, h, ...slide, full.planar]));
     const texture = device.createTexture({ size: [width, height], mipLevelCount: LEVELS, format: GRAY, usage: T.TEXTURE_BINDING | T.RENDER_ATTACHMENT | T.COPY_SRC });
     const encoder = device.createCommandEncoder();
-    const paint = (pipeline, from, to, withLens) => {
-      const entries = [{ binding: 1, resource: from }, { binding: 2, resource: smooth }];
-      if (withLens) entries.push({ binding: 0, resource: { buffer: uniform } });
+    const [first, blue, red] = full.views;
+    /** Sin `from`, sale de la foto. */
+    const paint = (pipeline, to, from = null) => {
+      const entries = [{ binding: 1, resource: from ?? first }, { binding: 2, resource: smooth }];
+      if (!from) entries.push({ binding: 0, resource: { buffer: uniform } });
+      if (pipeline === shrink) entries.push({ binding: 3, resource: blue }, { binding: 4, resource: red });
       const pass = encoder.beginRenderPass({ colorAttachments: [{ view: to, loadOp: "clear", storeOp: "store" }] });
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries }));
@@ -516,11 +579,11 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
       pass.end();
     };
     const mip = (level) => texture.createView({ baseMipLevel: level, mipLevelCount: 1 });
-    for (let level = 0; level < LEVELS; level += 1) paint(level ? halve : flatten, level ? mip(level - 1) : full.createView(), mip(level), !level);
+    for (let level = 0; level < LEVELS; level += 1) paint(level ? halve : flatten, mip(level), level ? mip(level - 1) : null);
     const colors = (by) => device.createTexture({ size: [Math.ceil(width / by), Math.ceil(height / by)], format: "rgba8unorm", usage: T.TEXTURE_BINDING | T.RENDER_ATTACHMENT });
     const [middle, tone] = [colors(TINY), colors(TINY * 4)];
-    paint(shrink, full.createView(), middle.createView(), true);
-    paint(quarter, middle.createView(), tone.createView(), false);
+    paint(shrink, middle.createView());
+    paint(quarter, tone.createView(), middle.createView());
     device.queue.submit([encoder.finish()]);
     middle.destroy();
     tones.get(id)?.destroy();
@@ -578,7 +641,7 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
     const view = stack.createView({ dimension: "2d-array" });
     for (let level = LEVELS - 1; level >= 0; level -= 1) {
       const [w, h] = [width >> level, height >> level];
-      const common = (extra) => [[0, { buffer: jobBuffer({ poses, level, near, far, grain, seed: seed++, ...extra }) }], [1, view], [2, smooth], [3, { buffer: planes[now] }], [4, { buffer: costs }]];
+      const common = (extra) => [[0, { buffer: jobBuffer({ poses, level, near, far, grain, seed: seed++, ...extra }) }], [1, view], [2, smooth], [3, { buffer: planes[now] }], [4, { buffer: costs }], [6, { buffer: chosen }]];
       encoder = device.createCommandEncoder();
       if (level === LEVELS - 1) run(encoder, start, common(), w, h);
       else {
@@ -648,19 +711,28 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
 
   /** Los puntos medidos de una foto, uno de cada `step` píxeles, en metros: [x, y, z, x, y, z…]. */
   async function points(id, { R, C }, step) {
-    const d = await raw(id);
-    const out = new Float32Array(Math.ceil(width / step) * Math.ceil(height / step) * 3);
+    const [w, h] = [width, height].map((v) => Math.floor((v - (step >> 1) - 1) / step) + 1);
+    const [job, some, back] = [[16, B.UNIFORM | B.COPY_DST], [w * h * 4, B.STORAGE | B.COPY_SRC], [w * h * 4, B.MAP_READ | B.COPY_DST]].map(([size, usage]) => device.createBuffer({ size, usage }));
+    device.queue.writeBuffer(job, 0, new Int32Array([w, h, step, 0]));
+    const encoder = device.createCommandEncoder();
+    run(encoder, picking, [[0, { buffer: job }], [1, checked.get(id).createView()], [2, { buffer: some }]], w, h);
+    encoder.copyBufferToBuffer(some, 0, back, 0, w * h * 4);
+    device.queue.submit([encoder.finish()]);
+    await back.mapAsync(GPUMapMode.READ);
+    const d = new Uint32Array(back.getMappedRange());
+    const out = new Float32Array(w * h * 3);
     let n = 0;
-    for (let y = step >> 1; y < height; y += step) {
-      for (let x = step >> 1; x < width; x += step) {
-        const v = d[y * stride + x];
-        if (!v) continue;
-        const z = metres(v);
-        const a = ((x + 0.5 - width / 2) / focal) * z;
+    for (let v = 0, i = 0; v < h; v += 1) {
+      const y = v * step + (step >> 1);
+      for (let u = 0; u < w; u += 1, i += 1) {
+        if (!d[i]) continue;
+        const z = metres(d[i]);
+        const a = ((u * step + (step >> 1) + 0.5 - width / 2) / focal) * z;
         const b = ((y + 0.5 - height / 2) / focal) * z;
         for (let c = 0; c < 3; c += 1, n += 1) out[n] = R[c] * a + R[3 + c] * b + R[6 + c] * z + C[c];
       }
     }
+    for (const buffer of [job, some, back]) buffer.destroy();
     return out.slice(0, n);
   }
 
@@ -672,7 +744,7 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
 
   function destroy() {
     for (const list of [photos, tones, depths, checked, trimmed]) forget(list);
-    for (const b of [stack, deep, ...planes, costs, packed]) b.destroy();
+    for (const b of [stack, deep, ...planes, costs, chosen, packed]) b.destroy();
   }
 
   /**
@@ -684,7 +756,8 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
     const cells = device.createBuffer({ size: BATCH * BRICK ** 3 * 4, usage: B.STORAGE | B.COPY_DST });
     const votes = device.createBuffer({ size: BATCH * BRICK ** 3 * 4, usage: B.STORAGE | B.COPY_DST });
     const [small, fine] = [0, 1].map(() => device.createBuffer({ size: BATCH * BRICK ** 3, usage: B.STORAGE | B.COPY_SRC }));
-    const [back, fineBack] = [0, 1].map(() => device.createBuffer({ size: BATCH * BRICK ** 3, usage: B.MAP_READ | B.COPY_DST }));
+    // Dos juegos de lo que se trae: mientras se guarda una tanda, la tarjeta ya va llenando la que sigue.
+    const backs = [0, 1].map(() => [0, 1].map(() => device.createBuffer({ size: BATCH * BRICK ** 3, usage: B.MAP_READ | B.COPY_DST })));
     const where = device.createBuffer({ size: BATCH * 16, usage: B.STORAGE | B.COPY_DST });
     const limit = device.createBuffer({ size: 16, usage: B.UNIFORM | B.COPY_DST });
     device.queue.writeBuffer(limit, 0, new Float32Array([least, least * 0.4, thin.hits, thin.share]));
@@ -692,8 +765,10 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
     const radius = half * Math.sqrt(3);
     const slope = Math.hypot(1, width / 2 / focal);
     const rise = Math.hypot(1, height / 2 / focal);
+    let before = Promise.resolve();
     try {
       for (let first = 0; first < bricks.length && !stop(); first += BATCH) {
+        const [back, fineBack] = backs[(first / BATCH) % 2];
         const mine = bricks.slice(first, first + BATCH);
         device.queue.writeBuffer(where, 0, new Float32Array(mine.flatMap(([x, y, z]) => [x, y, z, 0])));
         let encoder = device.createCommandEncoder();
@@ -733,16 +808,24 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
         encoder.copyBufferToBuffer(small, 0, back, 0, long);
         encoder.copyBufferToBuffer(fine, 0, fineBack, 0, long);
         device.queue.submit([encoder.finish()]);
-        await Promise.all([back, fineBack].map((buffer) => buffer.mapAsync(GPUMapMode.READ, 0, long)));
-        const all = new Int8Array(back.getMappedRange(0, long));
-        const marks = fineBack.getMappedRange(0, long);
-        mine.forEach((_, i) => done(first + i, all.slice(i * BRICK ** 3, (i + 1) * BRICK ** 3), marked(new Uint32Array(marks, i * BRICK ** 3, BRICK ** 3 / 4))));
-        back.unmap();
-        fineBack.unmap();
-        clean();
+        const mapped = Promise.all([back, fineBack].map((buffer) => buffer.mapAsync(GPUMapMode.READ, 0, long)));
+        const old = spare.splice(0);
+        const mineDone = before.then(() => mapped).then(() => {
+          const all = new Int8Array(back.getMappedRange(0, long));
+          const marks = fineBack.getMappedRange(0, long);
+          mine.forEach((_, i) => done(first + i, all.slice(i * BRICK ** 3, (i + 1) * BRICK ** 3), marked(new Uint32Array(marks, i * BRICK ** 3, BRICK ** 3 / 4))));
+          back.unmap();
+          fineBack.unmap();
+          for (const buffer of old) buffer.destroy();
+        });
+        const last = before;
+        before = mineDone;
+        await last;
       }
+      await before;
     } finally {
-      for (const b of [cells, votes, small, fine, back, fineBack, where, limit]) b.destroy();
+      await before.catch(() => {});
+      for (const b of [cells, votes, small, fine, ...backs.flat(), where, limit]) b.destroy();
     }
   }
 

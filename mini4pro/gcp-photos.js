@@ -308,16 +308,22 @@ export function unrotatedHead(buffer, info) {
   return copy;
 }
 
+/** A cuánto iba el dron al tomar la foto, [este, norte, arriba] en m/s, o null si no lo dice. DJI lo da al norte, al este y hacia abajo. */
+function speedOf(xmp) {
+  const [north, east, down] = ["X", "Y", "Z"].map((k) => Number(String(xmp).match(new RegExp(`Flight${k}Speed(?:\\s*=\\s*"|>)([-+\\d.]+)`))?.[1] ?? NaN));
+  return Number.isFinite(north + east) ? [east, north, 0 - (down || 0)] : null;
+}
+
 /**
  * La cámara de una foto para saber qué suelo ve: {position, altitude, yaw, pitch, width, height, focal (en
- * anchos de foto)} o null si no se sabe dónde estaba o a qué altura. `pose`: PhotoCoverage.fromXmp.
+ * anchos de foto), speed (a cuánto iba, o null)} o null si no se sabe dónde estaba o a qué altura. `pose`: PhotoCoverage.fromXmp.
  */
 export function photoCamera(info, pose, fallbackFocal) {
   if (!pose?.position || !(pose.altitude > 1) || !info?.width || !info?.height) return null;
   const { width, height } = info;
   // El equivalente de 35 mm compara las diagonales (43.27 mm).
   const wide = info.focal35 ? info.focal35 / 43.267 / (width / Math.hypot(width, height)) : fallbackFocal;
-  return { position: pose.position, altitude: pose.altitude, yaw: pose.yaw ?? 0, pitch: pose.pitch ?? -90, width, height, focal: wide * width, known: pose.yaw !== null };
+  return { position: pose.position, altitude: pose.altitude, yaw: pose.yaw ?? 0, pitch: pose.pitch ?? -90, width, height, focal: wide * width, known: pose.yaw !== null, speed: speedOf(info.xmp) };
 }
 
 function cameraAxes({ yaw, pitch }) {

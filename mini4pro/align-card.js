@@ -1,7 +1,7 @@
 // La tarjeta gráfica para todos los hilos que alinean (align-worker.js): se abre una sola vez, porque abrirla en cada hilo tarda más
 // que el trabajo, y cada uno le pide lo suyo por su puerto.
-import { openFinder } from "./align-gpu.js?v=20261229d";
-import { serve } from "./card-port.js?v=20261227e";
+import { openFinder } from "./align-gpu.js?v=20261229g";
+import { serve } from "./card-port.js?v=20261229g";
 
 const opened = openFinder().catch((error) => {
   console.warn(error);

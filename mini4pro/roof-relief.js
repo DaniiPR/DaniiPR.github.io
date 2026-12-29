@@ -1,6 +1,6 @@
 // El relieve de un techo: a qué altura está cada punto, sus curvas de nivel, hacia dónde baja y dónde se queda el agua. Parte del mapa de
 // alturas fino y de los contornos de roof-outline.js. Sin DOM: corre en el hilo de trabajo y en las pruebas.
-import { heightOn } from "./roof-outline.js?v=20261229d";
+import { heightOn } from "./roof-outline.js?v=20261229g";
 
 /** Lo que tiene que medir de hondo un charco para contarlo (m), y de grande (m²); y desde qué hondo se dibuja. */
 export const POND = 0.01;

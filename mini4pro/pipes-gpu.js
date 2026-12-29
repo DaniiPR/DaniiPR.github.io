@@ -1,6 +1,6 @@
 // Busca los tubos del techo (dense-pipes.js) con las fotos que ya están en la tarjeta gráfica, mientras un hilo aparte hace las cuentas:
 // así no se suma tiempo al modelo.
-import { CUT, CUTS, VIEWS } from "./dense-pipes.js?v=20261229d";
+import { CUT, CUTS, VIEWS } from "./dense-pipes.js?v=20261229g";
 
 const LOOK = /* wgsl */ `
 struct View { a: vec4f, b: vec4f, c: vec4f, eye: vec4f, size: vec2f, focal: f32, most: f32, first: u32, count: u32, wide: u32, cell: f32, x0: f32, y0: f32 }
@@ -163,7 +163,7 @@ function createLook({ device }, { width, height, focal }, views, origin) {
 }
 
 /** El hilo que hace las cuentas. Conviene abrirlo antes: no arranca mientras el que lo pide está ocupado. */
-export const pipeWorker = () => new Worker(new URL("./dense-pipes-worker.js?v=20261229d", import.meta.url), { type: "module" });
+export const pipeWorker = () => new Worker(new URL("./dense-pipes-worker.js?v=20261229g", import.meta.url), { type: "module" });
 
 /**
  * Busca los tubos, y cierra `worker` (el de `pipeWorker`). `columns`: {roofs, top, site, w, h, voxel}, lo de `roofsOf`, `topOf` y `siteOf`. Da {pipes, bare}, en metros desde
