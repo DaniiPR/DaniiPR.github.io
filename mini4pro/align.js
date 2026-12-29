@@ -1246,12 +1246,22 @@ export function errorsOf(work) {
 /** De cada punto, las vistas que entran al ajuste: más no lo mejoran, y el tiempo crece con el cuadrado. */
 const VIEWS = 16;
 
-/** Los `most` puntos que se ven en más fotos, con hasta VIEWS de sus vistas, repartidas. */
-function longest(tracks, most) {
+/**
+ * Los `most` puntos que se ven en más fotos, con hasta VIEWS de sus vistas, repartidas; y los que hagan falta para que cada una de las `n`
+ * fotos tenga `least`, si los hay: la que comparte pocos se quedaba sin ninguno y se perdía.
+ */
+export function longest(tracks, most, n, least) {
   const count = tracks.start.length - 1;
-  most = Math.min(most, count);
   const size = Uint32Array.from({ length: count }, (_, p) => tracks.start[p + 1] - tracks.start[p]);
-  const chosen = Array.from(size, (_, p) => p).sort((p, q) => size[q] - size[p]).slice(0, most);
+  const sorted = Array.from(size, (_, p) => p).sort((p, q) => size[q] - size[p]);
+  const has = new Uint32Array(n);
+  const chosen = sorted.filter((p, i) => {
+    const photos = tracks.photo.subarray(tracks.start[p], tracks.start[p + 1]);
+    if (i >= most && !photos.some((k) => has[k] < least)) return false;
+    for (const k of photos) has[k] += 1;
+    return true;
+  });
+  most = chosen.length;
   const start = new Uint32Array(most + 1);
   chosen.forEach((p, i) => (start[i + 1] = start[i] + Math.min(VIEWS, size[p])));
   const [photo, feature] = [new Uint16Array(start[most]), new Uint32Array(start[most])];
@@ -1314,9 +1324,9 @@ export async function arrange({ photos, seen, pairs, model = "", lenses = null, 
   const lens = Float64Array.from(kinds.flatMap((k) => [...k.lens]));
   const room = kinds.flatMap((k) => lensRoom(k.lens, k.known, tilted));
   const tracks = tracksOf(seen, pairs);
-  const few = longest(tracks, Math.max(2500, photos.length * 20));
+  const few = longest(tracks, Math.max(2500, photos.length * 20), photos.length, 60);
   // Para el ajuste fino bastan los que más fotos unen: con el resto solo se tarda más.
-  const many = longest(tracks, Math.max(6000, photos.length * 75));
+  const many = longest(tracks, Math.max(6000, photos.length * 75), photos.length, 150);
   const speed = new Float64Array(photos.length * 3);
   photos.forEach((p, i) => p.speed && speed.set(p.speed, i * 3));
   const tall = kinds.map((k) => k.height);

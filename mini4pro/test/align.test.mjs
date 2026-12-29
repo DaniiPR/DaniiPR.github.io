@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { findFeatures } from "../align-features.js";
 import { openFinder } from "../align-gpu.js";
-import { anglesOf, arrange, comparePhotos, comparePhotosWith, createShare, cutPoints, heightsOf, intersect, lookDown, mainGroup, pairsOf, poseAtRow, poseOf, probesOf, project, projectMoving, reachOf, trusted, unproject } from "../align.js";
+import { anglesOf, arrange, comparePhotos, comparePhotosWith, createShare, cutPoints, heightsOf, intersect, lookDown, longest, mainGroup, pairsOf, poseAtRow, poseOf, probesOf, project, projectMoving, reachOf, trusted, unproject } from "../align.js";
 import { landmarksOf, locate, planFit } from "../align-locate.js";
 import { solve } from "../solver.js";
 import { pyramids } from "../align-view.js";
@@ -401,6 +401,17 @@ test("si el dron avanzaba mientras se leía la foto, el ajuste mide cuánto tard
   assert.deepEqual([...poseAtRow(moving[0], HEIGHT / 2).C], [...moving[0].pose.C]);
   const last = poseAtRow(moving[0], HEIGHT).C;
   assert.ok(Math.abs(last[1] - moving[0].pose.C[1] - 1.25 * reading) < 1e-12);
+});
+
+test("la foto que comparte pocos puntos también entra al ajuste", () => {
+  // Cuatro fotos comparten 500 puntos; la quinta, solo 20, y de a dos.
+  const tracks = [...Array.from({ length: 500 }, () => [0, 1, 2, 3]), ...Array.from({ length: 20 }, () => [3, 4])];
+  const start = Uint32Array.from([0, ...tracks.map((_, i) => tracks.slice(0, i + 1).flat().length)]);
+  const photo = Uint16Array.from(tracks.flat());
+  const all = { start, photo, feature: Uint32Array.from(photo, (_, i) => i) };
+  const seen = (out) => [0, 1, 2, 3, 4].map((k) => out.photo.filter((p) => p === k).length);
+  assert.deepEqual(seen(longest(all, 100, 5, 0)), [100, 100, 100, 100, 0]);
+  assert.deepEqual(seen(longest(all, 100, 5, 12)), [100, 100, 100, 112, 12]);
 });
 
 test("las partes del ajuste llevan todos los puntos, una sola vez y con trabajo parecido", () => {
