@@ -142,7 +142,7 @@ function inFlight(most) {
 async function speed(gpu, open, files, poses, cameras, ranges, ids) {
   const [width, height] = [WIDTHS.at(-1), (WIDTHS.at(-1) * 3) / 4];
   const trial = await createStereo(gpu, { width, height, focal: (cameras[0].lens[0] * width) / cameras[0].size[0], lo: NEAREST, hi: ranges[ids[0]][1] * 1.05 });
-  await eachPhoto(ids.map((i) => files[i]), cameras[0].size, open, (bitmap, k) => trial.setPhoto(ids[k], bitmap, cameras[ids[k]]));
+  await eachPhoto(ids.map((i) => files[i]), cameras[0].size, open, (photo, k) => trial.setPhoto(ids[k], photo, cameras[ids[k]]));
   await gpu.device.queue.onSubmittedWorkDone();
   const started = performance.now();
   await trial.measure(ids, ids.map((i) => poses[i]), ranges[ids[0]][0], ranges[ids[0]][1]);
@@ -215,9 +215,9 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   const { line, turns } = openingOrder(use, group);
   let ready = 0;
   let wake = null;
-  const opening = eachPhoto(line.map((i) => files[i]), main.size, open, (bitmap, k) => {
+  const opening = eachPhoto(line.map((i) => files[i]), main.size, open, (photo, k) => {
     check();
-    stereo.setPhoto(line[k], bitmap, cameras[line[k]]);
+    stereo.setPhoto(line[k], photo, cameras[line[k]]);
     ready = k + 1;
     wake?.();
   });
@@ -382,8 +382,8 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   check();
   const atlas = painter.atlas(plan.size, plan.spots, tints);
   const painted = [...plan.lists.keys()].sort((a, b) => a - b);
-  await eachPhoto(painted.map((p) => files[use[p]]), main.size, open, (bitmap, k) => {
-    atlas.add(bitmap, cameras[use[painted[k]]], new Uint32Array(plan.lists.get(painted[k])));
+  await eachPhoto(painted.map((p) => files[use[p]]), main.size, open, (photo, k) => {
+    atlas.add(photo, cameras[use[painted[k]]], new Uint32Array(plan.lists.get(painted[k])));
     say("paste", 0.9 + (0.06 * k) / painted.length);
   });
   atlas.dab(plan.palette);

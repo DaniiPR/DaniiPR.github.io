@@ -1,6 +1,7 @@
 // Pega las fotos originales sobre la malla, en la tarjeta gráfica: qué fotos ven cada triángulo sin nada delante, y la imagen
 // grande (el atlas) con el pedazo de foto que le toca a cada parte.
 import { SLID } from "./dense.js?v=20261229d";
+import { PHOTO, photoOnCard } from "./photo-texture.js?v=20261229f";
 
 /** Fotos que se recuerdan por triángulo, la mejor primero. */
 export const BEST = 6;
@@ -212,14 +213,16 @@ fn ratio(@builtin(global_invocation_id) id: vec3u) {
 `;
 
 /** Copia cada triángulo de la foto original (con la curva del lente) a su lugar en el atlas. */
-const COPY = /* wgsl */ `${SLID}
-struct Lens { size: vec2f, focal: f32, k1: f32, f: f32, cx: f32, cy: f32, k2: f32, p1: f32, p2: f32, w: f32, h: f32, slide: vec4f, plane: vec4f, atlas: vec2f, a: f32, b: f32 }
+const COPY = /* wgsl */ `${SLID}${PHOTO}
+struct Lens { size: vec2f, focal: f32, k1: f32, f: f32, cx: f32, cy: f32, k2: f32, p1: f32, p2: f32, w: f32, h: f32, slide: vec4f, plane: vec4f, atlas: vec2f, planar: f32, b: f32 }
 @group(0) @binding(0) var<uniform> lens: Lens;
 @group(0) @binding(1) var photo: texture_2d<f32>;
 @group(0) @binding(2) var smooth_: sampler;
 @group(0) @binding(3) var<storage, read> spots: array<vec4f>;
 @group(0) @binding(4) var<storage, read> tints: array<vec4f>;
 @group(0) @binding(5) var<storage, read> index: array<u32>;
+@group(0) @binding(6) var blue: texture_2d<f32>;
+@group(0) @binding(7) var red: texture_2d<f32>;
 struct Out { @builtin(position) at: vec4f, @location(0) p: vec2f, @location(1) tint: vec3f }
 
 /** spots: dónde va cada vértice en el atlas y dónde está en la foto (px). */
@@ -250,7 +253,7 @@ fn tone(p: vec2f) -> vec3f {
   let d = 1.0 + r * (lens.k1 + r * lens.k2);
   let x = q.x * d + 2.0 * lens.p1 * q.x * q.y + lens.p2 * (r + 2.0 * q.x * q.x);
   let y = q.y * d + lens.p1 * (r + 2.0 * q.y * q.y) + 2.0 * lens.p2 * q.x * q.y;
-  return textureSampleLevel(photo, smooth_, vec2f((x * lens.f + lens.cx) / lens.w, (y * lens.f + lens.cy) / lens.h), 0.0).rgb;
+  return colorOf(photo, blue, red, smooth_, vec2f((x * lens.f + lens.cx) / lens.w, (y * lens.f + lens.cy) / lens.h), lens.planar);
 }
 
 @fragment fn copy(@location(0) p: vec2f, @location(1) tint: vec3f) -> @location(0) vec4f {
@@ -421,7 +424,7 @@ export async function createPainter({ device }, { width, height, focal, lo, hi }
 
   /**
    * El atlas, de `side` × `tall`. `spots`: por vértice, [x, y] en el atlas y [x, y] en su foto derecha (px); `tints`: de `match`.
-   * `add(bitmap, lente, [w, h], triángulos)` pega los triángulos (índices de vértices) de una foto.
+   * `add(foto, cámara, triángulos)` pega los triángulos (índices de vértices) de una foto.
    */
   function atlas([side, tall], spots, tints) {
     const levels = 9;
@@ -430,22 +433,21 @@ export async function createPainter({ device }, { width, height, focal, lo, hi }
     const where = filled(spots, B.STORAGE);
     let fresh = true;
     return {
-      add(bitmap, { lens, size: [w, h], slide }, triangles) {
-        const photo = device.createTexture({ size: [bitmap.width, bitmap.height], format: "rgba8unorm", usage: T.TEXTURE_BINDING | T.COPY_DST | T.RENDER_ATTACHMENT });
-        device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: photo }, [bitmap.width, bitmap.height]);
-        const uniform = filled(new Float32Array([width, height, focal, lens[3], lens[0], lens[1], lens[2], lens[4], lens[5], lens[6], w, h, ...slide, side, tall, 0, 0]), B.UNIFORM);
+      add(photo, { lens, size: [w, h], slide }, triangles) {
+        const full = photoOnCard(device, photo);
+        const uniform = filled(new Float32Array([width, height, focal, lens[3], lens[0], lens[1], lens[2], lens[4], lens[5], lens[6], w, h, ...slide, side, tall, full.planar, 0]), B.UNIFORM);
         const list = filled(triangles, B.STORAGE);
         const encoder = device.createCommandEncoder();
         const pass = encoder.beginRenderPass({ colorAttachments: [{ view: level(0), loadOp: fresh ? "clear" : "load", clearValue: [0, 0, 0, 0], storeOp: "store" }] });
         fresh = false;
         for (const pipeline of [wider, exact]) {
           pass.setPipeline(pipeline);
-          pass.setBindGroup(0, bind(pipeline, [{ buffer: uniform }, photo.createView(), smooth, { buffer: where }, { buffer: tints }, { buffer: list }].map((r, i) => [i, r])));
+          pass.setBindGroup(0, bind(pipeline, [{ buffer: uniform }, full.views[0], smooth, { buffer: where }, { buffer: tints }, { buffer: list }, full.views[1], full.views[2]].map((r, i) => [i, r])));
           pass.draw(triangles.length);
         }
         pass.end();
         device.queue.submit([encoder.finish()]);
-        for (const b of [photo, uniform, list]) b.destroy();
+        for (const b of [full, uniform, list]) b.destroy();
       },
       /** Los colores de lo que ninguna foto vio: {x, y, side, data (RGBA)}. Va después de las fotos. */
       dab({ x, y, side: n, data }) {

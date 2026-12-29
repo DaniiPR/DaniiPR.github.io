@@ -2,21 +2,24 @@
 
 const here = (file) => createImageBitmap(file, { colorSpaceConversion: "none", imageOrientation: "none" });
 
-/** Los hilos que abren fotos: {open(file) → ImageBitmap, stop()}. Si un hilo no puede, la foto se abre aquí mismo. */
+/**
+ * Los hilos que abren fotos: {open(file) → lo de openPlanes (photo-texture.js) o un ImageBitmap, stop()}. Si un hilo no puede, la foto se
+ * abre aquí mismo.
+ */
 export function createOpeners(threads = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) >> 1))) {
   const workers = [];
   let next = 0;
   let stopped = false;
   const start = () => {
     const waiting = new Map();
-    const settle = (id, bitmap) => {
+    const settle = (id, photo) => {
       const job = waiting.get(id);
       waiting.delete(id);
-      job?.ok(bitmap ?? here(job.file));
+      job?.ok(photo ?? here(job.file));
     };
-    const worker = new Worker(new URL("./dense-open.js?v=20261229d", import.meta.url), { type: "module" });
+    const worker = new Worker(new URL("./dense-open.js?v=20261229f", import.meta.url), { type: "module" });
     const one = { worker, waiting, broken: false };
-    worker.onmessage = ({ data }) => settle(data.id, data.bitmap);
+    worker.onmessage = ({ data }) => settle(data.id, data.photo);
     worker.onerror = (event) => {
       event.preventDefault();
       one.broken = true;
@@ -41,17 +44,17 @@ export function createOpeners(threads = Math.max(1, Math.min(4, (navigator.hardw
   return { open, stop };
 }
 
-/** Va abriendo fotos por adelantado, de a pocas para no llenar la memoria, y las entrega en orden: `use(bitmap, i)`. */
+/** Va abriendo fotos por adelantado, de a pocas para no llenar la memoria, y las entrega en orden: `use(photo, i)`. */
 export async function eachPhoto(files, size, open, use) {
   // Cada foto abierta ocupa 4 bytes por píxel: las que quepan en un 4 % de la memoria.
   const ahead = Math.max(2, Math.min(12, Math.floor(((navigator.deviceMemory || 4) * 4e7) / (size[0] * size[1] * 4))));
   const waiting = files.slice(0, ahead).map(open);
   for (let i = 0; i < files.length; i += 1) {
-    const bitmap = await waiting[i];
+    const photo = await waiting[i];
     waiting[i] = null;
     if (i + ahead < files.length) waiting[i + ahead] = open(files[i + ahead]);
-    use(bitmap, i);
-    bitmap.close();
+    use(photo, i);
+    photo.close?.();
   }
 }
 

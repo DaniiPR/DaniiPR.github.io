@@ -1,6 +1,7 @@
 // A qué distancia está cada píxel de una foto, comparándola con sus vecinas en la tarjeta gráfica (WebGPU). Prueba planos
 // pequeños en cada píxel y se queda con el que hace que todas las fotos se vean iguales ahí (PatchMatch).
 import { SLID } from "./dense.js?v=20261229d";
+import { PHOTO, photoOnCard } from "./photo-texture.js?v=20261229f";
 
 /** Fotos vecinas con las que se compara cada una. */
 export const VIEWS = 8;
@@ -457,11 +458,13 @@ fn squeeze(@builtin(global_invocation_id) id: vec3u) {
 const TINY = 4;
 
 /** Endereza la foto (le quita la curva del lente) y la reduce, y hace las copias más chicas. */
-const FLATTEN = /* wgsl */ `${SLID}
-struct Lens { size: vec2f, focal: f32, k1: f32, f: f32, cx: f32, cy: f32, k2: f32, p1: f32, p2: f32, w: f32, h: f32, slide: vec4f, plane: vec4f }
+const FLATTEN = /* wgsl */ `${SLID}${PHOTO}
+struct Lens { size: vec2f, focal: f32, k1: f32, f: f32, cx: f32, cy: f32, k2: f32, p1: f32, p2: f32, w: f32, h: f32, slide: vec4f, plane: vec4f, planar: f32 }
 @group(0) @binding(0) var<uniform> lens: Lens;
 @group(0) @binding(1) var photo: texture_2d<f32>;
 @group(0) @binding(2) var smooth_: sampler;
+@group(0) @binding(3) var blue: texture_2d<f32>;
+@group(0) @binding(4) var red: texture_2d<f32>;
 
 @vertex fn whole(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   return vec4f(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1), 0.0, 1.0);
@@ -476,7 +479,7 @@ fn tone(p: vec2f) -> f32 {
   let at = vec2f((x * lens.f + lens.cx) / lens.w, (y * lens.f + lens.cy) / lens.h);
   // Lo que la cámara no alcanzó a ver queda negro parejo, que no casa con nada.
   if (any(at < vec2f(0.0)) || any(at > vec2f(1.0))) { return 0.0; }
-  return dot(textureSampleLevel(photo, smooth_, at, 0.0).rgb, vec3f(0.299, 0.587, 0.114));
+  return grayOf(photo, smooth_, at, lens.planar);
 }
 
 @fragment fn flatten(@builtin(position) p: vec4f) -> @location(0) vec4f {
@@ -495,7 +498,7 @@ fn tone(p: vec2f) -> f32 {
     let x = q.x * d + 2.0 * lens.p1 * q.x * q.y + lens.p2 * (r + 2.0 * q.x * q.x);
     let y = q.y * d + lens.p1 * (r + 2.0 * q.y * q.y) + 2.0 * lens.p2 * q.x * q.y;
     let at = vec2f((x * lens.f + lens.cx) / lens.w, (y * lens.f + lens.cy) / lens.h);
-    if (all(at > vec2f(0.0)) && all(at < vec2f(1.0))) { sum += vec4f(textureSampleLevel(photo, smooth_, at, 0.0).rgb, 1.0); }
+    if (all(at > vec2f(0.0)) && all(at < vec2f(1.0))) { sum += vec4f(colorOf(photo, blue, red, smooth_, at, lens.planar), 1.0); }
   }
   return sum / 64.0;
 }
@@ -556,16 +559,19 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
   const trimmed = new Map();
   const spare = [];
 
-  function setPhoto(id, bitmap, { lens, size: [w, h], slide }) {
-    const full = device.createTexture({ size: [bitmap.width, bitmap.height], format: "rgba8unorm", usage: T.TEXTURE_BINDING | T.COPY_DST | T.RENDER_ATTACHMENT });
-    device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: full }, [bitmap.width, bitmap.height]);
-    const uniform = device.createBuffer({ size: 80, usage: B.UNIFORM | B.COPY_DST });
-    device.queue.writeBuffer(uniform, 0, new Float32Array([width, height, focal, lens[3], lens[0], lens[1], lens[2], lens[4], lens[5], lens[6], w, h, ...slide]));
+  /** `photo`: como la da createOpeners. */
+  function setPhoto(id, photo, { lens, size: [w, h], slide }) {
+    const full = photoOnCard(device, photo);
+    const uniform = device.createBuffer({ size: 96, usage: B.UNIFORM | B.COPY_DST });
+    device.queue.writeBuffer(uniform, 0, new Float32Array([width, height, focal, lens[3], lens[0], lens[1], lens[2], lens[4], lens[5], lens[6], w, h, ...slide, full.planar]));
     const texture = device.createTexture({ size: [width, height], mipLevelCount: LEVELS, format: GRAY, usage: T.TEXTURE_BINDING | T.RENDER_ATTACHMENT | T.COPY_SRC });
     const encoder = device.createCommandEncoder();
-    const paint = (pipeline, from, to, withLens) => {
-      const entries = [{ binding: 1, resource: from }, { binding: 2, resource: smooth }];
-      if (withLens) entries.push({ binding: 0, resource: { buffer: uniform } });
+    const [first, blue, red] = full.views;
+    /** Sin `from`, sale de la foto. */
+    const paint = (pipeline, to, from = null) => {
+      const entries = [{ binding: 1, resource: from ?? first }, { binding: 2, resource: smooth }];
+      if (!from) entries.push({ binding: 0, resource: { buffer: uniform } });
+      if (pipeline === shrink) entries.push({ binding: 3, resource: blue }, { binding: 4, resource: red });
       const pass = encoder.beginRenderPass({ colorAttachments: [{ view: to, loadOp: "clear", storeOp: "store" }] });
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries }));
@@ -573,11 +579,11 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
       pass.end();
     };
     const mip = (level) => texture.createView({ baseMipLevel: level, mipLevelCount: 1 });
-    for (let level = 0; level < LEVELS; level += 1) paint(level ? halve : flatten, level ? mip(level - 1) : full.createView(), mip(level), !level);
+    for (let level = 0; level < LEVELS; level += 1) paint(level ? halve : flatten, mip(level), level ? mip(level - 1) : null);
     const colors = (by) => device.createTexture({ size: [Math.ceil(width / by), Math.ceil(height / by)], format: "rgba8unorm", usage: T.TEXTURE_BINDING | T.RENDER_ATTACHMENT });
     const [middle, tone] = [colors(TINY), colors(TINY * 4)];
-    paint(shrink, full.createView(), middle.createView(), true);
-    paint(quarter, middle.createView(), tone.createView(), false);
+    paint(shrink, middle.createView());
+    paint(quarter, tone.createView(), middle.createView());
     device.queue.submit([encoder.finish()]);
     middle.destroy();
     tones.get(id)?.destroy();
