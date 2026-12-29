@@ -218,37 +218,42 @@ export function fillHoles(mask, w, h) {
 
 /**
  * Para cada celda, cuál de las marcadas le queda más cerca (casi siempre exacto; sobra para rellenar huecos). Con `inside` solo
- * se llega a esas celdas; las demás quedan en -1.
+ * se llega a esas celdas, y con `most` solo a las que están a esa cantidad de pasos; las demás quedan en -1.
  */
-export function nearest(mask, w, h, inside = null) {
+export function nearest(mask, w, h, inside = null, most = Infinity) {
   const from = new Int32Array(w * h).fill(-1);
+  /** A qué distancia, al cuadrado, le queda la suya a cada celda. */
+  const away = new Float32Array(w * h);
   for (let i = 0; i < mask.length; i += 1) if (mask[i]) from[i] = i;
   // Se empieza por las marcadas que tienen al lado alguna sin marcar: a las demás no hay a quién llevarlas.
   let edge = [];
+  /** Por celda, si ella y las de los lados están marcadas: las tres. */
+  const three = new Uint8Array(w * h);
+  for (let y = 0, c = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1, c += 1) if (from[c] >= 0 && (x === 0 || from[c - 1] >= 0) && (x === w - 1 || from[c + 1] >= 0)) three[c] = 1;
+  }
   for (let y = 0, c = 0; y < h; y += 1) {
     for (let x = 0; x < w; x += 1, c += 1) {
-      if (from[c] < 0) continue;
-      const [l, r, d, u] = [x > 0, x < w - 1, y > 0, y < h - 1];
-      if ((l && from[c - 1] < 0) || (r && from[c + 1] < 0) || (d && (from[c - w] < 0 || (l && from[c - w - 1] < 0) || (r && from[c - w + 1] < 0))) || (u && (from[c + w] < 0 || (l && from[c + w - 1] < 0) || (r && from[c + w + 1] < 0)))) edge.push(c);
+      if (from[c] >= 0 && !(three[c] && (y === 0 || three[c - w]) && (y === h - 1 || three[c + w]))) edge.push(c);
     }
   }
-  while (edge.length) {
+  for (let step = 0; edge.length && step < most; step += 1) {
     const next = [];
     for (const c of edge) {
       const x = c % w;
       const y = (c - x) / w;
+      const mine = from[c];
+      const a = mine % w;
+      const b = (mine - a) / w;
       for (let v = Math.max(0, y - 1); v <= y + 1 && v < h; v += 1) {
-        for (let u = Math.max(0, x - 1); u <= x + 1 && u < w; u += 1) {
-          const n = v * w + u;
-          const [mine, old] = [from[c], from[n]];
+        for (let u = Math.max(0, x - 1), n = v * w + u; u <= x + 1 && u < w; u += 1, n += 1) {
+          const old = from[n];
           if (old === mine || (inside && !inside[n])) continue;
-          if (old < 0) {
-            next.push(n);
-            from[n] = mine;
-            continue;
-          }
-          const [a, b] = [mine % w, old % w];
-          if ((u - a) ** 2 + (v - (mine - a) / w) ** 2 < (u - b) ** 2 + (v - (old - b) / w) ** 2) from[n] = mine;
+          const far = (u - a) ** 2 + (v - b) ** 2;
+          if (old >= 0 && far >= away[n]) continue;
+          if (old < 0) next.push(n);
+          from[n] = mine;
+          away[n] = far;
         }
       }
     }

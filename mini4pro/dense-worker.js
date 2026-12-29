@@ -3,7 +3,8 @@
 import { openGpu } from "./bvh-gpu.js?v=20261227f";
 import { createStereo } from "./dense-gpu.js?v=20261229d";
 import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, slidesOf, within } from "./dense.js?v=20261229d";
-import { bricksOf, closeBlocks, crossed, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, press, rimOf, roofsOf, rowsOf, shaded, siteOf, standing, topOf } from "./dense-mesh.js?v=20261229d";
+import { rowsOf } from "./cell-kernels.js?v=20261229f";
+import { bricksOf, closeBlocks, crossed, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, press, rimOf, roofsOf, shaded, siteOf, topOf } from "./dense-mesh.js?v=20261229d";
 import { BEST, createPainter } from "./paint-gpu.js?v=20261227f";
 import { createOpeners, eachPhoto, openingOrder } from "./dense-photos.js?v=20261229d";
 import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261229d";
@@ -274,7 +275,7 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   const top = topOf(field, blocks, rows);
   const site = siteOf(top, voxel);
   if (area) for (let c = 0; c < site.length; c += 1) if (site[c] && !inside(field.origin[0] + (c % top.w) * voxel, field.origin[1] + Math.floor(c / top.w) * voxel)) site[c] = 0;
-  const roofs = roofsOf(field, blocks, top, voxel, 1, rows);
+  const roofs = roofsOf(top, voxel);
   // Los tubos se buscan mientras se hace lo demás. Las capturas no sirven para eso: son borrosas.
   const sharp = use.filter((i) => !cameras[i].loose);
   const search = searchPipes(gpu, counting, { width, height, focal }, sharp.map((i) => ({ pose: poses[i], gray: stereo.photos.get(i) })), field.origin, { roofs, top: top.top, site, w: top.w, h: top.h, voxel }).catch((error) => {
@@ -282,9 +283,9 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
     return null;
   });
   await breathe();
-  const floors = floorsOf(field, blocks, top, voxel, roofs, rows);
+  const floors = floorsOf(top, voxel, roofs);
   await breathe();
-  const filled = fillTop(top, voxel, floors, roofs, standing(field, blocks, rows));
+  const filled = fillTop(top, voxel, floors, roofs, top.stand);
   await breathe();
   const shade = shaded(filled, top.w, top.h, voxel, 0.8, 1.5);
   const pressed = evenRoofs({ roofs, floors, fill: filled.fill, shade }, top.w, top.h, voxel);

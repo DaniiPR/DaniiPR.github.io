@@ -39,8 +39,6 @@ const N = BRICK;
 export function addThin(field, blocks, seen, voxel, under = null, shade = null) {
   const [nx, ny, nz] = field.size;
   const [X, Y, Z] = [nx * N, ny * N, nz * N];
-  const key = (x, y, z) => x + X * (y + Y * z);
-  const cellOf = (q) => [q % X, Math.floor(q / X) % Y, Math.floor(q / X / Y)];
   const outside = (x, y, z) => x < 0 || y < 0 || z < 0 || x >= X || y >= Y || z >= Z;
   // Con corrimientos en vez de divisiones: se pregunta millones de veces. BRICK es 64.
   const brickOf = (x, y, z) => field.at[(x >> 6) + nx * ((y >> 6) + ny * (z >> 6))];
@@ -97,50 +95,58 @@ export function addThin(field, blocks, seen, voxel, under = null, shade = null) 
   const [touching, apart] = [rays(Math.max(2, Math.ceil(TOUCHING / voxel))), rays(Math.round(APART / voxel))];
 
   // Se queda el centro de cada cosa: las celdas que llegan a la mitad de los votos de la mejor de su alrededor.
-  let [where, votes, count] = [new Float64Array(65536), new Uint8Array(65536), 0];
-  const peaks = new Map();
-  const [cx, cy] = [Math.ceil(X / PEAK) + 2, Math.ceil(Y / PEAK) + 2];
-  const square = (x, y, z) => Math.floor(x / PEAK) + 1 + cx * (Math.floor(y / PEAK) + 1 + cy * (Math.floor(z / PEAK) + 1));
+  let [xs, ys, zs, votes, count] = [new Uint16Array(65536), new Uint16Array(65536), new Uint16Array(65536), new Uint8Array(65536), 0];
   for (let b = 0; b < seen.length && count < MOST; b += 1) {
     const [i, j, k] = field.list[b];
-    for (const word of seen[b]) {
-      const at = word >>> 8;
+    const [block, words] = [blocks[b], seen[b]];
+    if (count + words.length > votes.length) [xs, ys, zs, votes] = [xs, ys, zs, votes].map((old) => {
+      const more = new old.constructor(2 * (count + words.length));
+      more.set(old);
+      return more;
+    });
+    for (let n = 0; n < words.length; n += 1) {
+      const at = words[n] >>> 8;
       const [x, y, z] = [i * N + (at & 63), j * N + ((at >> 6) & 63), k * N + (at >> 12)];
       // Lo que quedó sin medir está fuera de lo que se modela.
-      if (blocks[b][at] === -128 || near(x, y, z, touching)) continue;
-      if (count === votes.length) {
-        const [more, also] = [new Float64Array(count * 2), new Uint8Array(count * 2)];
-        more.set(where);
-        also.set(votes);
-        [where, votes] = [more, also];
-      }
-      where[count] = key(x, y, z);
-      votes[count] = word & 255;
+      if (block[at] === -128 || near(x, y, z, touching)) continue;
+      xs[count] = x;
+      ys[count] = y;
+      zs[count] = z;
+      votes[count] = words[n] & 255;
       count += 1;
-      const c = square(x, y, z);
-      if ((peaks.get(c) || 0) < (word & 127)) peaks.set(c, word & 127);
     }
   }
-  const part = new Map();
-  /** Las celdas de `part` que bastan para empezar un pedazo. */
+  if (count >= MOST) count = 0;
+  // El cuadro de cada celda, lo mejor de cada cuadro y lo mejor de su alrededor.
+  const squares = tableOf(count);
+  const [own, peak] = [new Int32Array(count), new Uint8Array(count)];
+  const side = Uint16Array.from({ length: Math.max(X, Y, Z) }, (_, v) => Math.floor(v / PEAK) + 1);
+  for (let n = 0; n < count; n += 1) {
+    const s = squares.add(side[xs[n]], side[ys[n]], side[zs[n]]);
+    own[n] = s;
+    if ((votes[n] & 127) > peak[s]) peak[s] = votes[n] & 127;
+  }
+  const best = new Uint8Array(squares.size());
+  for (let s = 0; s < best.length; s += 1) {
+    const [x, y, z] = squares.at(s);
+    for (let w = -1; w <= 1; w += 1) for (let v = -1; v <= 1; v += 1) for (let u = -1; u <= 1; u += 1) {
+      const o = squares.find(x + u, y + v, z + w);
+      if (o >= 0 && peak[o] > best[s]) best[s] = peak[o];
+    }
+  }
+  /** Las celdas que se quedan. De aquí en adelante, una celda es su lugar en esta tabla. */
+  const part = tableOf(count);
+  const share = new Float64Array(count);
+  /** Las que bastan para empezar un pedazo. */
   const strong = [];
-  /** Lo mejor de alrededor de cada cuadro. */
-  const best = new Map();
-  if (count < MOST) for (let n = 0; n < count; n += 1) {
-    const [q, vote] = [where[n], votes[n]];
-    const [x, y, z] = cellOf(q);
-    const c = square(x, y, z);
-    let most = best.get(c);
-    if (most === undefined) {
-      most = 0;
-      for (let w = -1; w <= 1; w += 1) for (let v = -1; v <= 1; v += 1) for (let u = -1; u <= 1; u += 1) most = Math.max(most, peaks.get(c + u + cx * (v + cy * w)) || 0);
-      best.set(c, most);
-    }
-    const share = (vote & 127) / most;
-    if (!(share >= 0.35) || cornered(x, y, z)) continue;
-    part.set(q, share);
-    if (share >= 0.5 && vote & 128) strong.push(q);
+  for (let n = 0; n < count; n += 1) {
+    const mine = (votes[n] & 127) / best[own[n]];
+    if (!(mine >= 0.35) || cornered(xs[n], ys[n], zs[n])) continue;
+    const q = part.add(xs[n], ys[n], zs[n]);
+    share[q] = mine;
+    if (mine >= 0.5 && votes[n] & 128) strong.push(q);
   }
+  const cellOf = part.at;
 
   /** Si cuelga de una copa a menos de `CLEAR` del techo o del suelo. */
   const wide = field.size[0] * N;
@@ -158,17 +164,18 @@ export function addThin(field, blocks, seen, voxel, under = null, shade = null) 
     return false;
   };
 
-  const done = new Set();
+  const done = new Uint8Array(part.size());
   const pieces = [];
   for (const first of strong) {
-    if (done.has(first)) continue;
+    if (done[first]) continue;
     const cells = [first];
-    done.add(first);
+    done[first] = 1;
     for (let i = 0; i < cells.length; i += 1) {
+      const [x, y, z] = cellOf(cells[i]);
       for (let w = -1; w <= 1; w += 1) for (let v = -1; v <= 1; v += 1) for (let u = -1; u <= 1; u += 1) {
-        const o = cells[i] + u + X * (v + Y * w);
-        if (done.has(o) || !(part.get(o) >= 0.5)) continue;
-        done.add(o);
+        const o = part.find(x + u, y + v, z + w);
+        if (o < 0 || done[o] || share[o] < 0.5) continue;
+        done[o] = 1;
         cells.push(o);
       }
     }
@@ -181,7 +188,9 @@ export function addThin(field, blocks, seen, voxel, under = null, shade = null) 
     else if (kept.length * voxel ** 3 >= LEAST && size(boxOf(kept, cellOf)) * voxel >= TALL) pieces.push(kept);
   }
 
-  const taken = new Set();
+  /** Las celdas que se pusieron: las de la tabla y las que bajan de un poste. */
+  const [taken, legs] = [new Uint8Array(part.size()), new Set()];
+  const key = (x, y, z) => x + X * (y + Y * z);
   const put = (x, y, z, value) => {
     const b = outside(x, y, z) ? -1 : brickOf(x, y, z);
     if (b < 0) return false;
@@ -193,9 +202,13 @@ export function addThin(field, blocks, seen, voxel, under = null, shade = null) 
   const level = (r) => Math.round(Math.max(-1, Math.min(1, (0.5 - r) * 2)) * 127);
   for (const cells of pieces) {
     for (const q of cells) {
-      put(...cellOf(q), Math.min(-40, level(part.get(q))));
-      taken.add(q);
-      for (const o of [q - 1, q + 1, q - X, q + X, q - X * Y, q + X * Y]) if (!done.has(o) && part.has(o)) put(...cellOf(o), level(part.get(o)));
+      const [x, y, z] = cellOf(q);
+      put(x, y, z, Math.min(-40, level(share[q])));
+      taken[q] = 1;
+      for (const [u, v, w] of BESIDE) {
+        const o = part.find(x + u, y + v, z + w);
+        if (o >= 0 && !done[o]) put(x + u, y + v, z + w, level(share[o]));
+      }
     }
   }
 
@@ -214,7 +227,7 @@ export function addThin(field, blocks, seen, voxel, under = null, shade = null) 
     for (let z = base[2]; z <= top; z += 1) {
       const s = (z - base[2]) / (top - base[2]);
       const [p, q] = [Math.round(base[0] + (x - base[0]) * s), Math.round(base[1] + (y - base[1]) * s)];
-      for (let v = -1; v <= 1; v += 1) for (let u = -1; u <= 1; u += 1) if (put(p + u, q + v, z, u && v ? -20 : -127)) taken.add(key(p + u, q + v, z));
+      for (let v = -1; v <= 1; v += 1) for (let u = -1; u <= 1; u += 1) if (put(p + u, q + v, z, u && v ? -20 : -127)) legs.add(key(p + u, q + v, z));
     }
   }
 
@@ -232,7 +245,7 @@ export function addThin(field, blocks, seen, voxel, under = null, shade = null) 
     return null;
   }
 
-  return { pieces: pieces.length, joined, has: (x, y, z) => !outside(x, y, z) && taken.has(key(x, y, z)) };
+  return { pieces: pieces.length, joined, has: (x, y, z) => !outside(x, y, z) && (taken[part.find(x, y, z)] === 1 || legs.has(key(x, y, z))) };
 }
 
 /** Si es una sola línea recta y fina, como un cable o un poste. */
@@ -255,9 +268,55 @@ export function straight(cells, voxel) {
   return Math.sqrt(Math.max(0, S[0] + S[1] + S[2] - long)) * voxel < STRAIGHT;
 }
 
+/** Las seis celdas que tocan a otra. */
+const BESIDE = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
+
+/**
+ * Dónde está cada celda de una lista de hasta `most`, para preguntar millones de veces si hay una: un `Map` tarda diez veces más.
+ * `add(x, y, z)` la pone, si no estaba, y da su lugar en la lista; `find`, su lugar o -1; `at(n)`, sus [x, y, z].
+ */
+function tableOf(most) {
+  const slots = 2 ** Math.ceil(Math.log2(most * 2 + 16));
+  const mask = slots - 1;
+  const place = new Int32Array(slots).fill(-1);
+  const cells = new Int32Array(3 * most);
+  let size = 0;
+  // Las que están seguidas en x quedan seguidas en la tabla: casi siempre se pregunta por varias juntas.
+  const slotOf = (x, y, z) => {
+    let s = (x + (Math.imul(y, 0x9e3779b1) ^ Math.imul(z, 0x85ebca6b))) & mask;
+    for (; place[s] >= 0; s = (s + 1) & mask) {
+      const c = 3 * place[s];
+      if (cells[c] === x && cells[c + 1] === y && cells[c + 2] === z) break;
+    }
+    return s;
+  };
+  return {
+    size: () => size,
+    find: (x, y, z) => place[slotOf(x, y, z)],
+    at: (n) => [cells[3 * n], cells[3 * n + 1], cells[3 * n + 2]],
+    add(x, y, z) {
+      const s = slotOf(x, y, z);
+      if (place[s] < 0) {
+        cells[3 * size] = x;
+        cells[3 * size + 1] = y;
+        cells[3 * size + 2] = z;
+        place[s] = size;
+        size += 1;
+      }
+      return place[s];
+    },
+  };
+}
+
 function boxOf(cells, cellOf) {
   const [lo, hi] = [[Infinity, Infinity, Infinity], [-Infinity, -Infinity, -Infinity]];
-  for (const q of cells) cellOf(q).forEach((v, c) => ([lo[c], hi[c]] = [Math.min(lo[c], v), Math.max(hi[c], v)]));
+  for (const q of cells) {
+    const p = cellOf(q);
+    for (let c = 0; c < 3; c += 1) {
+      if (p[c] < lo[c]) lo[c] = p[c];
+      if (p[c] > hi[c]) hi[c] = p[c];
+    }
+  }
   return { lo, hi };
 }
 

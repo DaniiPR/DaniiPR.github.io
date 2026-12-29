@@ -2,6 +2,7 @@
 // como un bulto ancho que levanta el techo a su lado. Aquí se buscan aparte: primero toda línea fina que se vea en el techo desde arriba y,
 // de esas, las que se mueven de una foto a otra como se mueve un tubo que tiene grueso. Una grieta, una mancha o una sombra no se mueven.
 // Sin DOM. Todo en metros, z hacia arriba.
+import { smoothed as weighted } from "./cell-kernels.js?v=20261229f";
 
 /** Cuadros con que se saca el techo sin lo que tiene encima (m), y hasta dónde se mira alrededor de cada uno. */
 const [BLOCK, AROUND] = [0.12, 0.6];
@@ -25,65 +26,141 @@ const [SHORTEST, GAP] = [0.6, 0.5];
 
 const middle = (list) => list.sort((a, b) => a - b)[list.length >> 1];
 
+/** El que quedaría en el lugar `k` si se ordenaran los primeros `n` de `a`, sin ordenarlos todos. Los cambia de sitio. */
+function nth(a, n, k) {
+  let [low, high] = [0, n - 1];
+  while (low < high) {
+    const pivot = a[(low + high) >> 1];
+    let [i, j] = [low, high];
+    while (i <= j) {
+      while (a[i] < pivot) i += 1;
+      while (a[j] > pivot) j -= 1;
+      if (i > j) break;
+      const v = a[i];
+      a[i] = a[j];
+      a[j] = v;
+      i += 1;
+      j -= 1;
+    }
+    if (k <= j) high = j;
+    else if (k >= i) low = i;
+    else break;
+  }
+  return a[k];
+}
+
 /**
  * El techo sin lo que tiene encima. `roofs`: lo de `roofsOf` (de dense-mesh.js), en celdas; `fill`: lo más alto. Da {cell, w, h,
- * z (metros desde el fondo, NaN donde no hay techo), low (lo más bajo de cada cuadro)}: una cuadrícula de cuadros de BLOCK metros.
+ * z (metros desde el fondo, NaN donde no hay techo), ground (el suelo que tiene cerca)}: una cuadrícula de cuadros de BLOCK metros. Con
+ * `high`, lo que está cerca del suelo se queda sin limpiar: ahí no se buscan tubos.
  */
-export function bareRoof({ roofs, fill }, w, h, voxel) {
+export function bareRoof({ roofs, fill }, w, h, voxel, high = false) {
   const k = Math.max(1, Math.round(BLOCK / voxel));
   const [W, H] = [Math.ceil(w / k), Math.ceil(h / k)];
   const rough = new Float32Array(W * H).fill(NaN);
   const low = new Float32Array(W * H).fill(Infinity);
-  const some = [];
+  const some = new Float32Array(k * k);
   for (let v = 0; v < H; v += 1) {
     for (let u = 0; u < W; u += 1) {
-      some.length = 0;
-      let all = 0;
-      for (let y = v * k; y < Math.min(h, v * k + k); y += 1) {
-        for (let x = u * k; x < Math.min(w, u * k + k); x += 1) {
-          const c = y * w + x;
+      const [x1, y1] = [Math.min(w, u * k + k), Math.min(h, v * k + k)];
+      let [count, all, least] = [0, 0, Infinity];
+      for (let y = v * k; y < y1; y += 1) {
+        for (let c = y * w + u * k, end = y * w + x1; c < end; c += 1) {
           all += 1;
-          if (fill[c] < low[v * W + u]) low[v * W + u] = fill[c];
-          if (roofs[c] === roofs[c]) some.push(roofs[c]);
+          if (fill[c] < least) least = fill[c];
+          if (roofs[c] === roofs[c]) {
+            some[count] = roofs[c];
+            count += 1;
+          }
         }
       }
-      if (some.length > all / 2) rough[v * W + u] = some.sort((a, b) => a - b)[Math.floor(some.length * 0.3)] * voxel;
-      low[v * W + u] *= voxel;
+      if (count > all / 2) rough[v * W + u] = nth(some, count, Math.floor(count * 0.3)) * voxel;
+      low[v * W + u] = Math.fround(least) * voxel;
     }
   }
   const cell = k * voxel;
+  const ground = groundOf(low, W, H, cell);
   const r = Math.round(AROUND / cell);
   const z = new Float32Array(W * H).fill(NaN);
+  // Los cuadros de alrededor: a cuántos están, y cuánto pueden subir o bajar hasta ahí sin ser otra cosa.
+  const side = 2 * r + 1;
+  const room = Float64Array.from({ length: side * side }, (_, i) => 0.6 * cell * Math.hypot((i % side) - r, Math.floor(i / side) - r) + BUMP);
+  const [nx, ny, nz, order] = [new Float64Array(side * side), new Float64Array(side * side), new Float64Array(side * side), new Float64Array(side * side)];
   for (let v = 0; v < H; v += 1) {
     for (let u = 0; u < W; u += 1) {
       const own = rough[v * W + u];
       if (own !== own) continue;
+      if (high && !(own - ground[v * W + u] > HIGH - 0.5)) {
+        z[v * W + u] = own;
+        continue;
+      }
       // El plano que pasa por los cuadros de alrededor, soltando lo que sobresale: primero lo que más.
-      const near = [];
-      for (let y = Math.max(0, v - r); y <= Math.min(H - 1, v + r); y += 1) for (let x = Math.max(0, u - r); x <= Math.min(W - 1, u + r); x += 1) if (Math.abs(rough[y * W + x] - own) < 0.6 * cell * Math.hypot(x - u, y - v) + BUMP) near.push([x - u, y - v, rough[y * W + x]]);
-      if (near.length < 12) continue;
-      let plane = [0, 0, middle(near.map((p) => p[2]))];
-      for (const over of [0.05, 0.02, 0.008, 0.005]) plane = planeOf(near.filter(([x, y, q]) => q - plane[0] * x - plane[1] * y - plane[2] < over && q - plane[0] * x - plane[1] * y - plane[2] > -1.5 * over)) ?? plane;
+      let n = 0;
+      for (let y = Math.max(0, v - r); y <= Math.min(H - 1, v + r); y += 1) {
+        for (let x = Math.max(0, u - r), i = (y - v + r) * side + x - u + r; x <= Math.min(W - 1, u + r); x += 1, i += 1) {
+          const q = rough[y * W + x];
+          if (!(Math.abs(q - own) < room[i])) continue;
+          nx[n] = x - u;
+          ny[n] = y - v;
+          nz[n] = order[n] = q;
+          n += 1;
+        }
+      }
+      if (n < 12) continue;
+      let plane = [0, 0, nth(order, n, n >> 1)];
+      for (const over of [0.05, 0.02, 0.008, 0.005]) plane = planeOf(nx, ny, nz, n, plane, over) ?? plane;
       z[v * W + u] = plane[2];
     }
   }
-  return { cell, w: W, h: H, z, low };
+  return { cell, w: W, h: H, z, ground };
 }
 
-function planeOf(points) {
-  if (points.length < 6) return null;
-  const s = new Float64Array(9);
-  for (const [x, y, z] of points) {
-    s[0] += x * x;
-    s[1] += x * y;
-    s[2] += x;
-    s[3] += y * y;
-    s[4] += y;
-    s[5] += 1;
-    s[6] += x * z;
-    s[7] += y * z;
-    s[8] += z;
+/** El suelo que tiene cerca cada cuadro: de lo más bajo que hay a menos de NEARBY metros, casi lo menor. `low`: lo más bajo de cada uno. */
+function groundOf(low, W, H, cell) {
+  const reach = Math.ceil(NEARBY / cell / 6);
+  const [W6, H6] = [Math.ceil(W / 6), Math.ceil(H / 6)];
+  const across = Uint32Array.from({ length: W }, (_, u) => Math.floor(u / 6));
+  const lowest = new Float32Array(W6 * H6).fill(Infinity);
+  for (let v = 0, c = 0; v < H; v += 1) for (let u = 0, row = Math.floor(v / 6) * W6; u < W; u += 1, c += 1) if (low[c] < lowest[row + across[u]]) lowest[row + across[u]] = low[c];
+  const near = new Float32Array(W6 * H6);
+  const list = new Float32Array((2 * reach + 1) ** 2);
+  for (let v = 0; v < H6; v += 1) {
+    for (let u = 0; u < W6; u += 1) {
+      let n = 0;
+      for (let y = Math.max(0, v - reach); y <= Math.min(H6 - 1, v + reach); y += 1) {
+        for (let c = y * W6 + Math.max(0, u - reach), end = y * W6 + Math.min(W6 - 1, u + reach); c <= end; c += 1) {
+          if (lowest[c] === Infinity) continue;
+          list[n] = lowest[c];
+          n += 1;
+        }
+      }
+      near[v * W6 + u] = n ? nth(list, n, Math.floor(n * 0.1)) : Infinity;
+    }
   }
+  const out = new Float32Array(W * H);
+  for (let v = 0, c = 0; v < H; v += 1) for (let u = 0, row = Math.floor(v / 6) * W6; u < W; u += 1, c += 1) out[c] = near[row + across[u]];
+  return out;
+}
+
+/** El plano [a, b, c] (z = a·x + b·y + c) que mejor pasa por los puntos que no sobresalen más de `over` de `plane`. */
+function planeOf(nx, ny, nz, n, [a0, b0, c0], over) {
+  let [xx, xy, sx, yy, sy, count, xz, yz, sz] = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < n; i += 1) {
+    const [x, y, z] = [nx[i], ny[i], nz[i]];
+    const off = z - a0 * x - b0 * y - c0;
+    if (!(off < over && off > -1.5 * over)) continue;
+    xx += x * x;
+    xy += x * y;
+    sx += x;
+    yy += y * y;
+    sy += y;
+    count += 1;
+    xz += x * z;
+    yz += y * z;
+    sz += z;
+  }
+  if (count < 6) return null;
+  const s = [xx, xy, sx, yy, sy, count, xz, yz, sz];
   const det = s[0] * (s[3] * s[5] - s[4] * s[4]) - s[1] * (s[1] * s[5] - s[4] * s[2]) + s[2] * (s[1] * s[4] - s[3] * s[2]);
   if (Math.abs(det) < 1e-9) return null;
   const solve = (a, b, c) => (a * (s[3] * s[5] - s[4] * s[4]) - s[1] * (b * s[5] - s[4] * c) + s[2] * (b * s[4] - s[3] * c)) / det;
@@ -97,13 +174,17 @@ export function heightOn({ cell, w, h, z }, x, y) {
   const [u, v] = [x / cell - 0.5, y / cell - 0.5];
   const [i, j] = [Math.floor(u), Math.floor(v)];
   const [s, t] = [u - i, v - j];
-  let [sum, all] = [0, 0];
+  let sum = 0;
+  let all = 0;
   for (let b = 0; b < 2; b += 1) {
     for (let a = 0; a < 2; a += 1) {
       if (i + a < 0 || j + b < 0 || i + a >= w || j + b >= h) continue;
       const q = z[(j + b) * w + i + a];
       const k = (a ? s : 1 - s) * (b ? t : 1 - t);
-      if (q === q) [sum, all] = [sum + q * k, all + k];
+      if (q === q) {
+        sum += q * k;
+        all += k;
+      }
     }
   }
   return all > 0.49 ? sum / all : NaN;
@@ -114,29 +195,13 @@ export function heightOn({ cell, w, h, z }, x, y) {
  * `site`: las columnas que se quieren (1) o no (0); `finest`: lo que mide en el techo un píxel de las fotos. Da null si no hay techo.
  */
 export function searchArea({ fill, site }, w, h, voxel, bare, finest = 0.01) {
-  const { cell: big, w: W, h: H, z } = bare;
-  // Solo lo que está alto: las juntas de la acera no interesan.
-  const reach = Math.ceil(NEARBY / big / 6);
-  const [W6, H6] = [Math.ceil(W / 6), Math.ceil(H / 6)];
-  const lowest = new Float32Array(W6 * H6).fill(Infinity);
-  for (let c = 0; c < z.length; c += 1) {
-    const at = Math.floor(Math.floor(c / W) / 6) * W6 + Math.floor((c % W) / 6);
-    if (bare.low[c] < lowest[at]) lowest[at] = bare.low[c];
-  }
-  const high = new Uint8Array(W6 * H6);
-  const ground = new Float32Array(W6 * H6);
-  for (let v = 0; v < H6; v += 1) {
-    for (let u = 0; u < W6; u += 1) {
-      const list = [];
-      for (let y = Math.max(0, v - reach); y <= Math.min(H6 - 1, v + reach); y += 1) for (let x = Math.max(0, u - reach); x <= Math.min(W6 - 1, u + reach); x += 1) if (lowest[y * W6 + x] < Infinity) list.push(lowest[y * W6 + x]);
-      ground[v * W6 + u] = list.length ? list.sort((a, b) => a - b)[Math.floor(list.length * 0.1)] : Infinity;
-    }
-  }
+  const { cell: big, w: W, z, ground } = bare;
   let [x0, y0, x1, y1, count] = [Infinity, Infinity, -1, -1, 0];
   const good = new Uint8Array(z.length);
   for (let c = 0; c < z.length; c += 1) {
+    // Solo lo que está alto: las juntas de la acera no interesan.
+    if (!(z[c] - ground[c] > HIGH)) continue;
     const [u, v] = [c % W, Math.floor(c / W)];
-    if (!(z[c] - ground[Math.floor(v / 6) * W6 + Math.floor(u / 6)] > HIGH)) continue;
     const [x, y] = [Math.round(((u + 0.5) * big) / voxel), Math.round(((v + 0.5) * big) / voxel)];
     if (site && !site[Math.min(h - 1, y) * w + Math.min(w - 1, x)]) continue;
     good[c] = 1;
@@ -198,32 +263,12 @@ export function leveled(image, w, h, r) {
   return out;
 }
 
-/** Suaviza por filas y columnas con estos pesos (y otros para el otro sentido). */
-function convolve(from, w, h, across, down) {
-  const r = across.length >> 1;
-  const half = new Float32Array(w * h);
-  for (let y = 0; y < h; y += 1) {
-    const row = y * w;
-    for (let x = r; x < w - r; x += 1) {
-      let sum = 0;
-      for (let k = -r; k <= r; k += 1) sum += across[k + r] * from[row + x + k];
-      half[row + x] = sum;
-    }
-  }
-  const out = new Float32Array(w * h);
-  for (let k = -r; k <= r; k += 1) {
-    const weight = down[k + r];
-    if (!weight) continue;
-    for (let y = r; y < h - r; y += 1) for (let i = y * w, o = (y + k) * w, end = i + w; i < end; i += 1, o += 1) out[i] += weight * half[o];
-  }
-  return out;
-}
-
 /**
  * Qué tan fuerte es la línea que pasa por cada celda y hacia dónde va. `image`: el techo visto desde arriba, con lo parejo en 1 y NaN donde
- * no hay que mirar; `sizes`: el medio ancho de las líneas que se buscan (celdas). Da {force, way (rad, 0 a π)}.
+ * no hay que mirar; `sizes`: el medio ancho de las líneas que se buscan (celdas). Da {force, way (rad, 0 a π)}; donde la fuerza no llega a
+ * `least` no hay hacia dónde.
  */
-export function lineMap(image, w, h, sizes = [1.5, 3]) {
+export function lineMap(image, w, h, { sizes = [1.5, 3], least = 0 } = {}) {
   // Donde no hay techo se sigue con lo de al lado, para que la orilla no parezca una línea.
   const full = new Float32Array(w * h);
   const seen = new Uint8Array(w * h);
@@ -238,19 +283,26 @@ export function lineMap(image, w, h, sizes = [1.5, 3]) {
     const [g0, g1, g2] = [g.map((v) => v / all), g.map((v, i) => ((i - r) / s) * (v / all)), g.map((v, i) => (((i - r) / s) ** 2 - 1) * (v / all))];
     const off = g2.reduce((a, b) => a + b, 0) / g2.length;
     for (let i = 0; i < g2.length; i += 1) g2[i] -= off;
-    const [xx, yy, xy] = [convolve(full, w, h, g2, g0), convolve(full, w, h, g0, g2), convolve(full, w, h, g1, g1)];
-    for (let c = 0; c < full.length; c += 1) {
-      if (!seen[c]) continue;
-      const mean = (xx[c] + yy[c]) / 2;
-      const half = Math.hypot((xx[c] - yy[c]) / 2, xy[c]);
-      // Lo que cambia a través, sin lo que cambia a lo largo: un punto suelto no es una línea.
-      const value = Math.abs(mean) + half - 1.5 * Math.abs(Math.abs(mean) - half);
-      if (value <= force[c]) continue;
-      force[c] = value;
-      // La línea va hacia donde menos cambia.
-      const angle = 0.5 * Math.atan2(xy[c], (xx[c] - yy[c]) / 2);
-      way[c] = (((mean > 0 ? angle + Math.PI / 2 : angle) % Math.PI) + Math.PI) % Math.PI;
-    }
+    // Las tres a la vez, fila por fila.
+    const rows = [0, 1].map(() => new Float32Array(w * h));
+    weighted(full, w, h, [{ across: g2, down: g0 }, { across: g0, down: g2 }, { across: g1, down: g1 }], (k, row, y) => {
+      if (k < 2) return rows[k].set(row, y * w);
+      const [xx, yy] = rows;
+      for (let x = r, c = y * w + r; x < w - r; x += 1, c += 1) {
+        if (!seen[c]) continue;
+        const mean = (xx[c] + yy[c]) / 2;
+        const [apart, both] = [(xx[c] - yy[c]) / 2, row[x]];
+        const half = Math.sqrt(apart * apart + both * both);
+        // Lo que cambia a través, sin lo que cambia a lo largo: un punto suelto no es una línea.
+        const value = Math.abs(mean) + half - 1.5 * Math.abs(Math.abs(mean) - half);
+        if (value <= force[c]) continue;
+        force[c] = value;
+        if (value < least) continue;
+        // La línea va hacia donde menos cambia.
+        const angle = 0.5 * Math.atan2(both, apart);
+        way[c] = (((mean > 0 ? angle + Math.PI / 2 : angle) % Math.PI) + Math.PI) % Math.PI;
+      }
+    });
   }
   return { force, way };
 }
@@ -426,47 +478,74 @@ export function pipeError(views, r, gap, c, sun) {
   const h = r + gap;
   const s = Math.atan(sun);
   const [s0, s1] = [c - r / Math.cos(s) - h * sun, c + r / Math.cos(s) - h * sun];
-  const [m, v] = [[1e-3, 0, 0, 1e-3, 0, 1e-3], [0, 0, 0]];
+  let ll = 1e-3;
+  let lf = 0;
+  let ls = 0;
+  let ff = 1e-3;
+  let fs = 0;
+  let ss = 1e-3;
+  let ly = 0;
+  let fy = 0;
+  let sy = 0;
   let all = 0;
-  for (const { tan, sharp, dark } of views) {
+  for (const view of views) {
+    const { tan, sharp, dark } = view;
+    view.power ??= dark.reduce((sum, v) => sum + v * v, 0);
+    all += view.power;
     const t = Math.atan(tan);
-    const [a, b] = [c - r / Math.cos(t) - h * tan, c + r / Math.cos(t) - h * tan];
+    const cos = Math.cos(t);
+    const [a, b] = [c - r / cos - h * tan, c + r / cos - h * tan];
     // Hasta dónde llega el lado que da al sol.
-    const f = t > s ? s + Math.PI / 2 : s - Math.PI / 2;
+    const before = t > s;
+    const f = before ? s + Math.PI / 2 : s - Math.PI / 2;
     const turn = c + r * Math.sin(f) - (h + r * Math.cos(f)) * tan;
-    const [d0, d1] = t > s ? [turn, b] : [a, turn];
-    for (let k = 0; k < WIDE; k += 1) {
+    // Más allá de lo borroso de las orillas no hay ni tubo ni sombra.
+    const reach = 64 / sharp;
+    const last = Math.min(WIDE - 1, Math.floor((Math.max(b, s1) + reach + INNER) / CUT.step));
+    for (let k = Math.max(0, Math.ceil((Math.min(a, s0) - reach + INNER) / CUT.step)); k <= last; k += 1) {
       const x = k * CUT.step - INNER;
-      const body = edge(x - a, sharp) - edge(x - b, sharp);
-      const flank = edge(x - d0, sharp) - edge(x - d1, sharp);
+      const left = edge(x - a, sharp);
+      const right = edge(x - b, sharp);
+      const half = edge(x - turn, sharp);
+      const body = left - right;
+      const flank = before ? half - right : left - half;
       const shade = (edge(x - s0, sharp) - edge(x - s1, sharp)) * (1 - body);
+      if (body + shade < 1e-6) continue;
       const lit = body - flank;
       const y = dark[k];
-      all += y * y;
-      if (body + shade < 1e-6) continue;
-      m[0] += lit * lit;
-      m[1] += lit * flank;
-      m[2] += lit * shade;
-      m[3] += flank * flank;
-      m[4] += flank * shade;
-      m[5] += shade * shade;
-      v[0] += lit * y;
-      v[1] += flank * y;
-      v[2] += shade * y;
+      ll += lit * lit;
+      lf += lit * flank;
+      ls += lit * shade;
+      ff += flank * flank;
+      fs += flank * shade;
+      ss += shade * shade;
+      ly += lit * y;
+      fy += flank * y;
+      sy += shade * y;
     }
   }
-  for (const i of [0, 3, 5]) m[i] += 0.0007 * views.length;
-  const at = (i, j) => m[i <= j ? [0, 1, 2, 0, 3, 4, 0, 0, 5][i * 3 + j] : [0, 1, 2, 0, 3, 4, 0, 0, 5][j * 3 + i]];
+  const extra = 0.0007 * views.length;
+  ll += extra;
+  ff += extra;
+  ss += extra;
   // De a uno, cada color lo mejor que se puede con los otros dos.
-  const colors = [0, 0, 0];
-  for (let n = 0; n < 12; n += 1) for (let i = 0; i < 3; i += 1) colors[i] = Math.min(DARKEST[i], Math.max(DIMMEST[i], (v[i] - at(i, (i + 1) % 3) * colors[(i + 1) % 3] - at(i, (i + 2) % 3) * colors[(i + 2) % 3]) / at(i, i)));
-  let error = all;
-  for (let i = 0; i < 3; i += 1) error += colors[i] * (at(i, 0) * colors[0] + at(i, 1) * colors[1] + at(i, 2) * colors[2] - 2 * v[i]);
-  return { error: error / views.length, colors };
+  let p = 0;
+  let q = 0;
+  let o = 0;
+  const within = (i, v) => Math.min(DARKEST[i], Math.max(DIMMEST[i], v));
+  for (let n = 0; n < 12; n += 1) {
+    p = within(0, (ly - lf * q - ls * o) / ll);
+    q = within(1, (fy - fs * o - lf * p) / ff);
+    o = within(2, (sy - ls * p - fs * q) / ss);
+  }
+  const error = all + p * (ll * p + lf * q + ls * o - 2 * ly) + q * (lf * p + ff * q + fs * o - 2 * fy) + o * (ls * p + fs * q + ss * o - 2 * sy);
+  return { error: error / views.length, colors: [p, q, o] };
 }
 
 /** En cuántos pedazos se parte la vuelta de un tubo, y hasta dónde se le ve por cada lado (radianes, desde arriba). */
 const [SKIN, ROUND] = [9, 2.1];
+/** Donde hace sus cuentas `skinError`, que se llama miles de veces. */
+const skinBench = { body: new Float64Array(VIEWS * WIDE), side: new Uint8Array(VIEWS * WIDE) };
 
 /**
  * Lo mismo que `pipeError`, sin suponer un techo parejo ni saber dónde está el sol: cada pedazo del techo y del tubo tiene su propio color,
@@ -474,8 +553,7 @@ const [SKIN, ROUND] = [9, 2.1];
  */
 export function skinError(views, r, gap, c) {
   const n = views.length;
-  const body = new Float64Array(n * WIDE);
-  const side = new Uint8Array(n * WIDE);
+  const [body, side] = [skinBench.body, skinBench.side];
   views.forEach(({ tan, sharp }, i) => {
     const t = Math.atan(tan);
     const half = r / Math.cos(t);
@@ -483,6 +561,10 @@ export function skinError(views, r, gap, c) {
     for (let k = 0; k < WIDE; k += 1) {
       const x = k * CUT.step - INNER - mid;
       body[i * WIDE + k] = edge(x + half, sharp) - edge(x - half, sharp);
+      if (body[i * WIDE + k] === 0) {
+        side[i * WIDE + k] = 0;
+        continue;
+      }
       const angle = Math.asin(Math.max(-1, Math.min(1, x / half))) + t;
       side[i * WIDE + k] = Math.max(0, Math.min(SKIN - 1, Math.floor(((angle + ROUND) / (2 * ROUND)) * SKIN)));
     }
@@ -577,11 +659,11 @@ const REACH = 0.7;
 const FAINT = 0.012;
 
 /**
- * De las líneas del techo, las que son tubos. `spots`: los de `probesOn`, cada uno con `views` (lo de `cutsOf`). Da {pipes, sun}; cada tubo,
- * {points: [[x, y, z], ...] (el techo justo debajo del eje), diameter, clearance (alto libre debajo), length}, en metros, con `gain` (qué
- * parte de lo que cambia explica) y `tones` (cuánto más oscuros que el techo son su lado al sol y su lado en sombra).
+ * Lo que hay que probar en unas líneas enteras del techo. `spots`: los de `probesOn`, cada uno con `views` (lo de `cutsOf`); les pone `still`,
+ * lo que cambia el brillo ahí de una foto a otra. Da {few, runs(sun)}: los puntos con que se busca de dónde viene el sol (`sunFrom`) y,
+ * sabiéndolo, los tramos que parecen tubos. Las líneas no dependen unas de otras: se pueden repartir entre varios hilos.
  */
-export function pipesFrom(spots) {
+export function tryLines(spots) {
   const lines = new Map();
   for (const s of spots) {
     if (s.views.length < 6) continue;
@@ -590,7 +672,6 @@ export function pipesFrom(spots) {
     if (!lines.has(s.line)) lines.set(s.line, []);
     lines.get(s.line).push(s);
   }
-  // Primero con el techo parejo y el sol, que mide mejor el grueso.
   const sunny = [];
   for (const line of lines.values()) {
     for (const piece of piecesOf(line, (s) => s.power > FAINT && s.still > STILL * s.power)) {
@@ -604,12 +685,26 @@ export function pipesFrom(spots) {
       if (middle(piece.few.map((s) => Math.min(...s.table))) < 1) sunny.push(piece);
     }
   }
-  const sun = sunny.length ? sunFrom(sunny.flatMap((p) => p.few)) : null;
-  const runs = sunny.flatMap((piece) => runsOf(piece, bySun(piece.list, sun), LIMITS.bySun));
-  // Y donde no salió, sin suponer nada del techo.
-  const done = new Set(runs.map((run) => run.spots[0].line));
-  for (const [id, line] of lines) if (!done.has(id)) for (const piece of piecesOf(line, (s) => s.still > STRONG && stepOf(s.views) < STEP)) runs.push(...runsOf(piece, bySkin(piece.list), LIMITS.bySkin));
-  return { pipes: tidy(runs).filter((pipe) => !ribbed(pipe, spots)), sun: runs.some((run) => run.sunny) ? sun : null };
+  const runs = (sun) => {
+    // Primero con el techo parejo y el sol, que mide mejor el grueso.
+    const out = sun ? sunny.flatMap((piece) => runsOf(piece, bySun(piece.list, sun), LIMITS.bySun)) : [];
+    // Y donde no salió, sin suponer nada del techo.
+    const done = new Set(out.map((run) => run.spots[0].line));
+    for (const [id, line] of lines) if (!done.has(id)) for (const piece of piecesOf(line, (s) => s.still > STRONG && stepOf(s.views) < STEP)) out.push(...runsOf(piece, bySkin(piece.list), LIMITS.bySkin));
+    return out;
+  };
+  return { few: sunny.flatMap((piece) => piece.few), runs };
+}
+
+/**
+ * De los tramos de `tryLines`, los tubos. `spots`: todos los puntos, con su `still`. Da {pipes, sun}; cada tubo, {points: [[x, y, z], ...]
+ * (el techo justo debajo del eje), diameter, clearance (alto libre debajo), length}, en metros, con `gain` (qué parte de lo que cambia
+ * explica) y `tones` (cuánto más oscuros que el techo son su lado al sol y su lado en sombra).
+ */
+export function pipesFrom(runs, spots, sun) {
+  const line = (run) => run.spots[0].line;
+  const list = [...runs].sort((a, b) => b.sunny - a.sunny || line(a) - line(b));
+  return { pipes: tidy(list).filter((pipe) => !ribbed(pipe, spots)), sun: list.some((run) => run.sunny) ? sun : null };
 }
 
 /** Los pedazos de una línea donde se cumple `goes`: puede empezar en un tubo y seguir por la orilla de una sombra. {line, first, list}. */

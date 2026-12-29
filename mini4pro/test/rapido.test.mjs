@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bunchesOf } from "../align-gpu.js";
 import { within } from "../dense.js";
-import { rowsOf, topOf } from "../dense-mesh.js";
+import { rowsOf } from "../cell-kernels.js";
+import { topOf } from "../dense-mesh.js";
 import { finer } from "../dense-paint.js";
 import { openingOrder } from "../dense-photos.js";
 

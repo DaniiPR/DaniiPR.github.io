@@ -250,7 +250,7 @@ test("debajo de la copa de un árbol queda aire, y debajo de la casa no", () => 
     return block;
   });
   const top = topOf(field, blocks);
-  const floors = floorsOf(field, blocks, top, VOXEL);
+  const floors = floorsOf(top, VOXEL);
   const cell = (x, y) => Math.round((y - field.origin[1]) / VOXEL) * top.w + Math.round((x - field.origin[0]) / VOXEL);
   near(floors[cell(4, 4)] * VOXEL + field.origin[2], 0, 0.06, "suelo debajo de la copa");
   assert.ok(Number.isNaN(floors[cell(11, 4)]) && Number.isNaN(floors[cell(7.5, 4)]));
@@ -709,8 +709,8 @@ test("un techo con una hoja encima queda cerrado y a su altura, aunque abajo hay
     return block;
   });
   const top = topOf(field, blocks);
-  const roofs = roofsOf(field, blocks, top, VOXEL);
-  const floors = floorsOf(field, blocks, top, VOXEL, roofs);
+  const roofs = roofsOf(top, VOXEL);
+  const floors = floorsOf(top, VOXEL, roofs);
   const cell = (x, y) => Math.round((y - field.origin[1]) / VOXEL) * top.w + Math.round((x - field.origin[0]) / VOXEL);
   const tall = (v) => v * VOXEL + field.origin[2];
   near(tall(roofs[cell(8, 5)]), 3, 0.06, "el techo a cielo abierto");
@@ -778,8 +778,8 @@ test("debajo de una palma el pretil queda macizo hasta el techo, y el techo, sin
   const { field, blocks, voxel, cell, at } = palm();
   const top = topOf(field, blocks);
   const site = siteOf(top, voxel);
-  const roofs = roofsOf(field, blocks, top, voxel);
-  const floors = floorsOf(field, blocks, top, voxel, roofs);
+  const roofs = roofsOf(top, voxel);
+  const floors = floorsOf(top, voxel, roofs);
   const filled = fillTop(top, voxel, floors, roofs);
   const shade = shaded(filled, top.w, top.h, voxel, 0.8, 1.5);
   const list = evenRoofs({ roofs, floors, fill: filled.fill, shade }, top.w, top.h, voxel);
