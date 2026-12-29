@@ -648,7 +648,7 @@ export function sunFrom(spots) {
  */
 const LIMITS = { bySun: { clear: 0.88, whole: 0.97, fair: 1.1 }, bySkin: { clear: 0.5, whole: 0.62, fair: 0.8 } };
 /** Donde cambia mucho el brillo y nada se mueve (qué parte: en un punto, y en el de en medio de la línea), es una sombra o una raya. */
-const [STILL, MOVES] = [0.12, 0.18];
+const [STILL, MOVES] = [0.12, 0.14];
 /** Lo que tiene que moverse algo para mirarlo con `skinError`, y lo distintos que pueden ser sus dos lados: más es la orilla de una cosa. */
 const [STRONG, STEP] = [0.1, 0.6];
 /** Cuántos puntos seguidos tiene el pedazo más claro. */
