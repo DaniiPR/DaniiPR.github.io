@@ -9,7 +9,7 @@ import { createOpeners, eachPhoto, openingOrder } from "./dense-photos.js?v=2026
 import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261229d";
 import { heightGrid } from "./roof-outline.js?v=20261229d";
 import { facing, PASSES, smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261229d";
-import { guidedOn } from "./smooth-gpu.js?v=20261229b";
+import { guidedOn, movedOn } from "./smooth-gpu.js?v=20261229b";
 import { addThin, THIN } from "./dense-thin.js?v=20261229d";
 import { flattenUnder, tubesOf } from "./dense-pipes.js?v=20261229d";
 import { pipeWorker, searchPipes } from "./pipes-gpu.js?v=20261229d";
@@ -328,7 +328,8 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   // Una hoja es tan fina que moverla dos celdas la encoge.
   const limit = Float32Array.from({ length: mesh.position.length / 3 }, (_, v) => (inCrown(crown, top.w, top.h, voxel, ...[0, 1, 2].map((c) => mesh.position[v * 3 + c] / voxel)) ? voxel : 2 * voxel));
   const toward = await guidedOn(gpu, facing(mesh.position, mesh.index), beside, PASSES);
-  smoothMesh(mesh.position, mesh.index, beside, { most: 2 * voxel, limit, normal: toward });
+  mesh.position = await movedOn(gpu, mesh, toward, limit);
+  smoothMesh(mesh.position, mesh.index, beside, { moves: 0, most: 2 * voxel, limit, normal: toward });
   lap("smooth");
   lighter(faces);
   // El techo y el suelo debajo de una copa, no la copa.
