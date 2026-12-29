@@ -4,7 +4,7 @@ import { openGpu } from "./bvh-gpu.js?v=20261227f";
 import { createStereo } from "./dense-gpu.js?v=20261229d";
 import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, slidesOf, within } from "./dense.js?v=20261229d";
 import { rowsOf } from "./cell-kernels.js?v=20261229f";
-import { bricksOf, closeBlocks, crossed, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, press, rimOf, roofsOf, shaded, siteOf, topOf } from "./dense-mesh.js?v=20261229d";
+import { bricksOf, closeBlocks, crossed, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, piecesOf, press, rimOf, roofsOf, shaded, siteOf, topOf } from "./dense-mesh.js?v=20261229d";
 import { BEST, createPainter } from "./paint-gpu.js?v=20261227f";
 import { createOpeners, eachPhoto, openingOrder } from "./dense-photos.js?v=20261229d";
 import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261229d";
@@ -30,40 +30,37 @@ const SURE = 0.5;
 /** Lo más cerca de una foto que se mide (m). */
 const NEAREST = 0.8;
 
+/** Los hilos de dense-surface.js. */
+const crew = () => Array.from({ length: Math.max(1, (navigator.hardwareConcurrency || 4) - 1) }, () => new Worker(new URL("./dense-surface.js?v=20261229d", import.meta.url), { type: "module" }));
+
 /** Saca la superficie de todos los bloques, repartidos entre varios hilos, y la junta en una sola malla. `from(b)`: {leaves, open} de `evened`. */
-async function surface(field, blocks, voxel, from) {
-  const threads = Math.max(1, (navigator.hardwareConcurrency || 4) - 1);
-  const pool = Array.from({ length: threads }, () => new Worker(new URL("./dense-surface.js?v=20261229d", import.meta.url), { type: "module" }));
+async function surface(field, blocks, voxel, from, pool) {
   const parts = new Array(blocks.length);
   const some = crossed(field, blocks);
   let next = 0;
   let done = 0;
-  try {
-    await Promise.all(pool.map((worker) => new Promise((ok, fail) => {
-      const feed = () => {
-        while (next < blocks.length) {
-          const b = next;
-          next += 1;
-          done += 1;
-          if (!some[b]) continue;
-          // Aquí se junta lo menos posible, porque los demás hilos esperan por este: cada uno arma su bloque.
-          const [block, rim] = [blocks[b].slice(), rimOf(field, blocks, b)];
-          worker.postMessage({ b, block, rim, ...from(b), place: field.list[b], size: field.size, voxel, error: voxel * 0.25 }, [block.buffer, rim.buffer]);
-          return;
-        }
-        ok();
-      };
-      worker.onmessage = ({ data }) => {
-        if (data.index.length) parts[data.b] = data;
-        if (done % 40 === 0) say("surface", 0.61 + (0.09 * done) / blocks.length);
-        feed();
-      };
-      worker.onerror = (event) => fail(new Error(event.message || "Falló un hilo"));
+  await Promise.all(pool.map((worker) => new Promise((ok, fail) => {
+    const feed = () => {
+      while (next < blocks.length) {
+        const b = next;
+        next += 1;
+        done += 1;
+        if (!some[b]) continue;
+        // Aquí se junta lo menos posible, porque los demás hilos esperan por este: cada uno arma su bloque.
+        const [block, rim] = [blocks[b].slice(), rimOf(field, blocks, b)];
+        worker.postMessage({ b, block, rim, ...from(b), place: field.list[b], size: field.size, voxel, error: voxel * 0.25 }, [block.buffer, rim.buffer]);
+        return;
+      }
+      ok();
+    };
+    worker.onmessage = ({ data }) => {
+      if (data.index.length) parts[data.b] = data;
+      if (done % 40 === 0) say("surface", 0.61 + (0.09 * done) / blocks.length);
       feed();
-    })));
-  } finally {
-    for (const worker of pool) worker.terminate();
-  }
+    };
+    worker.onerror = (event) => fail(new Error(event.message || "Falló un hilo"));
+    feed();
+  })));
   const [vertices, corners] = parts.reduce(([v, c], p) => [v + p.key.length, c + p.index.length], [0, 0]);
   const position = new Float32Array(vertices * 3);
   const index = new Uint32Array(corners);
@@ -97,15 +94,19 @@ function areas({ position, index }) {
 function compact(position, index) {
   const to = new Int32Array(position.length / 3).fill(-1);
   const out = new Float32Array(position.length);
+  const next = new Uint32Array(index.length);
   let n = 0;
-  const next = Uint32Array.from(index, (v) => {
+  for (let i = 0; i < next.length; i += 1) {
+    const v = index[i];
     if (to[v] < 0) {
       to[v] = n;
-      out.set(position.subarray(v * 3, v * 3 + 3), n * 3);
+      out[n * 3] = position[v * 3];
+      out[n * 3 + 1] = position[v * 3 + 1];
+      out[n * 3 + 2] = position[v * 3 + 2];
       n += 1;
     }
-    return to[v];
-  });
+    next[i] = to[v];
+  }
   return { position: out.slice(0, n * 3), index: next };
 }
 
@@ -115,6 +116,49 @@ const breathe = () => new Promise((ok) => {
   port1.onmessage = () => ok(port1.close());
   port2.postMessage(0);
 });
+
+/**
+ * Aligera la malla hasta `most` triángulos. Uno solo para toda tarda mucho: primero cada hilo de `pool` aligera un pedazo, casi todo lo que
+ * hace falta, sin tocar su orilla, y al final se aligera entera, que ya es poco. Con `about`, sin eso último: quedan más o menos `most`.
+ */
+async function lighter(mesh, most, pool, about = false) {
+  if (mesh.index.length <= most * 3) return mesh;
+  const pieces = piecesOf(mesh, 5).sort((a, b) => b.index.length - a.index.length);
+  const share = (list, ask, move = () => []) => {
+    let next = 0;
+    const out = new Array(list.length);
+    return Promise.all(pool.map((worker) => new Promise((ok, fail) => {
+      let mine = -1;
+      const feed = () => {
+        mine = next;
+        next += 1;
+        if (mine >= list.length) return ok();
+        const { position, index } = list[mine];
+        worker.postMessage({ position, index, ...ask(list[mine]) }, move(list[mine]));
+      };
+      worker.onmessage = ({ data }) => {
+        out[mine] = data;
+        feed();
+      };
+      worker.onerror = (event) => fail(new Error(event.message || "Falló un hilo"));
+      feed();
+    }))).then(() => out);
+  };
+  // Cuánto hay que moverla para que queden esas: lo dicen unos pedazos de muestra.
+  const some = pieces.filter((_, i) => i % Math.ceil(pieces.length / pool.length) === 0);
+  const tried = await share(some, ({ index }) => ({ target: Math.floor((index.length * most) / mesh.index.length) * 3, error: 1 }));
+  const error = (about ? 1 : 0.7) * tried.map((p) => p.moved).sort((a, b) => a - b)[tried.length >> 1];
+  const done = await share(pieces, () => ({ target: 0, error }), ({ position, index }) => [position.buffer, index.buffer]);
+  const index = new Uint32Array(done.reduce((a, p) => a + p.index.length, 0));
+  let n = 0;
+  done.forEach((p, i) => {
+    for (const v of p.index) index[n++] = pieces[i].from[v];
+  });
+  const less = compact(mesh.position, index);
+  if (about) return less;
+  await MeshoptSimplifier.ready;
+  return compact(less.position, MeshoptSimplifier.simplify(less.index, less.position, 3, Math.min(index.length, most * 3), 1, ["ErrorAbsolute", "Prune"])[0]);
+}
 
 /** Agrega `more` ({position, index}) al final de la malla. */
 function together(mesh, more) {
@@ -305,7 +349,8 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   const eaves = eavesOf(roofs, top.w, top.h, voxel);
   const over = (ground, b, m) => leavesOf(ground, top.w, top.h, voxel, field.list[b], m);
   say("surface", 0.61);
-  let mesh = await surface(field, blocks, voxel, (b) => ({ leaves: over(crown, b), open: over(eaves, b, 0) }));
+  const pool = crew();
+  let mesh = await surface(field, blocks, voxel, (b) => ({ leaves: over(crown, b), open: over(eaves, b, 0) }), pool);
   blocks.length = 0;
   lap("surface");
   say("pipes", 0.71);
@@ -319,14 +364,7 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   for (let i = 0; i < tops.z.length; i += 1) tops.z[i] += field.origin[2];
   lap("tops");
   say("light", 0.72);
-  await MeshoptSimplifier.ready;
-  const lighter = (most) => {
-    // Pedirle las que ya tiene tarda casi lo mismo y no cambia nada.
-    if (mesh.index.length <= most * 3) return;
-    const less = MeshoptSimplifier.simplify(mesh.index, mesh.position, 3, most * 3, 1, ["ErrorAbsolute", "Prune"])[0];
-    mesh = compact(mesh.position, less);
-  };
-  lighter(faces * 2.5);
+  mesh = await lighter(mesh, Math.floor(faces * 2.5), pool, true);
   lap("lighter");
   mesh = compact(mesh.position, withoutCrumbs(mesh.position, mesh.index, { keep: (x, y, z) => has(Math.round(x / voxel), Math.round(y / voxel), Math.round(z / voxel)) }));
   const beside = neighbours(mesh.index);
@@ -336,7 +374,8 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   mesh.position = await movedOn(gpu, mesh, toward, limit);
   smoothMesh(mesh.position, mesh.index, beside, { moves: 0, most: 2 * voxel, limit, normal: toward });
   lap("smooth");
-  lighter(faces);
+  mesh = await lighter(mesh, faces, pool);
+  for (const worker of pool) worker.terminate();
   // El techo y el suelo debajo de una copa, no la copa.
   const leafy = ([x, y, z]) => Math.abs(z / voxel - shade[Math.min(top.h - 1, Math.max(0, Math.floor(y / voxel))) * top.w + Math.min(top.w - 1, Math.max(0, Math.floor(x / voxel)))]) < 0.2 / voxel;
   mesh = finer(mesh, (p, q) => leafy(p) || leafy(q) || leafy(p.map((v, k) => (v + q[k]) / 2)), { over: 0.2 });

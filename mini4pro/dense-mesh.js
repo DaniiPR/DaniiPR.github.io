@@ -919,6 +919,56 @@ export function surfaceOf(pad, [i, j, k], size, id = new Int32Array(P ** 3)) {
   }
   return { position: position.slice(0, vertices * 3), key: key.slice(0, vertices), index: index.slice(0, corners) };
 }
+/**
+ * Parte una malla en cuadros de `side` m vistos desde arriba, para que varios hilos la trabajen a la vez. Da de cada uno {position, index,
+ * from}: sus vértices, sus triángulos y qué vértice de la malla es cada uno de los suyos.
+ */
+export function piecesOf({ position, index }, side) {
+  const count = index.length / 3;
+  let [wide, deep] = [0, 0];
+  for (let i = 0; i < position.length; i += 3) {
+    if (position[i] > wide) wide = position[i];
+    if (position[i + 1] > deep) deep = position[i + 1];
+  }
+  const [W, H] = [Math.floor(wide / side) + 1, Math.floor(deep / side) + 1];
+  const place = new Uint32Array(count);
+  const first = new Uint32Array(W * H + 1);
+  for (let t = 0; t < count; t += 1) {
+    const v = index[t * 3] * 3;
+    place[t] = Math.max(0, Math.floor(position[v + 1] / side)) * W + Math.max(0, Math.floor(position[v] / side));
+    first[place[t] + 1] += 1;
+  }
+  for (let p = 0; p < W * H; p += 1) first[p + 1] += first[p];
+  const sorted = new Uint32Array(count);
+  const next = first.slice();
+  for (let t = 0; t < count; t += 1) sorted[next[place[t]]++] = t;
+  const owner = new Int32Array(position.length / 3).fill(-1);
+  const local = new Uint32Array(owner.length);
+  const vertices = new Uint32Array(owner.length);
+  const out = [];
+  for (let p = 0; p < W * H; p += 1) {
+    if (first[p] === first[p + 1]) continue;
+    const mine = new Uint32Array((first[p + 1] - first[p]) * 3);
+    let n = 0;
+    for (let i = first[p], c = 0; i < first[p + 1]; i += 1) {
+      for (let k = 0; k < 3; k += 1, c += 1) {
+        const v = index[sorted[i] * 3 + k];
+        if (owner[v] !== p) {
+          owner[v] = p;
+          local[v] = n;
+          vertices[n] = v;
+          n += 1;
+        }
+        mine[c] = local[v];
+      }
+    }
+    const [from, at] = [vertices.slice(0, n), new Float32Array(n * 3)];
+    for (let v = 0; v < n; v += 1) for (let a = 0; a < 3; a += 1) at[v * 3 + a] = position[from[v] * 3 + a];
+    out.push({ position: at, index: mine, from });
+  }
+  return out;
+}
+
 /** Las doce aristas de una celda: `esquina << 3 | hacia dónde` (1, 2 o 4: x, y o z). */
 const EDGES = Uint8Array.of(1, 2, 4, 10, 12, 17, 20, 28, 33, 34, 42, 49);
 const around = new Float64Array(8);
