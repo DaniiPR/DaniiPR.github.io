@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, within } from "../dense.js";
-import { bricksOf, closeBlocks, evened, evenRoofs, fillTop, floorsOf, padded, press, roofsOf, shaded, siteOf, surfaceOf, topOf } from "../dense-mesh.js";
+import { bricksOf, closeBlocks, eavesOf, evened, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, padded, press, roofsOf, shaded, siteOf, surfaceOf, topOf } from "../dense-mesh.js";
 import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, shelves, smoothNormals, vertexNormals, withoutGhosts } from "../dense-paint.js";
 import { smoothMesh, withoutCrumbs } from "../dense-smooth.js";
 import { addThin } from "../dense-thin.js";
@@ -264,19 +264,54 @@ test("debajo de la copa de un árbol queda aire, y debajo de la casa no", () => 
   assert.ok(at(11, 4, 3) < 0 && at(11, 4, 1) < 0, "la casa, cerrada");
 });
 
+/** Un bloque con sus tres celdas de más por lado, como el de `padded`: `f(x, y, z)` da lo medido en cada celda del bloque. */
+const Q = N + 6;
+const P = N + 2;
+const block = (f) => Int8Array.from({ length: Q ** 3 }, (_, c) => Math.max(-128, Math.min(127, f((c % Q) - 3, (Math.floor(c / Q) % Q) - 3, Math.floor(c / Q / Q) - 3))));
+/** La celda (x, y, z) del bloque en lo que da `evened`. */
+const cell = (out, x, y, z) => out[x + 1 + P * (y + 1 + P * (z + 1))];
+
 test("los granitos de una sola celda se emparejan y un plano queda donde estaba", () => {
-  const Q = N + 4;
-  const pad = new Int8Array(Q ** 3);
-  for (let z = 0, c = 0; z < Q; z += 1) for (let k = 0; k < Q * Q; k += 1, c += 1) pad[c] = Math.max(-127, Math.min(127, (z - 30) * 42));
-  const speck = 20 + Q * (20 + Q * 40);
-  pad[speck] = -20;
-  pad[10 + Q * (10 + Q * 50)] = -128;
-  const out = evened(pad);
-  const P = Q - 2;
+  const out = evened(block((x, y, z) => (x === 17 && y === 17 && z === 37 ? -20 : x === 7 && y === 7 && z === 47 ? -128 : Math.max(-127, (z - 27) * 42))));
   assert.equal(out.length, P ** 3);
-  assert.ok(out[19 + P * (19 + P * 39)] > 0, "el granito ya no es sólido");
-  assert.equal(out[5 + P * (5 + P * 29)], 0);
-  assert.equal(out[9 + P * (9 + P * 49)], -128, "lo que nadie vio sigue sin verse");
+  assert.ok(cell(out, 17, 17, 37) > 0, "el granito ya no es sólido");
+  assert.equal(cell(out, 3, 3, 27), 0);
+  assert.equal(cell(out, 7, 7, 47), -128, "lo que nadie vio sigue sin verse");
+});
+
+test("un tubo de verja no se borra al emparejar, y la aspereza de un techo sí", () => {
+  // Un tubo de dos celdas de grueso, un techo en z = 10 y en él una costra de una celda de alto.
+  const tube = (x, z) => Math.round((Math.hypot(x - 30.5, z - 40.5) - 1) * 42);
+  const crust = (x, y, z) => z === 11 && x > 5 && x < 9 && y > 5 && y < 9;
+  const out = evened(block((x, y, z) => (crust(x, y, z) ? -10 : Math.max(-127, Math.min(tube(x, z), (z - 10) * 42)))));
+  for (let y = 0; y < N; y += 1) assert.ok(cell(out, 30, y, 40) <= 0 && cell(out, 31, y, 41) <= 0, `el tubo sigue en y = ${y}`);
+  assert.ok(cell(out, 28, 20, 40) > 0 && cell(out, 33, 20, 41) > 0, "y no engorda más de una celda");
+  assert.ok(cell(out, 7, 7, 11) > 0, "la costra del techo se va");
+  assert.equal(cell(out, 40, 40, 10), 0, "el techo no se mueve");
+  // El mismo tubo, pero un techo a 40 cm de su lado queda más alto: es una pared mal vista y se empareja como todo.
+  const [w, voxel] = [N, 0.1];
+  const low = Float32Array.from({ length: w * w }, () => 10);
+  const eave = Float32Array.from({ length: w * w }, (_, c) => (c % w > 34 ? 50 : c % w < 10 ? NaN : 10));
+  const beside = (roofs) => cell(evened(block((x, y, z) => Math.max(-127, Math.min(tube(x, z), (z - 10) * 42))), null, leavesOf(eavesOf(roofs, w, w, voxel), w, w, voxel, [0, 0, 0], 0)), 31, 20, 41);
+  assert.ok(beside(low) <= 0 && beside(eave) > 0, "junto a un alero no se engorda");
+});
+
+test("las hojas se engordan solo debajo de una copa y lejos del techo", () => {
+  // Una copa sobre las columnas de x < 20: debajo, el techo está a 5 celdas de alto.
+  const [w, h] = [N * 2, N];
+  const crown = Float32Array.from({ length: w * h }, (_, c) => (c % w < 20 ? 5 : NaN));
+  const voxel = 0.1;
+  const leaves = leavesOf(crown, w, h, voxel, [0, 0, 0]);
+  assert.ok(leavesOf(crown, w, h, voxel, [1, 0, 0]).every((v) => v === Infinity), "en el bloque de al lado no hay copa");
+  assert.ok(inCrown(crown, w, h, voxel, 4.5, 8, 9.5) && !inCrown(crown, w, h, voxel, 4.5, 8, 8.5), "a más de 40 cm del techo");
+  assert.ok(!inCrown(crown, w, h, voxel, 30, 8, 20) && !inCrown(crown, w, h, voxel, -1, 8, 20));
+  // Una hoja que no llegó a quedar sólida, igual dentro y fuera de la copa, y otra cosa igual pegada al techo.
+  const pad = block((x, y, z) => ((z === 30 || z === 7) && y % 8 < 5 ? 5 : Math.max(-127, Math.min(60, (z - 5) * 42))));
+  const [plain, thick] = [evened(pad), evened(pad, leaves)];
+  assert.ok(cell(thick, 10, 2, 30) < cell(plain, 10, 2, 30), "la hoja se engorda");
+  assert.ok(cell(thick, 10, 2, 30) <= 0);
+  assert.equal(cell(thick, 40, 2, 30), cell(plain, 40, 2, 30), "fuera de la copa, no");
+  assert.equal(cell(thick, 10, 2, 7), cell(plain, 10, 2, 7), "pegado al techo, tampoco");
 });
 
 test("donde el volumen da cero justo, no salen dos vértices en el mismo sitio", () => {
@@ -313,6 +348,15 @@ test("se van los pedacitos del aire y las burbujas, y se quedan la casa y un pos
   // El cubito de 10 cm se queda si es de algo que se escogió aparte.
   const kept = withoutCrumbs(Float32Array.from(mesh.position), index, { keep: (x) => Math.abs(x - 6) < 0.2 });
   assert.deepEqual([...new Set(Array.from(kept, (v) => v >> 3))], [0, 1, 2, 4]);
+});
+
+test("un tramo suelto de la baranda se queda, y un pedazo ancho de casi un metro no", () => {
+  const mesh = { position: [], index: [] };
+  box(mesh, [0, 0, 1.5], [8, 8, 3]);
+  box(mesh, [0, 8, 4], [2, 0.05, 0.05]);
+  box(mesh, [0, -8, 4], [0.85, 0.18, 0.02]);
+  const out = withoutCrumbs(Float32Array.from(mesh.position), Uint32Array.from(mesh.index));
+  assert.deepEqual([...new Set(Array.from(out, (v) => v >> 3))], [0, 1]);
 });
 
 test("un pedacito del techo que toca el resto por un lado de cuatro triángulos no se cae", () => {
@@ -405,7 +449,18 @@ test("el techo áspero queda parejo, con su filo y sin moverse de su sitio", () 
   const after = look();
   assert.ok(after.rough < before * 0.6, `aspereza: ${after.rough}, antes ${before}`);
   near(after.ridge, 0, 0.006, "altura del filo");
-  for (let k = 0; k < p.length; k += 3) assert.ok(Math.hypot(p[k] - position[k], p[k + 1] - position[k + 1], p[k + 2] - position[k + 2]) <= 0.0401);
+  const moved = (q, k) => Math.hypot(q[k] - position[k], q[k + 1] - position[k + 1], q[k + 2] - position[k + 2]);
+  for (let k = 0; k < p.length; k += 3) assert.ok(moved(p, k) <= 0.0401);
+  // Con un límite por vértice, los de la mitad de atrás casi no se mueven.
+  const q = Float32Array.from(position);
+  const limit = Float32Array.from({ length: q.length / 3 }, (_, v) => (v < (w * h) / 2 ? 0.0005 : 0.04));
+  smoothMesh(q, ids, neighbours(ids), { most: 0.04, limit });
+  let far = 0;
+  for (let v = 0; v < limit.length; v += 1) {
+    assert.ok(moved(q, v * 3) <= limit[v] + 1e-4);
+    far = Math.max(far, moved(q, v * 3));
+  }
+  assert.ok(far > 0.001, "los demás sí");
 });
 
 // ---------- La textura ----------

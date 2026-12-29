@@ -1,12 +1,12 @@
 // Un hilo que saca la superficie de un bloque del volumen y la aligera (lo usa dense-worker.js).
-import { evened, surfaceOf } from "./dense-mesh.js?v=20261227h";
+import { evened, surfaceOf } from "./dense-mesh.js?v=20261229b";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
 
 const work = new Int32Array(66 ** 3);
 
-self.addEventListener("message", async ({ data: { b, pad, place, size, voxel, error } }) => {
+self.addEventListener("message", async ({ data: { b, pad, place, size, voxel, error, leaves, open } }) => {
   await MeshoptSimplifier.ready;
-  const { position, key, index } = surfaceOf(evened(pad), place, size, work);
+  const { position, key, index } = surfaceOf(evened(pad, leaves, open), place, size, work);
   if (!index.length) return self.postMessage({ b, index });
   // Desde la esquina del bloque, para no perder decimales. La orilla no se mueve: la comparten dos bloques.
   const local = Float32Array.from(position, (v, i) => (v - place[i % 3] * 64) * voxel);
