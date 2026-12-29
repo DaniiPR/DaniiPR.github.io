@@ -2,6 +2,7 @@
 // partido en objetos. El trabajo pesado está en modelo-worker.js y el dibujo en modelo-view.js.
 import { EVERYTHING, firstBox, outlineOf, squareMetres } from "./cloud-area.js?v=20261227f";
 import { metresPerDegree } from "./geodesy.js?v=20261227g";
+import { MOST, lengthFrom, sizedAgain, sizedGlb, sizedTops } from "./model-size.js?v=20261229a";
 import { areaOf3d, crossed, lineOf } from "./roof-measure.js?v=20261227g";
 import { areaText, depthText, lengthText, noDrain, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261227k";
 import { fallOf, spans } from "./roof-relief.js?v=20261227k";
@@ -179,8 +180,8 @@ async function applyTool() {
     const done = await retouch(from, tool, Number($("retouch-amount").value), (part) => setBusy("retouch", TOOLS[tool].name + " (" + Math.round(part * 100) + " %)"));
     setBusy(null);
     if (!done.blob) return toast(done.why || "No hay nada que cambiar con esa medida.");
-    const { made, again, origin, tops, whole } = from;
-    reopen(Object.assign(new File([done.blob], from.name, { type: "model/gltf-binary" }), { made, again, origin, tops, whole, facts: done.facts, before: from }), done.said);
+    const { made, sized, again, origin, tops, whole } = from;
+    reopen(Object.assign(new File([done.blob], from.name, { type: "model/gltf-binary" }), { made, sized, again, origin, tops, whole, facts: done.facts, before: from }), done.said);
   } catch (error) {
     console.error(error);
     handlers.error({ during: "retouch", message: error.message });
@@ -194,7 +195,7 @@ const handlers = {
   async opened(data) {
     opened = data;
     const [w, h] = data.size;
-    $("model-status").textContent = file.name + ": " + data.triangles.toLocaleString("en-US") + " triángulos, " + number(w, 0) + " × " + number(h, 0) + " m." + (file.made ? " " + file.made : "") + (data.textured ? "" : " Sin textura: los árboles se reconocen peor.");
+    $("model-status").textContent = file.name + ": " + data.triangles.toLocaleString("en-US") + " triángulos, " + number(w, 0) + " × " + number(h, 0) + " m." + (file.made ? " " + file.made : "") + (sizeText() && " " + sizeText()) + (data.textured ? "" : " Sin textura: los árboles se reconocen peor.");
     $("drop").hidden = true;
     $("stage").hidden = false;
     $("model-button").textContent = "Otro GLB";
@@ -336,8 +337,9 @@ async function make3d({ photos = null, again = null, area, faces, name, whole = 
   if (!out) return false;
   const time = (performance.now() - started) / 1000;
   const next = new File([out.blob], name + ".glb", { type: "model/gltf-binary" });
-  next.made = "Hecho con " + out.used + " de " + out.total + " fotos en " + (time < 90 ? number(time, 0) + " s." : number(time / 60) + " min.") + (area ? " Solo el área escogida: para la sombra de lo que hay alrededor hace falta el modelo entero." : "") + " La escala es la del GPS del dron.";
+  next.made = "Hecho con " + out.used + " de " + out.total + " fotos en " + (time < 90 ? number(time, 0) + " s." : number(time / 60) + " min.") + (area ? " Solo el área escogida: para la sombra de lo que hay alrededor hace falta el modelo entero." : "");
   next.again = out.again;
+  next.sized = out.again.sized;
   next.origin = out.origin;
   next.tops = out.tops;
   next.whole = whole;
@@ -842,9 +844,43 @@ function showMeasure() {
       note = "El volumen se cuenta desde el plano que pasa por las esquinas." + (volume.seen < 0.98 ? " Al modelo le falta una parte ahí adentro." : "");
     }
   }
+  $("measure-size").hidden = kind !== "line" || points.length !== 2;
   $("measure-status").replaceChildren(...rows, ...(note ? [make("small", "", note)] : []));
   for (const b of $("measure-kinds").children) b.classList.toggle("selected", b.dataset.kind === kind);
   refresh();
+}
+
+/** De dónde sale el tamaño del modelo. */
+const sizeText = () => (file.sized ? "Tamaño corregido con una medida real de " + long(file.sized) + "." : file.made ? "La escala es la del GPS del dron." : "");
+
+/** El modelo de este archivo, `k` veces más grande: con sus alturas, su alineación y el modelo entero de donde salió. */
+async function resized(from, k, real) {
+  const again = sizedAgain(from.again, k);
+  if (again) again.sized = real;
+  const { made, origin, whole } = from;
+  const next = new File([await sizedGlb(from, k)], from.name, { type: "model/gltf-binary" });
+  return Object.assign(next, { made, origin, again, sized: real, tops: sizedTops(from.tops, k), whole: whole && (await resized(whole, k, real)) });
+}
+
+/** Pone el modelo del tamaño que diga una medida tomada en el sitio, entre los dos puntos tocados. */
+async function applySize() {
+  if (busy || measuring?.points.length !== 2) return;
+  const was = lineOf(measuring.points).sloped;
+  const real = lengthFrom($("measure-real").value, feet);
+  if (!real) return toast("Escribe la medida así: " + (feet ? "40.5, o 40' 6\"." : "12.45."));
+  const k = real / was;
+  if (!(Math.abs(k - 1) <= MOST)) return toast("El modelo dice " + long(was) + " y escribiste " + long(real) + ". Es mucha diferencia: revisa los dos puntos y la unidad.");
+  const from = file;
+  setBusy("size", "Corrigiendo el tamaño");
+  try {
+    const next = Object.assign(await resized(from, k, real), { before: from });
+    setBusy(null);
+    const change = number(100 * Math.abs(k - 1), 2) + " %";
+    reopen(next, "El modelo quedó " + change + (k < 1 ? " más pequeño." : " más grande.") + " «Deshacer», en «Retocar la malla», lo devuelve.");
+  } catch (error) {
+    console.error(error);
+    handlers.error({ during: "size", message: error.message });
+  }
 }
 
 function measure(kind) {
@@ -964,7 +1000,7 @@ async function saveSheet() {
       title: $("sheet-title").value.trim() || "Plano del techo",
       feet,
       notes: [
-        file.made ? "La escala es la del GPS del dron: puede fallar hasta 1 %. Comprueba en el sitio una medida larga." : "La escala es la del modelo que se abrió.",
+        file.sized || !file.made ? sizeText() || "La escala es la del modelo que se abrió." : sizeText().slice(0, -1) + ": puede fallar hasta 1 %. Comprueba en el sitio una medida larga.",
         "Hecho el " + new Date().toLocaleDateString("es-PR", { day: "numeric", month: "long", year: "numeric" }) + ".",
       ],
     });
@@ -1037,7 +1073,7 @@ chooseTool();
 $("retouch-tool").addEventListener("change", chooseTool);
 $("retouch").addEventListener("toggle", () => file && showFacts());
 $("retouch-go").addEventListener("click", applyTool);
-$("retouch-undo").addEventListener("click", () => !busy && reopen(file.before, "Se deshizo el último retoque."));
+$("retouch-undo").addEventListener("click", () => !busy && reopen(file.before, "El modelo volvió a como estaba antes del último cambio."));
 $("retouch-save").addEventListener("click", () => download(file, wholeName()));
 $("splat-button").addEventListener("click", () => {
   const { job } = file.again;
@@ -1104,6 +1140,10 @@ $("measure-undo").addEventListener("click", () => {
   changedMeasure();
 });
 $("measure-clear").addEventListener("click", () => measure(measuring.kind));
+$("measure-size").addEventListener("submit", (event) => {
+  event.preventDefault();
+  applySize();
+});
 $("measure-close").addEventListener("click", () => measure(null));
 $("outline-save").addEventListener("click", () => download(new Blob([outlines.dxf], { type: "image/vnd.dxf" }), baseName() + "-contornos.dxf"));
 $("calculate").addEventListener("click", () => {

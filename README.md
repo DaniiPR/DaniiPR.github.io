@@ -117,7 +117,8 @@ sus medidas sobre la ortofoto, y el relieve con el agua. El DXF lleva lo mismo e
 `CURVAS_DE_NIVEL`, `AGUA`, `DESAGUES` y `DESAGUES_POSIBLES`. «Bajar ortofoto» y «Bajar alturas (DEM)» dan el modelo visto desde arriba en GeoTIFF
 (`geotiff.js`). Hecho con las fotos del dron trae su sitio en el mapa, pero con el error del GPS: en tres trabajos quedó corrido entre
 0.6 y 3 m. «Medir» da distancias, áreas y volúmenes entre los puntos que se tocan (`roof-measure.js`); cerca de una esquina del
-contorno, el punto cae en ella.
+contorno, el punto cae en ella. Si esa distancia se midió en el sitio, se escribe ahí mismo (12.45, 40.5 ft, 40' 6") y el modelo
+entero queda de ese tamaño (`model-size.js`), también lo que se haga después con las mismas fotos.
 
 «Retocar la malla» (`retouch.js`, `mesh-tools.js` y `mesh-tools-worker.js`, en su propio hilo) cuenta triángulos, huecos y pedazos
 sueltos, y con cualquier GLB cierra huecos, suaviza sin mover ningún punto más de lo que se le diga, quita pedazos sueltos y reduce
@@ -145,8 +146,8 @@ parte se hace: todo, una caja que empieza alrededor de la casa y se ajusta arras
 (`cloud-area.js`, sin DOM). «Solo la casa, con más detalle» abre lo mismo cuando el modelo ya está hecho. Esa parte sale hasta con
 1,500,000 triángulos y las fotos a todo su detalle, sin alinearlas de nuevo. El modelo se baja completo o aligerado a unos 600,000
 o 300,000 triángulos; si para llegar ahí hubiera que mover algo más de 6 cm, se queda con unos pocos más. La escala es la del GPS
-del dron: en tres trabajos falló entre 0.1 y 0.8 % (en área, el doble). Para medir más fino hacen falta blancos. Pide WebGPU:
-Chrome o Edge en una computadora.
+del dron: en tres trabajos falló entre 0 y 0.8 % (en área, el doble), que es mucho más que lo que falla la superficie. Una medida
+larga tomada en el sitio la deja en 0.1 a 0.2 %. Pide WebGPU: Chrome o Edge en una computadora.
 
 `mini4pro/splat.html` muestra la propiedad como un splat: millones de gotas de color en vez de una malla. Los carros, los cables, las
 matas y los postes se ven casi como en las fotos, pero la superficie no sirve para medir: para techos y sombra está el modelo. Se hace

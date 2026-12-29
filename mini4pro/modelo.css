@@ -111,6 +111,29 @@
   font-variant-numeric: tabular-nums;
 }
 
+.modelo-real {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px 8px;
+  align-items: center;
+  margin: 0 2px 10px;
+  font-size: 12px;
+}
+
+.modelo-real[hidden] {
+  display: none;
+}
+
+.modelo-real label {
+  grid-column: 1 / -1;
+  color: var(--text-2);
+}
+
+.modelo-real input {
+  min-width: 0;
+  height: 36px;
+}
+
 .modelo-measured small {
   grid-column: 1 / -1;
   color: var(--text-2);
@@ -339,6 +362,11 @@
     width: auto;
     right: 10px;
     max-width: none;
+  }
+
+  /* En el teléfono el panel tapa el modelo: queda la casilla, que ya dice qué va en ella. */
+  .modelo-real label {
+    display: none;
   }
 
   .modelo-tint {
