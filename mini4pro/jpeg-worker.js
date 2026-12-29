@@ -1,5 +1,5 @@
 // Un hilo que escribe tiras de una imagen JPEG (lo usa paint-gpu.js).
-import { countsOf, stripOf } from "./jpeg.js?v=20261229f";
+import { countsOf, stripOf } from "./jpeg.js?v=20261229g";
 
 const mine = new Map();
 

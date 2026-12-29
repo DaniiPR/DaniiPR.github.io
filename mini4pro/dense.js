@@ -1,6 +1,6 @@
 // Las cuentas del modelo 3D denso que no necesitan la tarjeta gráfica: con qué vecinas se compara cada foto y entre qué
 // distancias se busca.
-import { components, dilate, erode, fillHoles } from "./grid.js?v=20261229d";
+import { components, dilate, erode, fillHoles } from "./grid.js?v=20261229g";
 
 /**
  * Las mejores vecinas de cada foto: las que ven los mismos puntos desde un ángulo que deja medir bien (ni casi desde el mismo sitio,

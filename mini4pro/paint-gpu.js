@@ -1,8 +1,8 @@
 // Pega las fotos originales sobre la malla, en la tarjeta gráfica: qué fotos ven cada triángulo sin nada delante, y la imagen
 // grande (el atlas) con el pedazo de foto que le toca a cada parte.
-import { SLID } from "./dense.js?v=20261229d";
-import { codesFor, JPEG_SHADER, jpegOf, shaderTables, WORDS } from "./jpeg.js?v=20261229f";
-import { PHOTO, photoOnCard } from "./photo-texture.js?v=20261229f";
+import { SLID } from "./dense.js?v=20261229g";
+import { codesFor, JPEG_SHADER, jpegOf, shaderTables, WORDS } from "./jpeg.js?v=20261229g";
+import { PHOTO, photoOnCard } from "./photo-texture.js?v=20261229g";
 
 /** Fotos que se recuerdan por triángulo, la mejor primero. */
 export const BEST = 6;
@@ -475,7 +475,7 @@ export async function createPainter({ device }, { width, height, focal, lo, hi }
         for (let l = 1; l < levels; l += 1) pass(smaller, halve, level(l), [[0, level(l - 1)]]);
         device.queue.submit([smaller.finish()]);
         // Los hilos cuentan primero cuánto sale cada símbolo, y con las cuentas de todos se escogen los códigos más cortos.
-        const threads = Array.from({ length: Math.min(strips, Math.max(1, (navigator.hardwareConcurrency || 4) - 2)) }, () => new Worker(new URL("./jpeg-worker.js?v=20261229f", import.meta.url), { type: "module" }));
+        const threads = Array.from({ length: Math.min(strips, Math.max(1, (navigator.hardwareConcurrency || 4) - 2)) }, () => new Worker(new URL("./jpeg-worker.js?v=20261229g", import.meta.url), { type: "module" }));
         const answers = (key) => new Promise((ok, fail) => {
           const list = new Array(strips);
           let left = strips;

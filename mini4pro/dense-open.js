@@ -1,5 +1,5 @@
 // Abre una foto y la entrega lista para la tarjeta gráfica. Lo usan varios a la vez: ver dense-photos.js.
-import { openPlanes } from "./photo-texture.js?v=20261229f";
+import { openPlanes } from "./photo-texture.js?v=20261229g";
 
 self.addEventListener("message", async ({ data: { id, file } }) => {
   try {

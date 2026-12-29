@@ -1,5 +1,5 @@
 // Las cuentas de pipes-gpu.js, en un hilo aparte: el techo pelado, las líneas que se ven en él y cuáles son tubos.
-import { bareRoof, CUTS, cutsOf, leveled, lineMap, pipesFrom, probesOn, searchArea, sunFrom, traceLines, tryLines } from "./dense-pipes.js?v=20261229d";
+import { bareRoof, CUTS, cutsOf, leveled, lineMap, pipesFrom, probesOn, searchArea, sunFrom, traceLines, tryLines } from "./dense-pipes.js?v=20261229g";
 
 /** Con las fotos más lejos que esto, un tubo mide menos de un píxel y no se distingue (metros por píxel). */
 const COARSEST = 0.022;

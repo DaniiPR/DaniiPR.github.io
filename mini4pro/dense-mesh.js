@@ -1,7 +1,7 @@
 // De las distancias medidas en las fotos a una malla cerrada: qué bloques del espacio hacen falta, qué se pone donde ninguna foto
 // vio y cómo se saca la superficie. Todo en metros, z hacia arriba; `voxel` es el lado de una celda.
-import { components, dilate, erode, fillHoles, marks, maximumDisk, minimumDisk, nearest, quantile } from "./grid.js?v=20261229d";
-import { changesOf, closeStack, rowsOf } from "./cell-kernels.js?v=20261229f";
+import { components, dilate, erode, fillHoles, marks, maximumDisk, minimumDisk, nearest, quantile } from "./grid.js?v=20261229g";
+import { changesOf, closeStack, rowsOf } from "./cell-kernels.js?v=20261229g";
 
 const N = 64;
 const UNSEEN = -128;

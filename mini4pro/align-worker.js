@@ -1,11 +1,11 @@
 // Las partes pesadas de alinear las fotos, en otros hilos: leer los puntos de cada foto, comparar dos fotos, ajustar todas y
 // buscar un blanco donde debería estar. El orden lo lleva gcp-align.js.
 import { findFeatures } from "./align-features.js?v=20261227e";
-import { locate, lookAlikes } from "./align-locate.js?v=20261227e";
-import { arrange, comparePhotos, comparePhotosWith, createShare, heightsOf, readFeatures, trusted } from "./align.js?v=20261227e";
+import { locate, lookAlikes } from "./align-locate.js?v=20261229g";
+import { arrange, comparePhotos, comparePhotosWith, createShare, heightsOf, readFeatures, trusted } from "./align.js?v=20261229g";
 import { centerNear, detectTargets } from "./cct.js?v=20261226a";
-import { cardOver } from "./card-port.js?v=20261227e";
-import { cropAround, openPhoto } from "./photo-pixels.js?v=20261227g";
+import { cardOver } from "./card-port.js?v=20261229g";
+import { cropAround, openPhoto } from "./photo-pixels.js?v=20261229g";
 
 /** La foto reducida `by` veces, promediando: así el píxel (x, y) de la grande es exactamente (x / by, y / by) de esta. */
 function shrink(gray, width, height, by) {
@@ -90,7 +90,7 @@ async function features(gray, width, height, pose, lens, key, ready) {
 let share = null;
 /** Otro hilo como este, para el ajuste. */
 function helper() {
-  const worker = new Worker(new URL("./align-worker.js?v=20261227g", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./align-worker.js?v=20261229g", import.meta.url), { type: "module" });
   const ask = (job) =>
     new Promise((ok, no) => {
       worker.onmessage = ({ data }) => ("error" in data ? no(new Error(data.error)) : ok(data.result));

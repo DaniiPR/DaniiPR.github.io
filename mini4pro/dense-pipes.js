@@ -2,7 +2,7 @@
 // como un bulto ancho que levanta el techo a su lado. Aquí se buscan aparte: primero toda línea fina que se vea en el techo desde arriba y,
 // de esas, las que se mueven de una foto a otra como se mueve un tubo que tiene grueso. Una grieta, una mancha o una sombra no se mueven.
 // Sin DOM. Todo en metros, z hacia arriba.
-import { smoothed as weighted } from "./cell-kernels.js?v=20261229f";
+import { smoothed as weighted } from "./cell-kernels.js?v=20261229g";
 
 /** Cuadros con que se saca el techo sin lo que tiene encima (m), y hasta dónde se mira alrededor de cada uno. */
 const [BLOCK, AROUND] = [0.12, 0.6];

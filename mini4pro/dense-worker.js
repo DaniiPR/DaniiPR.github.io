@@ -1,19 +1,19 @@
 // Hace el modelo 3D de las fotos ya alineadas, en otro hilo para que la página no se trabe: distancias en la tarjeta gráfica,
 // una sola malla cerrada y las fotos originales pegadas encima. Entrega un GLB en metros, con la altura hacia arriba.
 import { openGpu } from "./bvh-gpu.js?v=20261227f";
-import { createStereo } from "./dense-gpu.js?v=20261229d";
-import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, slidesOf, within } from "./dense.js?v=20261229d";
-import { rowsOf } from "./cell-kernels.js?v=20261229f";
-import { bricksOf, closeBlocks, crossed, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, piecesOf, press, rimOf, roofsOf, shaded, siteOf, topOf } from "./dense-mesh.js?v=20261229d";
-import { BEST, createPainter } from "./paint-gpu.js?v=20261227f";
-import { createOpeners, eachPhoto, openingOrder } from "./dense-photos.js?v=20261229d";
-import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261229d";
-import { heightGrid } from "./roof-outline.js?v=20261229d";
-import { facing, PASSES, smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261229d";
-import { guidedOn, movedOn } from "./smooth-gpu.js?v=20261229b";
-import { addThin, THIN } from "./dense-thin.js?v=20261229d";
-import { flattenUnder, tubesOf } from "./dense-pipes.js?v=20261229d";
-import { pipeWorker, searchPipes } from "./pipes-gpu.js?v=20261229d";
+import { createStereo } from "./dense-gpu.js?v=20261229g";
+import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, slidesOf, within } from "./dense.js?v=20261229g";
+import { rowsOf } from "./cell-kernels.js?v=20261229g";
+import { bricksOf, closeBlocks, crossed, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, piecesOf, press, rimOf, roofsOf, shaded, siteOf, topOf } from "./dense-mesh.js?v=20261229g";
+import { BEST, createPainter } from "./paint-gpu.js?v=20261229g";
+import { createOpeners, eachPhoto, openingOrder } from "./dense-photos.js?v=20261229g";
+import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261229g";
+import { heightGrid } from "./roof-outline.js?v=20261229g";
+import { facing, PASSES, smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261229g";
+import { guidedOn, movedOn } from "./smooth-gpu.js?v=20261229g";
+import { addThin, THIN } from "./dense-thin.js?v=20261229g";
+import { flattenUnder, tubesOf } from "./dense-pipes.js?v=20261229g";
+import { pipeWorker, searchPipes } from "./pipes-gpu.js?v=20261229g";
 import { TUBES, writeGlb } from "./glb.js?v=20261229d";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
 
@@ -31,7 +31,7 @@ const SURE = 0.5;
 const NEAREST = 0.8;
 
 /** Los hilos de dense-surface.js. */
-const crew = () => Array.from({ length: Math.max(1, (navigator.hardwareConcurrency || 4) - 1) }, () => new Worker(new URL("./dense-surface.js?v=20261229d", import.meta.url), { type: "module" }));
+const crew = () => Array.from({ length: Math.max(1, (navigator.hardwareConcurrency || 4) - 1) }, () => new Worker(new URL("./dense-surface.js?v=20261229g", import.meta.url), { type: "module" }));
 
 /** Saca la superficie de todos los bloques, repartidos entre varios hilos, y la junta en una sola malla. `from(b)`: {leaves, open} de `evened`. */
 async function surface(field, blocks, voxel, from, pool) {

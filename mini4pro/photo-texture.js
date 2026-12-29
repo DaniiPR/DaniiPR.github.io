@@ -1,6 +1,6 @@
 // Las fotos en la tarjeta gráfica. Un JPEG guarda el brillo aparte y el color a la mitad del tamaño: así pesa 2.7 veces menos que
 // con sus tres colores, y mandarlo es lo que más tarda. Los colores se sacan allá, al leerlo.
-import { HEAD_BYTES, jpegInfo } from "./gcp-photos.js?v=20261227g";
+import { HEAD_BYTES, jpegInfo } from "./gcp-photos.js?v=20261229g";
 
 /**
  * Los planos de un JPEG tal como vienen: {all, layout, across, down (cuánto más chico es el color), width, height}. null si no es un

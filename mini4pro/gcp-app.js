@@ -28,12 +28,12 @@ import {
   toOdmList,
   toReadingsCsv,
   withoutCopies,
-} from "./gcp-photos.js?v=20261227g";
+} from "./gcp-photos.js?v=20261229g";
 import { CoordinateFile } from "./coordinate-file.js?v=20261227g";
-import { setupPrint } from "./gcp-print.js?v=20261229e";
+import { setupPrint } from "./gcp-print.js?v=20261229g";
 import { stepText } from "./model-steps.js?v=20261229d";
-import { createViewer } from "./gcp-viewer.js?v=20261227g";
-import { alignable, alignPhotos, camerasOf, isHidden, lookFor, missingTargets, placeTargets, possibleTargets, showSpots, toCamerasCsv, unplaced, whereIn } from "./gcp-align.js?v=20261229d";
+import { createViewer } from "./gcp-viewer.js?v=20261229g";
+import { alignable, alignPhotos, camerasOf, isHidden, lookFor, missingTargets, placeTargets, possibleTargets, showSpots, toCamerasCsv, unplaced, whereIn } from "./gcp-align.js?v=20261229g";
 
 const LOCALE = "es-PR";
 const $ = (id) => document.getElementById(id);
@@ -285,7 +285,7 @@ function startSearch(photos) {
 }
 
 function startWorker(search) {
-  const worker = new Worker(new URL("./cct-worker.js?v=20261227g", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./cct-worker.js?v=20261229g", import.meta.url), { type: "module" });
   let photo = null;
   const finish = (result) => {
     if (state.search !== search) return;

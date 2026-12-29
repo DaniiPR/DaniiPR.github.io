@@ -1,5 +1,5 @@
 // Las fotos en que se ve un punto del modelo, de la que lo ve mejor a la que lo ve peor, y su recorte. Las cuentas no usan la página.
-import { project } from "./align.js?v=20261227e";
+import { project } from "./align.js?v=20261229g";
 
 /** Cuántas se enseñan, y lo ancho del recorte (m) en el sitio. */
 export const SHOWN = 8;

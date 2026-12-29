@@ -9,7 +9,7 @@
 // se detiene mientras tanto: a 2 m/s avanza unos 4 cm, y si no se cuenta, las fotos no casan del todo unas con otras. La pose es la de
 // la fila del medio, y cada foto lleva su `speed`, [este, norte, arriba] por segundo (o por cuadro), si se sabe.
 
-import { solve } from "./solver.js?v=20261229f";
+import { solve } from "./solver.js?v=20261229g";
 
 const rad = (d) => (d * Math.PI) / 180;
 

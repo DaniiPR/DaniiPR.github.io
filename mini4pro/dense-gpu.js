@@ -1,7 +1,7 @@
 // A qué distancia está cada píxel de una foto, comparándola con sus vecinas en la tarjeta gráfica (WebGPU). Prueba planos
 // pequeños en cada píxel y se queda con el que hace que todas las fotos se vean iguales ahí (PatchMatch).
-import { SLID } from "./dense.js?v=20261229d";
-import { PHOTO, photoOnCard } from "./photo-texture.js?v=20261229f";
+import { SLID } from "./dense.js?v=20261229g";
+import { PHOTO, photoOnCard } from "./photo-texture.js?v=20261229g";
 
 /** Fotos vecinas con las que se compara cada una. */
 export const VIEWS = 8;

@@ -1,12 +1,12 @@
 // El trabajo pesado de la página «Sombra del techo», en otro hilo para que no se trabe: abrir el GLB, encontrar techos y objetos,
 // seguir el sol con la tarjeta gráfica (o el procesador) y escribir el GLB por objetos.
-import { dilate } from "./grid.js?v=20261229d";
+import { dilate } from "./grid.js?v=20261229g";
 import { imageBlob, readModel, rejoined, splitByPart, TUBES, withoutTubes, writeGlb } from "./glb.js?v=20261229d";
 import { buildBvh, traceCpu } from "./bvh.js?v=20261225a";
 import { openGpu, traceGpu } from "./bvh-gpu.js?v=20261227f";
-import { buildingOf, colorMap, describe, findObjects, findRoofs, heightMap, labelTriangles, LEAST, perimeter, reachOf, roofPoints, summarize, sunPath } from "./shade.js?v=20261229d";
-import { heightGrid, outlinesDxf, roofOutlines } from "./roof-outline.js?v=20261229d";
-import { contoursOf, reliefOf, shores, waterOf } from "./roof-relief.js?v=20261229d";
+import { buildingOf, colorMap, describe, findObjects, findRoofs, heightMap, labelTriangles, LEAST, perimeter, reachOf, roofPoints, summarize, sunPath } from "./shade.js?v=20261229g";
+import { heightGrid, outlinesDxf, roofOutlines } from "./roof-outline.js?v=20261229g";
+import { contoursOf, reliefOf, shores, waterOf } from "./roof-relief.js?v=20261229g";
 import { volumeOf } from "./roof-measure.js?v=20261227g";
 import { geoTiff } from "./geotiff.js?v=20261227g";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";

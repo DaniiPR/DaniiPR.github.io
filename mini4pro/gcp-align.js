@@ -1,17 +1,17 @@
 // Alinear las fotos del trabajo para saber dónde debería salir cada blanco en todas, como hace Metashape. Aquí se reparte el
 // trabajo entre los hilos (align-worker.js) y se saca el sitio de cada blanco. Las cuentas están en align.js.
-import { landmarksOf, PITCHES } from "./align-locate.js?v=20261227e";
-import { alike, anglesOf, firstLens, intersect, pairsOf, poseAtRow, poseOf, probesOf, project, projectMoving, reachOf, trusted } from "./align.js?v=20261227e";
+import { landmarksOf, PITCHES } from "./align-locate.js?v=20261229g";
+import { alike, anglesOf, firstLens, intersect, pairsOf, poseAtRow, poseOf, probesOf, project, projectMoving, reachOf, trusted } from "./align.js?v=20261229g";
 import { levelOf, turned, uprightTurn } from "./level.js?v=20261227f";
 import { metresPerDegree } from "./geodesy.js?v=20261227g";
-import { cardOver } from "./card-port.js?v=20261227e";
+import { cardOver } from "./card-port.js?v=20261229g";
 
 /** Las fotos se alinean a este ancho o un poco más: con más píxeles se tarda mucho más y se gana poco. */
 const WORK_WIDTH = 1700;
 
 /** Abre la tarjeta gráfica en un hilo suyo, para que la usen todos: {ready (si hay tarjeta), plug() (un puerto más), stop()}. */
 function openCard() {
-  const server = new Worker(new URL("./align-card.js?v=20261229d", import.meta.url), { type: "module" });
+  const server = new Worker(new URL("./align-card.js?v=20261229g", import.meta.url), { type: "module" });
   const broken = new Promise((ok) => {
     server.onerror = (event) => {
       event.preventDefault();
@@ -34,7 +34,7 @@ function createCrew(size, card = null) {
   const waiting = [];
   let stopped = false;
   const start = async () => {
-    const worker = new Worker(new URL("./align-worker.js?v=20261227g", import.meta.url), { type: "module" });
+    const worker = new Worker(new URL("./align-worker.js?v=20261229g", import.meta.url), { type: "module" });
     workers.push(worker);
     if (await card?.ready) {
       const port = card.plug();

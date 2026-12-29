@@ -75,6 +75,17 @@ test("un tubo blanco en un techo blanco se reconoce por su lado oscuro y su somb
   for (const [x, y] of pipes[0].points) near(-(x - 2) * Math.sin(0.4) + (y - 3) * Math.cos(0.4), 0, 0.015, "eje");
 });
 
+test("con las líneas repartidas en varios montones salen los mismos tubos", () => {
+  const lines = [{ long: 3, roof: () => 0.8, pipe: { r: 0.0125, gap: 0, lit: 0.8, dim: 0.35 } }, { long: 2, roof: () => 0.8, pipe: { r: 0.02, gap: 0, lit: 0.8, dim: 0.35 } }];
+  const spots = () => lines.flatMap((line, i) => lineOf(line).map((s) => ({ ...s, line: i, x: s.x + i * 4 })));
+  const [whole, split] = [spots(), spots()];
+  const parts = [1, 0].map((i) => tryLines(split.filter((s) => s.line === i)));
+  const sun = sunFrom(parts.flatMap((part) => part.few).sort((a, b) => a.line - b.line));
+  const { pipes } = found(whole);
+  assert.equal(pipes.length, 2);
+  assert.deepEqual(pipesFrom(parts.flatMap((part) => part.runs(sun)), split, sun).pipes, pipes);
+});
+
 test("una grieta, una raya pintada o una sombra quieta no son un tubo", () => {
   const crack = (_, off) => (Math.abs(off) < 0.012 ? 0.3 : 0.8);
   const edge = (_, off) => (off < 0 ? 0.35 : 0.8);

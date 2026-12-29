@@ -1,6 +1,6 @@
 // Cómo se le pide trabajo por un puerto al hilo que tiene la tarjeta gráfica abierta (align-card.js). Ese hilo atiende a todos: lo que
 // se puede hacer antes o después lo hace el que pide, y las respuestas se entregan sin copiarlas.
-import { gathered, packed } from "./align-gpu.js?v=20261229d";
+import { gathered, packed } from "./align-gpu.js?v=20261229g";
 
 /** La memoria de lo que se manda, para entregarla sin copiarla. */
 const buffersOf = (out) => [...new Set(Object.values(out ?? {}).map((v) => (v instanceof ArrayBuffer ? v : v?.buffer)).filter((b) => b instanceof ArrayBuffer))];

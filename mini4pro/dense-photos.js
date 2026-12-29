@@ -17,7 +17,7 @@ export function createOpeners(threads = Math.max(1, Math.min(4, (navigator.hardw
       waiting.delete(id);
       job?.ok(photo ?? here(job.file));
     };
-    const worker = new Worker(new URL("./dense-open.js?v=20261229f", import.meta.url), { type: "module" });
+    const worker = new Worker(new URL("./dense-open.js?v=20261229g", import.meta.url), { type: "module" });
     const one = { worker, waiting, broken: false };
     worker.onmessage = ({ data }) => settle(data.id, data.photo);
     worker.onerror = (event) => {
