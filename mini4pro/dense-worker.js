@@ -3,7 +3,7 @@
 import { openGpu } from "./bvh-gpu.js?v=20261227f";
 import { createStereo } from "./dense-gpu.js?v=20261229d";
 import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, within } from "./dense.js?v=20261229d";
-import { bricksOf, closeBlocks, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, padded, press, roofsOf, shaded, siteOf, standing, topOf } from "./dense-mesh.js?v=20261229d";
+import { bricksOf, closeBlocks, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, padded, press, roofsOf, rowsOf, shaded, siteOf, standing, topOf } from "./dense-mesh.js?v=20261229d";
 import { BEST, createPainter } from "./paint-gpu.js?v=20261227f";
 import { createOpeners, eachPhoto, openingOrder } from "./dense-photos.js?v=20261229d";
 import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261229d";
@@ -256,9 +256,10 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   if (!field) throw new Error("No se pudo medir la altura con estas fotos.");
   if (field.list.length > 9000) throw new Error("El terreno es muy grande para hacerlo de una vez. Escoge las fotos de una parte.");
   measured.length = 0;
-  const [blocks, thin] = [[], []];
+  const [blocks, rows, thin] = [[], [], []];
   await stereo.fuse(field.list.map((b) => b.map((v, c) => field.origin[c] + v * 64 * voxel)), use.map((id) => ({ id, pose: poses[id] })), voxel, 3 * voxel, SURE, THIN, (i, block, cells) => {
     blocks[i] = block;
+    rows[i] = rowsOf(block);
     thin[i] = cells;
     if (i % 64 === 0) say("fuse", 0.37 + (0.05 * i) / field.list.length);
   });
@@ -266,10 +267,10 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   check();
   lap("fuse");
   say("fill", 0.42);
-  const top = topOf(field, blocks);
+  const top = topOf(field, blocks, rows);
   const site = siteOf(top, voxel);
   if (area) for (let c = 0; c < site.length; c += 1) if (site[c] && !inside(field.origin[0] + (c % top.w) * voxel, field.origin[1] + Math.floor(c / top.w) * voxel)) site[c] = 0;
-  const roofs = roofsOf(field, blocks, top, voxel);
+  const roofs = roofsOf(field, blocks, top, voxel, 1, rows);
   // Los tubos se buscan mientras se hace lo demás. Las capturas no sirven para eso: son borrosas.
   const sharp = use.filter((i) => !cameras[i].loose);
   const search = searchPipes(gpu, counting, { width, height, focal }, sharp.map((i) => ({ pose: poses[i], gray: stereo.photos.get(i) })), field.origin, { roofs, top: top.top, site, w: top.w, h: top.h, voxel }).catch((error) => {
@@ -277,14 +278,15 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
     return null;
   });
   await breathe();
-  const floors = floorsOf(field, blocks, top, voxel, roofs);
+  const floors = floorsOf(field, blocks, top, voxel, roofs, rows);
   await breathe();
-  const filled = fillTop(top, voxel, floors, roofs, standing(field, blocks));
+  const filled = fillTop(top, voxel, floors, roofs, standing(field, blocks, rows));
   await breathe();
   const shade = shaded(filled, top.w, top.h, voxel, 0.8, 1.5);
   const pressed = evenRoofs({ roofs, floors, fill: filled.fill, shade }, top.w, top.h, voxel);
   await breathe();
-  closeBlocks(field, blocks, filled, site, top.w, floors, roofs);
+  closeBlocks(field, blocks, filled, site, top.w, floors, roofs, rows);
+  rows.length = 0;
   await breathe();
   press(field, blocks, pressed.filter((c) => site[c]), roofs, top.w);
   await breathe();

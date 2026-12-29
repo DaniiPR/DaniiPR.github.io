@@ -8,7 +8,7 @@ import {
   MeshBasicMaterial, ShaderMaterial, PointsMaterial, SpriteMaterial, LineBasicMaterial, CanvasTexture, SphereGeometry,
   BoxGeometry, CylinderGeometry, CircleGeometry, RingGeometry, Vector2, Vector3, ShapeUtils, SRGBColorSpace,
   LinearMipmapLinearFilter, BackSide, DoubleSide, OrbitControls, LineSegments2, LineSegmentsGeometry, LineMaterial,
-} from "./vendor/three-lite.js?v=188";
+} from "./vendor/three-lite.js?v=20261229d";
 
 const rad = (d) => (d * Math.PI) / 180;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));

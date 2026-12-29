@@ -34,7 +34,7 @@ export function heightGrid({ position, index }, { cell = 0.02, box, under = null
   return { w, h, cell, x0, y0, z, shaded };
 }
 
-import { nearest } from "./grid.js?v=20261227f";
+import { nearest } from "./grid.js?v=20261229d";
 import { commonLines, polygonsByLines, settle, sidesOf } from "./roof-lines.js?v=20261227h";
 
 /** Lo que pesa un punto del borde que no se ve bien. No es cero: donde todo el borde está tapado, lo medido es lo mejor que hay. */

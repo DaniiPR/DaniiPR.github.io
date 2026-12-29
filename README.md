@@ -93,6 +93,12 @@ no sale del navegador: la cuenta (`shade.js`, `bvh.js`) corre en la tarjeta grá
 el procesador con menos puntos. Los triángulos los reduce meshoptimizer (`mini4pro/vendor/`, licencia MIT). Solo cuenta lo que
 sale en el modelo: las nubes, los cables y lo que quede fuera no están.
 
+El modelo se ve con sus fotos, por su forma o por alturas, con una curva cada tanto. «Sol y sombra» (`sun-panel.js`, y las cuentas en
+`sun-clock.js`, sin DOM) pone el sol a la hora y el mes que se quiera con la sombra que hace sobre el modelo, corre el día solo y pinta
+las horas de sol directo que recibe cada parte del techo. La hora es la del reloj del sitio si el modelo se hizo con las fotos o si la
+latitud es la de Puerto Rico; si no, la solar. Con un modelo hecho en la página, «Fotos de un punto» (`point-panel.js`, `point-photos.js`)
+enseña las fotos originales que mejor ven lo que se toque, sin las que lo tienen tapado, y abre cualquiera entera.
+
 Con «Sacar los contornos» mide los techos marcados (`roof-outline.js` y `roof-lines.js`, sin DOM): el borde exterior, cada área plana hasta el pie del
 pretil por dentro, con su pendiente y su altura, y lo que ocupan los tanques y las consolas. Mira el modelo desde arriba en celdas de
 2 cm, pega a cada superficie lo que sigue su plano, y pone los lados rectos y a escuadra solo donde lo medido lo permite. Lo que tapa
@@ -133,7 +139,8 @@ y busca a qué distancia está cada píxel; se queda con lo que confirman varias
 (`dense-gpu.js`). De ahí saca la malla (`dense-mesh.js`, `dense-surface.js`): lo que ninguna foto vio, como las paredes en un
 vuelo que solo mira hacia abajo, lo cierra con lo que tiene al lado, menos debajo de las copas de los árboles y de las
 marquesinas, donde alguna foto vio que hay aire. El techo que tapa una hoja sale cerrado y a la altura del que se ve a su lado.
-Lo fino, como antenas, postes y hojas, se borra al juntar todas las fotos, porque muchas ven lo que queda detrás; por eso se cuenta
+Las cuentas sobre la cuadrícula vista desde arriba (`grid.js`) usan una función de WebAssembly escrita ahí mismo, y al recorrer lo medido se
+saltan las filas que son todas aire o que nadie vio. Lo fino, como antenas, postes y hojas, se borra al juntar todas las fotos, porque muchas ven lo que queda detrás; por eso se cuenta
 aparte cuántas lo ven y se vuelve a poner lo que confirman por lo menos seis (`dense-thin.js`). Los postes salen algo más gruesos de
 lo que son, y los cables sueltos no salen. Los tubos de una verja y las hojas de una palma se engordan menos de una celda antes de
 emparejar lo medido, para que no se rompan. Después le quita los pedacitos sueltos, menos los tramos largos y derechos, y la

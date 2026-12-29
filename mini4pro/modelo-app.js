@@ -8,11 +8,14 @@ import { areaOf3d, crossed, lineOf } from "./roof-measure.js?v=20261227g";
 import { areaText, depthText, lengthText, noDrain, pipeTags, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261229d";
 import { fallOf, spans } from "./roof-relief.js?v=20261229d";
 import { createMakingView } from "./making-view.js?v=20261229d";
-import { createModelView } from "./modelo-view.js?v=20261227h";
+import { createPointPanel } from "./point-panel.js?v=20261229d";
+import { placeFor } from "./sun-clock.js?v=20261229d";
+import { createSunPanel, hoursColors } from "./sun-panel.js?v=20261229d";
+import { createModelView } from "./modelo-view.js?v=20261229d";
 import { droppedFiles } from "./dropped.js?v=20261226j";
 import { folderOf, foldersOf, inOrder } from "./photo-folders.js?v=20261226j";
 import { TOOLS, factsText, retouch } from "./retouch.js?v=20261229d";
-import { MONTHS } from "./shade.js?v=20261227f";
+import { MONTHS } from "./shade.js?v=20261229d";
 
 const $ = (id) => document.getElementById(id);
 const COLORS = ["#ff7a3c", "#35c46a", "#a06bff", "#e552e5", "#27c9c9", "#ff5a6e", "#b98a3a", "#8fbf3f"];
@@ -24,6 +27,7 @@ const EDGE = "#ff3b30";
 const HIDDEN = "#ffb3ae";
 const AREA = "#7fd4ff";
 const GEAR = "#ffb020";
+const SPOT = "#ffcd44";
 const PIPE = "#d08bff";
 const CURVE = "#ffd9a0";
 const SHORE = "#0a4fd0";
@@ -66,6 +70,12 @@ let saidBefore = "";
 let zone = null;
 /** El dibujo de esa nube. */
 let picker = null;
+/** Cómo se ve el modelo: "photo", "shape" o "heights". El sol a cualquier hora, y las fotos de un punto. */
+let look = "photo";
+let sunny = null;
+let shots = null;
+/** Se están viendo las fotos de un punto: {at ([x, y, z] o null), normal}. */
+let spot = null;
 /** Mientras se hace un modelo: su reloj (de model-steps.js), el paso en que acaba, y el dibujo de lo que va saliendo. */
 let clock = null;
 let [until, ticking, scene] = ["open", 0, null];
@@ -120,7 +130,12 @@ function refresh() {
   $("retouch-undo").hidden = $("retouch-save").hidden = !file?.before;
   $("ortho-save").disabled = $("heights-save").disabled = $("outline-save").disabled = $("sheet-save").disabled = Boolean(busy);
   $("roof-tools").hidden = !outlines;
-  $("measure-button").hidden = Boolean(measuring);
+  $("actions").hidden = Boolean(measuring);
+  $("sun-box").hidden = !sunny?.open;
+  $("spot-box").hidden = !spot;
+  $("spot-button").hidden = !file?.again?.job?.files;
+  $("sun-button").setAttribute("aria-pressed", String(Boolean(sunny?.open)));
+  $("spot-button").setAttribute("aria-pressed", String(Boolean(spot)));
   $("measure").hidden = !measuring;
   $("measure-undo").disabled = $("measure-clear").disabled = !measuring?.points.length;
   $("save-model").disabled = Boolean(busy) || !result;
@@ -222,10 +237,14 @@ const handlers = {
     $("tint-box").hidden = true;
     try {
       view ??= createModelView($("stage"), { onPick: pick, onMove: placeLabels });
+      sunny ??= createSunPanel({ $, view, place, roof: sunnyRoof, repaint: paintOver, changed: refresh });
+      shots ??= createPointPanel({ $, long, far: (m) => (feet ? Math.round(m / 0.3048) + " pies" : Math.round(m) + " m") });
+      if (spot) closeSpot();
       view.resize();
       await view.show(data, stay);
       if (!stay) setView("top");
       stay = false;
+      setLook(look);
     } catch (error) {
       console.error(error);
       return handlers.error({ during: "open", message: "Este navegador no pudo dibujar el modelo en 3D." });
@@ -481,8 +500,8 @@ function showRoofs() {
   $("results").hidden = true;
   $("tint-box").hidden = true;
   drawLines();
-  const label = opened.roofLabel;
-  view.drape((c) => (label[c] ? (chosen.has(label[c]) ? [...ROOF, 120] : [255, 255, 255, 46]) : null));
+  paintOver();
+  sunny.refresh();
   const area = opened.roofs.filter((r) => chosen.has(r.id)).reduce((s, r) => s + r.area, 0);
   $("roof-status").textContent = !opened.roofs.length
     ? "No encontré ningún techo parejo en este modelo."
@@ -492,8 +511,22 @@ function showRoofs() {
   refresh();
 }
 
+/** Lo que va pintado encima del modelo ahora mismo. */
+function paintOver() {
+  if (!opened) return;
+  const hours = sunny.color();
+  if (hours) return view.drape(hours);
+  if (outlines && mode !== "edges") return paintRelief();
+  if (sunny.open || look === "heights") return view.drape(() => null);
+  if (result) return paintResult();
+  const label = opened.roofLabel;
+  const faint = outlines || look === "shape";
+  view.drape((c) => (chosen.has(label[c]) ? [...ROOF, faint ? 45 : 120] : label[c] && !faint ? [255, 255, 255, 46] : null));
+}
+
 function pick(cell, touch) {
   if (busy || !opened) return;
+  if (spot) return spotAt(touch());
   if (measuring) return measureAt(touch());
   if (outlines && mode === "water") return drainAt(touch());
   if (outlines && mode === "relief") return;
@@ -506,6 +539,79 @@ function pick(cell, touch) {
   if (chosen.has(id)) chosen.delete(id);
   else chosen.add(id);
   showRoofs();
+}
+
+// ---------- Cómo se ve: la foto, la forma, las alturas y el sol ----------
+
+/** Las alturas de los colores, sin contar el 1 % más bajo ni el más alto, y una curva cada tanto que salgan de 8 a 20. */
+function heightsShown() {
+  const known = Float32Array.from(opened.z.filter((v) => Number.isFinite(v))).sort();
+  const [low, high] = [0.01, 0.99].map((q) => known[Math.floor(q * (known.length - 1))] ?? 0);
+  const unit = feet ? 0.3048 : 1;
+  const every = [0.1, 0.25, 0.5, 1, 2, 5, 10].map((v) => v * unit).find((v) => (high - low) / v <= 20) ?? 20 * unit;
+  return { low, high: Math.max(high, low + 0.1), every };
+}
+
+function showLegend() {
+  if (look !== "heights" || !opened) return;
+  const { low, high, every } = heightsShown();
+  $("legend-low").textContent = long(low);
+  $("legend-high").textContent = long(high);
+  $("legend-note").textContent = "Una curva cada " + (feet ? number(every / 0.3048, 2) + " pies" : number(every, 2) + " m");
+  view.setLook(look, { low, high, every });
+}
+
+function setLook(name) {
+  look = name;
+  for (const b of $("looks").children) {
+    b.classList.toggle("selected", b.dataset.look === name);
+    b.setAttribute("aria-pressed", String(b.dataset.look === name));
+  }
+  $("legend").hidden = name !== "heights";
+  $("sun-photo").hidden = name !== "photo";
+  $("stage").classList.toggle("with-legend", name === "heights");
+  view.setLook(name);
+  showLegend();
+  paintOver();
+}
+
+const place = () => placeFor(Number.parseFloat($("latitude").value) || 18.2, file.origin?.[1] ?? null);
+
+/** Los techos marcados, para contarles el sol. */
+function sunnyRoof() {
+  const cells = [];
+  opened.roofLabel.forEach((id, c) => chosen.has(id) && Number.isFinite(opened.z[c]) && cells.push(c));
+  return { grid: opened.grid, z: opened.z, cells };
+}
+
+// ---------- Las fotos de un punto ----------
+
+/** Un círculo de `r` metros pegado a la superficie. */
+function around([x, y, z], [a, b, c], r) {
+  const side = Math.abs(c) > 0.9 ? [1, 0, 0] : [-b / Math.hypot(a, b), a / Math.hypot(a, b), 0];
+  const cross = (p, q) => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+  const v = cross([a, b, c], side);
+  const u = cross(v, [a, b, c]);
+  return Array.from({ length: 24 }, (_, i) => {
+    const [p, q] = [r * Math.cos((i * Math.PI) / 12), r * Math.sin((i * Math.PI) / 12)];
+    return [x, y, z].map((w, k) => w + p * u[k] + q * v[k] + 0.02 * [a, b, c][k]);
+  });
+}
+
+function spotAt(point) {
+  if (!point) return;
+  spot = { at: point, normal: view.facing() };
+  drawLines();
+  const { origin } = opened;
+  const inPhotos = point.map((v, k) => v + origin[k]);
+  shots.show(file.again.job, inPhotos, spot.normal, (from) => view.clear(from.map((v, k) => v - origin[k]), point));
+}
+
+function closeSpot() {
+  spot = null;
+  shots.clear();
+  drawLines();
+  refresh();
 }
 
 // ---------- Los contornos ----------
@@ -585,6 +691,7 @@ function drawLines() {
   if (outlines && mode === "edges") drawOutlines();
   else if (outlines) drawRelief();
   if (measuring) drawMeasure();
+  if (spot?.at) view.loop(around(spot.at, spot.normal, 0.16), SPOT, 4);
   buildLabels();
 }
 
@@ -656,9 +763,7 @@ function roofNote() {
 }
 
 function showOutlines() {
-  if (result && mode === "edges") paintResult();
-  else if (mode === "edges") view.drape((c) => (chosen.has(opened.roofLabel[c]) ? [...ROOF, 45] : null));
-  else paintRelief();
+  paintOver();
   drawLines();
   for (const b of $("roof-modes").children) b.classList.toggle("selected", b.dataset.mode === mode);
   $("roof-note").textContent = roofNote();
@@ -700,7 +805,7 @@ function showResult() {
   mode = "edges";
   if (outlines) showOutlines();
   else {
-    paintResult();
+    paintOver();
     drawLines();
   }
   $("tint-box").hidden = !objects.length;
@@ -718,6 +823,7 @@ function showResult() {
       return box;
     }),
   );
+  drawMonths(total);
   $("own-note").textContent = "Por lo que hay alrededor. Las paredes y equipos del propio edificio tapan aparte un " + percent(result.own) + ".";
   $("none-note").hidden = objects.length > 0;
   $("objects").replaceChildren(...objects.map(objectRow));
@@ -726,6 +832,32 @@ function showResult() {
   $("sun-status").textContent = result.rays.toLocaleString("en-US") + " rayos de sol en " + seconds + ", con " + (result.engine === "gpu" ? "la tarjeta gráfica." : "el procesador.");
   refresh();
   $("results").scrollIntoView({ block: "start", behavior: "smooth" });
+}
+
+/** Lo que se pierde cada mes, en barras. Al tocar un mes se ve su sol sobre el modelo. */
+function drawMonths({ months, worst }) {
+  const most = Math.max(5, ...months);
+  const usual = "Toca un mes para ver su sol sobre el modelo.";
+  $("months-note").textContent = usual;
+  $("months").replaceChildren(
+    ...months.map((v, i) => {
+      const b = make("button", i === worst && v > 0 ? "worst" : "");
+      b.type = "button";
+      const bar = make("i");
+      bar.style.height = Math.max(1, (70 * v) / most) + "px";
+      b.append(make("b", "", i === worst && v > 0 ? short(v) : ""), bar, make("span", "", MONTHS[i][0].toUpperCase()));
+      const text = MONTHS[i][0].toUpperCase() + MONTHS[i].slice(1) + ": pierde el " + short(v) + " del sol directo.";
+      b.setAttribute("aria-label", text);
+      for (const type of ["pointerenter", "focus"]) b.addEventListener(type, () => ($("months-note").textContent = text));
+      for (const type of ["pointerleave", "blur"]) b.addEventListener(type, () => ($("months-note").textContent = usual));
+      b.addEventListener("click", () => {
+        if (spot) closeSpot();
+        if (measuring) measure(null);
+        sunny.show(i);
+      });
+      return b;
+    }),
+  );
 }
 
 /** El techo de la propiedad, con su orilla. */
@@ -1189,6 +1321,10 @@ $("outline-button").addEventListener("click", () => {
 $("roof-modes").addEventListener("click", ({ target: { dataset } }) => {
   if (!dataset.mode || dataset.mode === mode) return;
   mode = dataset.mode;
+  if (mode !== "edges" && $("sun-hours").checked) {
+    $("sun-hours").checked = false;
+    sunny.refresh();
+  }
   showOutlines();
 });
 $("units").addEventListener("change", (e) => {
@@ -1197,12 +1333,32 @@ $("units").addEventListener("change", (e) => {
     localStorage.setItem("mini4pro.feet", feet ? "1" : "");
   } catch {}
   showOutlines();
+  showLegend();
   if (measuring) showMeasure();
 });
 $("ortho-save").addEventListener("click", saveOrtho);
 $("heights-save").addEventListener("click", saveHeights);
 $("sheet-save").addEventListener("click", saveSheet);
-$("measure-button").addEventListener("click", () => measure("line"));
+$("measure-button").addEventListener("click", () => {
+  if (spot) closeSpot();
+  measure("line");
+});
+$("looks").addEventListener("click", ({ target: { dataset } }) => dataset.look && setLook(dataset.look));
+$("sun-button").addEventListener("click", () => {
+  if (spot) closeSpot();
+  sunny.toggle();
+});
+$("sun-close").addEventListener("click", () => sunny.toggle(false));
+$("sun-colors").style.background = "linear-gradient(90deg, " + hoursColors() + ")";
+$("latitude").addEventListener("change", () => sunny?.refresh());
+$("spot-button").addEventListener("click", () => {
+  if (spot) return closeSpot();
+  if (sunny.open) sunny.toggle(false);
+  spot = { at: null, normal: null };
+  shots.clear();
+  refresh();
+});
+$("spot-close").addEventListener("click", closeSpot);
 $("measure-kinds").addEventListener("click", ({ target: { dataset } }) => dataset.kind && dataset.kind !== measuring.kind && measure(dataset.kind));
 $("measure-undo").addEventListener("click", () => {
   measuring.points.pop();

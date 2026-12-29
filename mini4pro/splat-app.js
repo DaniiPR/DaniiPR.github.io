@@ -1,6 +1,6 @@
 // La página del splat: lo hace con las fotos del vuelo (las alinea photos-model.js, o llegan ya alineadas de modelo.html) o abre un .ply, y lo
 // deja mirar por todos lados. El entrenamiento y el dibujo están en splat-worker.js.
-import { OrbitControls, PerspectiveCamera } from "./vendor/three-lite.js?v=188";
+import { OrbitControls, PerspectiveCamera } from "./vendor/three-lite.js?v=20261229d";
 import { droppedFiles } from "./dropped.js?v=20261226j";
 import { isPhoto, withoutCopies } from "./gcp-photos.js?v=20261227g";
 import { folderOf, inOrder } from "./photo-folders.js?v=20261226j";

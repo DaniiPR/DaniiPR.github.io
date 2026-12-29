@@ -1005,7 +1005,7 @@ $("cloud-button").addEventListener("click", async () => {
   const { cloud, photos } = state.aligned;
   $("cloud-dialog").showModal();
   try {
-    const { createCloudView } = await import("./align-view.js?v=20261227e");
+    const { createCloudView } = await import("./align-view.js?v=20261229d");
     cloudView ??= createCloudView($("cloud-box"), $("cloud-labels"));
     const marks = [...judge().placed].map(([target, { place }]) => ({ name: `${target}`, at: place }));
     const cameras = [...photos.values()];
@@ -1022,7 +1022,7 @@ $("cloud-button").addEventListener("click", async () => {
 $("cloud-top").addEventListener("click", () => cloudView?.fromAbove());
 $("cloud-side").addEventListener("click", () => cloudView?.fromSide());
 $("cloud-save").addEventListener("click", async () => {
-  const { toPly } = await import("./align-view.js?v=20261227e");
+  const { toPly } = await import("./align-view.js?v=20261229d");
   download(toPly(state.aligned.cloud), "nube_ligera.ply", "application/octet-stream");
 });
 $("cameras-save").addEventListener("click", () => download(toCamerasCsv(camerasOf(state.aligned, state.photos)), "camaras.csv", "text/csv"));

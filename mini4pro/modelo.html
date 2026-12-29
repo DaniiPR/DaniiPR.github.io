@@ -193,6 +193,8 @@
           <div id="results" hidden>
             <div class="section-title">SOL DIRECTO QUE PIERDE EL TECHO</div>
             <div id="stats" class="stats ppk-stats"></div>
+            <div id="months" class="modelo-months" role="group" aria-label="Sol que se pierde cada mes"></div>
+            <p id="months-note" class="modelo-months-note" role="status"></p>
             <p id="own-note" class="section-note"></p>
             <div id="warnings"></div>
             <div class="section-title">LO QUE LE DA SOMBRA</div>
@@ -234,7 +236,37 @@
           <button id="view-top" type="button" class="selected">Desde arriba</button>
           <button id="view-side" type="button">En 3D</button>
         </div>
-        <button id="measure-button" class="modelo-measure-button" type="button">Medir</button>
+        <div id="looks" class="modelo-looks segmented" role="group" aria-label="Cómo se ve el modelo">
+          <button type="button" data-look="photo" class="selected">Foto</button>
+          <button type="button" data-look="shape">Forma</button>
+          <button type="button" data-look="heights">Alturas</button>
+        </div>
+        <div id="legend" class="modelo-legend" hidden><span id="legend-low"></span><i></i><span id="legend-high"></span><small id="legend-note"></small></div>
+        <div id="actions" class="modelo-actions">
+          <button id="measure-button" type="button">Medir</button>
+          <button id="sun-button" type="button">Sol y sombra</button>
+          <button id="spot-button" type="button" hidden>Fotos de un punto</button>
+        </div>
+        <div id="sun-box" class="modelo-card" role="group" aria-label="El sol a cualquier hora" hidden>
+          <div class="modelo-card-top"><b id="sun-when"></b><button id="sun-close" type="button" aria-label="Cerrar">×</button></div>
+          <div class="modelo-sun-row">
+            <button id="sun-play" type="button" aria-label="Correr el día">▶</button>
+            <input id="sun-time" type="range" step="1" aria-label="Hora del día" />
+          </div>
+          <div id="sun-months" class="segmented" role="group" aria-label="Mes"></div>
+          <p id="sun-where"></p>
+          <label class="ppk-check"><input id="sun-hours" type="checkbox" /><span>Pintar las horas de sol de ese día en el techo</span></label>
+          <div id="sun-scale" hidden>
+            <div class="modelo-legend-row"><span id="sun-low"></span><i id="sun-colors"></i><span id="sun-high"></span></div>
+            <p id="sun-mean"></p>
+          </div>
+          <p id="sun-photo" class="modelo-card-note">Las fotos ya traen pintada la sombra de la hora del vuelo. En «Forma» se ve solo la de esta hora.</p>
+        </div>
+        <div id="spot-box" class="modelo-card" role="group" aria-label="Fotos de un punto" hidden>
+          <div class="modelo-card-top"><b>Fotos de un punto</b><button id="spot-close" type="button" aria-label="Cerrar">×</button></div>
+          <p id="spot-note" role="status"></p>
+          <div id="spot-shots" class="modelo-shots"></div>
+        </div>
         <div id="measure" class="modelo-measure" hidden>
           <div id="measure-kinds" class="segmented" role="group" aria-label="Qué se mide">
             <button type="button" data-kind="line" class="selected">Distancia</button>
@@ -270,6 +302,10 @@
       <div id="busy" class="modelo-busy" role="status" hidden></div>
     </main>
 
+    <div id="photo-view" class="modelo-photo" role="dialog" aria-label="La foto entera" hidden>
+      <canvas id="photo-canvas"></canvas>
+      <div class="modelo-photo-top"><b id="photo-name"></b><button id="photo-out" type="button" aria-label="Alejar">−</button><button id="photo-in" type="button" aria-label="Acercar">+</button><button id="photo-close" type="button" aria-label="Cerrar">×</button></div>
+    </div>
     <div id="toast" class="toast gcp-toast" role="status" hidden><span id="toast-text"></span></div>
     <div id="drop-veil" class="gcp-veil" hidden>Suelta el modelo o las fotos</div>
 

@@ -69,7 +69,6 @@
   font-size: 11px;
 }
 
-.modelo-measure-button,
 .modelo-measure {
   position: absolute;
   z-index: 3;
@@ -81,14 +80,341 @@
   box-shadow: var(--shadow-sm);
 }
 
-.modelo-measure-button {
+/* Una barra por mes, desde la misma línea. */
+.modelo-months {
+  display: flex;
+  gap: 2px;
+  margin-top: 12px;
+}
+
+.modelo-months button {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  height: 108px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.modelo-months button:hover {
+  background: var(--card-hover);
+}
+
+.modelo-months b {
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.modelo-months i {
+  width: 62%;
+  max-width: 14px;
+  border-radius: 4px 4px 0 0;
+  background: var(--accent);
+  opacity: 0.55;
+}
+
+.modelo-months .worst i,
+.modelo-months button:hover i {
+  opacity: 1;
+}
+
+.modelo-months span {
+  align-self: stretch;
+  margin-top: 0;
+  padding-top: 4px;
+  border-top: 1px solid var(--chart-zero);
+  text-align: center;
+}
+
+.modelo-months-note {
+  margin: 6px 0 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.modelo-actions {
+  position: absolute;
+  z-index: 3;
+  top: 16px;
+  left: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: calc(100% - 230px);
+}
+
+.modelo-actions button {
   height: 38px;
   padding: 0 18px;
+  border: none;
   border-radius: 999px;
+  background: var(--panel-solid);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
   font: inherit;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+}
+
+.modelo-actions button:hover {
+  color: var(--accent-text);
+}
+
+.modelo-actions button[aria-pressed="true"] {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.modelo-looks {
+  position: absolute;
+  z-index: 3;
+  top: 62px;
+  right: 16px;
+  width: auto;
+  background: var(--panel-solid);
+  box-shadow: var(--shadow-sm);
+}
+
+.modelo-looks button {
+  padding: 0 14px;
+}
+
+.modelo-legend {
+  position: absolute;
+  z-index: 3;
+  top: 114px;
+  right: 16px;
+  display: grid;
+  grid-template-columns: auto 110px auto;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 9px 14px;
+  border-radius: 12px;
+  background: var(--panel-solid);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.modelo-legend i,
+.modelo-legend-row i {
+  height: 10px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, #440154, #3b528b, #21918c, #5ec962, #fde725);
+}
+
+.modelo-legend small {
+  grid-column: 1 / -1;
+  color: var(--text-2);
+  font-size: 11px;
+  text-align: center;
+}
+
+.modelo-card {
+  position: absolute;
+  z-index: 3;
+  bottom: 20px;
+  left: 50%;
+  width: min(460px, calc(100% - 32px));
+  padding: 12px 16px 14px;
+  transform: translateX(-50%);
+  border-radius: 16px;
+  background: var(--panel-solid);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+  font-size: 13px;
+}
+
+#spot-box {
+  width: min(860px, calc(100% - 32px));
+}
+
+.modelo-card p {
+  margin: 8px 0 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.modelo-card .segmented {
+  margin-top: 8px;
+}
+
+.modelo-card .segmented button {
+  height: 28px;
+  padding: 0 2px;
+  font-size: 12px;
+}
+
+.modelo-card .ppk-check {
+  margin-top: 8px;
+}
+
+.modelo-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.modelo-card-top button,
+.modelo-photo-top button {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.modelo-card-top button:hover,
+.modelo-photo-top button:hover {
+  background: var(--card-hover);
+}
+
+.modelo-sun-row {
+  display: grid;
+  grid-template-columns: 36px 1fr;
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.modelo-sun-row button {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+/* De la salida a la puesta del sol. */
+.modelo-sun-row input {
+  width: 100%;
+  height: 10px;
+  margin: 0;
+  border-radius: 5px;
+  appearance: none;
+  background: linear-gradient(90deg, #e8743b, #f9c25c 18%, #ffe9a8 50%, #f9c25c 82%, #e8743b);
+  cursor: pointer;
+}
+
+.modelo-sun-row input::-webkit-slider-thumb {
+  width: 22px;
+  height: 22px;
+  appearance: none;
+  border: 3px solid #ffffff;
+  border-radius: 50%;
+  background: #f59a23;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.4);
+}
+
+.modelo-sun-row input::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border: 3px solid #ffffff;
+  border-radius: 50%;
+  background: #f59a23;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.4);
+}
+
+.modelo-legend-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.modelo-shots {
+  display: flex;
+  gap: 10px;
+  margin-top: 10px;
+  overflow-x: auto;
+}
+
+.modelo-shots:empty {
+  display: none;
+}
+
+.modelo-shot {
+  flex: 0 0 150px;
+  display: grid;
+  gap: 6px;
+  padding: 0 0 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11.5px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.modelo-shot canvas,
+.modelo-shot i {
+  width: 150px;
+  height: 150px;
+  border-radius: 12px;
+  background: var(--field);
+}
+
+.modelo-shot:hover canvas {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
+
+.modelo-photo {
+  position: fixed;
+  z-index: 2000;
+  inset: 0;
+  background: #0b0e11;
+}
+
+.modelo-photo canvas {
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: grab;
+}
+
+.modelo-photo-top {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 16px;
+  border-radius: 999px;
+  background: var(--panel-solid);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+  font-size: 13px;
 }
 
 .modelo-measure {
@@ -148,7 +474,7 @@
 .modelo-tint {
   position: absolute;
   z-index: 3;
-  top: 64px;
+  top: 114px;
   right: 16px;
   margin: 0;
   padding: 7px 12px;
@@ -472,7 +798,47 @@
     right: 10px;
   }
 
-  .modelo-measure-button,
+  .modelo-actions {
+    top: 10px;
+    left: 10px;
+    flex-direction: column;
+    align-items: flex-start;
+    max-width: none;
+  }
+
+  .modelo-actions button {
+    height: 34px;
+    padding: 0 13px;
+  }
+
+  .modelo-looks {
+    top: 54px;
+    right: 10px;
+  }
+
+  .modelo-legend {
+    top: 100px;
+    right: 10px;
+    grid-template-columns: auto 70px auto;
+  }
+
+  /* Sobre los controles, para que no tape el modelo. */
+  .modelo-work:has(.modelo-card:not([hidden])) {
+    z-index: 1100;
+  }
+
+  .modelo-card,
+  #spot-box {
+    position: fixed;
+    bottom: 10px;
+    width: calc(100% - 20px);
+    padding: 12px 14px;
+  }
+
+  .modelo-card-note {
+    display: none;
+  }
+
   .modelo-measure {
     top: 10px;
     left: 10px;
@@ -491,7 +857,7 @@
   }
 
   .modelo-tint {
-    top: 58px;
+    top: 100px;
     right: 10px;
   }
 
