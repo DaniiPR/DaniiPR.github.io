@@ -670,38 +670,90 @@ const P = N + 2;
 const W = 3;
 const Q = N + 2 * W;
 
-/** Copia el bloque `b` con tres celdas de sus vecinos alrededor (-128 donde no hay). Da null si por él no pasa la superficie. */
-export function padded(field, blocks, b) {
+/** Cuántas celdas de sus vecinos lleva cada bloque alrededor. */
+const RIM = Q ** 3 - N ** 3;
+/** De qué celdas a qué celdas se toma del vecino de atrás (-1), del mismo bloque (0) o del de adelante (1), y en cuál quedan. */
+const SPANS = [[N - W, N, 0], [0, N, W], [0, W, N + W]];
+
+/** Lo que vale todo el bloque, si es una sola cosa: 127 (aire), -127 (macizo) o -128 (sin ver). Si tiene de todo, 0. */
+function onlyOne(block) {
+  const four = new Int32Array(block.buffer, block.byteOffset, block.length / 4);
+  const first = four[0];
+  if (first !== 0x7f7f7f7f && first !== -0x7f7f7f80 && first !== -0x7e7e7e7f) return 0;
+  for (let i = 1; i < four.length; i += 1) if (four[i] !== first) return 0;
+  return block[0];
+}
+
+/** Los bloques por donde puede pasar la superficie: 1 los que, con sus vecinos, tienen aire y algo macizo. */
+export function crossed(field, blocks) {
+  const [nx, ny, nz] = field.size;
+  const only = Int8Array.from(blocks, onlyOne);
+  return Uint8Array.from(field.list, ([i, j, k]) => {
+    let [air, solid] = [false, false];
+    for (let t = Math.max(0, k - 1); t <= Math.min(nz - 1, k + 1); t += 1) {
+      for (let v = Math.max(0, j - 1); v <= Math.min(ny - 1, j + 1); v += 1) {
+        for (let u = Math.max(0, i - 1); u <= Math.min(nx - 1, i + 1); u += 1) {
+          const n = field.at[u + nx * (v + ny * t)];
+          if (n < 0 || only[n] === UNSEEN) continue;
+          if (only[n] >= 0) air = true;
+          if (only[n] <= 0) solid = true;
+        }
+      }
+    }
+    return air && solid ? 1 : 0;
+  });
+}
+
+/** Las tres celdas de los vecinos que rodean al bloque `b` (-128 donde no hay), en el orden en que las lee `padOf`. */
+export function rimOf(field, blocks, b) {
   const [i, j, k] = field.list[b];
   const [nx, ny, nz] = field.size;
-  const out = new Int8Array(Q ** 3).fill(UNSEEN);
-  const span = (s) => (s < 0 ? [N - W, N, 0] : s ? [0, W, N + W] : [0, N, W]);
-  for (let c = -1; c <= 1; c += 1) {
-    for (let b = -1; b <= 1; b += 1) {
-      for (let a = -1; a <= 1; a += 1) {
-        const [u, v, t] = [i + a, j + b, k + c];
-        if (u < 0 || v < 0 || t < 0 || u >= nx || v >= ny || t >= nz) continue;
-        const n = field.at[u + nx * (v + ny * t)];
-        if (n < 0) continue;
-        const [x0, x1, px] = span(a);
-        const [y0, y1, py] = span(b);
-        const [z0, z1, pz] = span(c);
-        const block = blocks[n];
-        const long = x1 - x0;
-        for (let z = z0; z < z1; z += 1) {
-          for (let y = y0; y < y1; y += 1) {
-            const from = x0 + N * (y + N * z);
-            const to = px + Q * (py + y - y0 + Q * (pz + z - z0));
-            for (let x = 0; x < long; x += 1) out[to + x] = block[from + x];
+  const out = new Int8Array(RIM);
+  let to = 0;
+  for (let c = 0; c < 3; c += 1) {
+    const [z0, z1] = SPANS[c];
+    for (let v = 0; v < 3; v += 1) {
+      const [y0, y1] = SPANS[v];
+      for (let a = 0; a < 3; a += 1) {
+        if (a === 1 && v === 1 && c === 1) continue;
+        const [x0, x1] = SPANS[a];
+        const [p, q, t] = [i + a - 1, j + v - 1, k + c - 1];
+        const n = p < 0 || q < 0 || t < 0 || p >= nx || q >= ny || t >= nz ? -1 : field.at[p + nx * (q + ny * t)];
+        const cells = (x1 - x0) * (y1 - y0) * (z1 - z0);
+        if (n < 0) out.fill(UNSEEN, to, to + cells);
+        else {
+          const block = blocks[n];
+          let put = to;
+          for (let z = z0; z < z1; z += 1) for (let y = y0; y < y1; y += 1) for (let e = x0 + N * (y + N * z), end = e + x1 - x0; e < end; e += 1, put += 1) out[put] = block[e];
+        }
+        to += cells;
+      }
+    }
+  }
+  return out;
+}
+
+/** El bloque con lo de sus vecinos (`rim`, lo de `rimOf`) alrededor. `out`: dónde ponerlo. */
+export function padOf(block, rim, out = new Int8Array(Q ** 3)) {
+  let from = 0;
+  for (let c = 0; c < 3; c += 1) {
+    const [z0, z1, pz] = SPANS[c];
+    for (let v = 0; v < 3; v += 1) {
+      const [y0, y1, py] = SPANS[v];
+      for (let a = 0; a < 3; a += 1) {
+        const [x0, x1, px] = SPANS[a];
+        const mine = a === 1 && v === 1 && c === 1;
+        for (let z = 0; z < z1 - z0; z += 1) {
+          for (let y = 0; y < y1 - y0; y += 1) {
+            const to = px + Q * (py + y + Q * (pz + z));
+            if (mine) out.set(block.subarray(N * (y + N * z), N * (y + N * z) + N), to);
+            else for (let x = 0; x < x1 - x0; x += 1, from += 1) out[to + x] = rim[from];
           }
         }
       }
     }
   }
-  let air = false;
-  let solid = false;
-  for (let c = 0; c < out.length && !(air && solid); c += 1) if (out[c] !== UNSEEN) out[c] > 0 ? (air = true) : (solid = true);
-  return air && solid ? out : null;
+  return out;
 }
 
 /**
@@ -783,31 +835,74 @@ export function leavesOf(ground, w, h, voxel, [i, j, k], over = LEAF) {
  * otro sitio. `leaves` y `open`: lo de `leavesOf`. Recibe lo de `padded` y da dos celdas menos por cada lado.
  */
 export function evened(pad, leaves = null, open = null) {
-  let now = new Float32Array(Q ** 3);
-  let sure = new Float32Array(Q ** 3);
-  for (let c = 0; c < pad.length; c += 1) if (pad[c] !== UNSEEN) [now[c], sure[c]] = [pad[c], 1];
-  for (const s of [1, Q, Q * Q]) {
-    const next = new Float32Array(Q ** 3);
-    const also = new Float32Array(Q ** 3);
-    for (let c = s; c < pad.length - s; c += 1) {
-      next[c] = now[c - s] + 2 * now[c] + now[c + s];
-      also[c] = sure[c - s] + 2 * sure[c] + sure[c + s];
+  // Tres de cada cuatro filas son todas de aire, todas macizas o todas sin ver, igual que las de su alrededor: esas quedan como están.
+  const only = new Int8Array(Q * Q);
+  for (let r = 0; r < only.length; r += 1) {
+    const [from, first] = [r * Q, pad[r * Q]];
+    if (first > -127 && first < 127) continue;
+    let x = 1;
+    while (x < Q && pad[from + x] === first) x += 1;
+    if (x === Q) only[r] = first;
+  }
+  const plain = (r) => only[r] !== 0 && [-Q - 1, -Q, -Q + 1, -1, 1, Q - 1, Q, Q + 1].every((d) => only[r + d] === only[r]);
+  // Las que hay que emparejar, sumando primero a lo largo de cada fila, después entre filas y después entre capas. En `sure`, cuántas
+  // de las que se sumaron se vieron.
+  const need = new Uint8Array(Q * Q);
+  const [first, second] = [new Uint8Array(Q * Q), new Uint8Array(Q * Q)];
+  for (let z = W - 1; z < Q - W + 1; z += 1) {
+    for (let y = W - 1, r = y + Q * z; y < Q - W + 1; y += 1, r += 1) {
+      if (plain(r)) continue;
+      need[r] = 1;
+      for (const d of [-Q, 0, Q]) second[r + d] = first[r + d - 1] = first[r + d] = first[r + d + 1] = 1;
     }
-    [now, sure] = [next, also];
+  }
+  const { along, seenAlong, across, seenAcross } = bench;
+  for (let r = 0; r < only.length; r += 1) {
+    if (!first[r]) continue;
+    for (let c = r * Q + 1, end = c + Q - 2; c < end; c += 1) {
+      const [a, b, d] = [pad[c - 1], pad[c], pad[c + 1]];
+      along[c] = (a === UNSEEN ? 0 : a) + (b === UNSEEN ? 0 : 2 * b) + (d === UNSEEN ? 0 : d);
+      seenAlong[c] = (a === UNSEEN ? 0 : 1) + (b === UNSEEN ? 0 : 2) + (d === UNSEEN ? 0 : 1);
+    }
+  }
+  for (let r = 0; r < only.length; r += 1) {
+    if (!second[r]) continue;
+    for (let c = r * Q + 1, end = c + Q - 2; c < end; c += 1) {
+      across[c] = along[c - Q] + 2 * along[c] + along[c + Q];
+      seenAcross[c] = seenAlong[c - Q] + 2 * seenAlong[c] + seenAlong[c + Q];
+    }
   }
   const out = new Int8Array(P ** 3);
+  const S = Q * Q;
   for (let z = 0, to = 0; z < P; z += 1) {
     for (let y = 0; y < P; y += 1) {
-      for (let x = 0, c = W - 1 + Q * (y + W - 1 + Q * (z + W - 1)); x < P; x += 1, c += 1, to += 1) {
-        out[to] = pad[c] === UNSEEN ? UNSEEN : Math.round(now[c] / sure[c]);
-        if (out[to] === UNSEEN) continue;
+      const r = y + W - 1 + Q * (z + W - 1);
+      const mixed = need[r] === 1;
+      if (!mixed) {
+        const v = only[r];
+        out.fill(v, to, to + P);
+        if (v === UNSEEN || !leaves) {
+          to += P;
+          continue;
+        }
+      }
+      for (let x = 0, c = W - 1 + Q * r; x < P; x += 1, c += 1, to += 1) {
+        if (mixed) {
+          if (pad[c] === UNSEEN) {
+            out[to] = UNSEEN;
+            continue;
+          }
+          out[to] = Math.round((across[c - S] + 2 * across[c] + across[c + S]) / (seenAcross[c - S] + 2 * seenAcross[c] + seenAcross[c + S]));
+        }
         if (leaves && z >= leaves[y * P + x]) out[to] = Math.max(-127, out[to] - MORE);
-        else if (out[to] > 0 && out[to] < MORE && pad[c] <= 0 && !(open && z < open[y * P + x]) && slim(pad, c)) out[to] -= MORE;
+        else if (mixed && out[to] > 0 && out[to] < MORE && pad[c] <= 0 && !(open && z < open[y * P + x]) && slim(pad, c)) out[to] -= MORE;
       }
     }
   }
   return out;
 }
+/** Dónde se hacen las sumas de `evened`: pedir memoria nueva para cada bloque tarda más que sumar. */
+const bench = { along: new Int16Array(Q ** 3), seenAlong: new Uint8Array(Q ** 3), across: new Int16Array(Q ** 3), seenAcross: new Uint8Array(Q ** 3) };
 
 /**
  * La superficie de un bloque (`pad`, el de `evened`; [i, j, k], su lugar en el campo de `size` bloques): un vértice por celda
@@ -816,57 +911,102 @@ export function evened(pad, leaves = null, open = null) {
  */
 export function surfaceOf(pad, [i, j, k], size, id = new Int32Array(P ** 3)) {
   id.fill(-1);
-  const position = [];
-  const key = [];
-  const index = [];
+  let { position, key, index } = room;
+  let [vertices, corners] = [0, 0];
   const [NX, NY] = [size[0] * N + 2, size[1] * N + 2];
-  const base = [i * N - 1, j * N - 1, k * N - 1];
-  const step = [1, P, P * P];
-  const corners = Array.from({ length: 8 }, (_, c) => (c & 1) + ((c >> 1) & 1) * P + (c >> 2) * P * P);
-  const v = new Float64Array(8);
+  const [bx, by, bz] = [i * N - 1, j * N - 1, k * N - 1];
+  const [Y, Z] = [P, P * P];
+  /** El vértice de la celda `cell`, que está en (x, y, z); -2 si alguna de sus esquinas no se vio. */
   const vertex = (cell, x, y, z) => {
     if (id[cell] !== -1) return id[cell];
-    let [sx, sy, sz, n] = [0, 0, 0, 0];
     for (let c = 0; c < 8; c += 1) {
+      const v = pad[cell + (c & 1) + ((c >> 1) & 1) * Y + (c >> 2) * Z];
+      if (v === UNSEEN) return (id[cell] = -2);
       // Un cero justo pondría los vértices de ocho celdas en el mismo sitio: al aligerar quedan sin coser, y al alisar se abre un hueco.
-      v[c] = pad[cell + corners[c]] || -0.5;
-      if (v[c] === UNSEEN) return (id[cell] = -2);
+      around[c] = v || -0.5;
     }
-    for (let c = 0; c < 8; c += 1) {
-      for (let bit = 1; bit < 8; bit <<= 1) {
-        if (c & bit || v[c] > 0 === v[c | bit] > 0) continue;
-        const t = v[c] / (v[c] - v[c | bit]);
-        sx += (c & 1) + (bit === 1 ? t : 0);
-        sy += ((c >> 1) & 1) + (bit === 2 ? t : 0);
-        sz += (c >> 2) + (bit === 4 ? t : 0);
-        n += 1;
-      }
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    let n = 0;
+    for (let e = 0; e < 12; e += 1) {
+      const c = EDGES[e] >> 3;
+      const bit = EDGES[e] & 7;
+      const from = around[c];
+      const to = around[c | bit];
+      if (from > 0 === to > 0) continue;
+      const t = from / (from - to);
+      sx += (c & 1) + (bit === 1 ? t : 0);
+      sy += ((c >> 1) & 1) + (bit === 2 ? t : 0);
+      sz += (c >> 2) + (bit === 4 ? t : 0);
+      n += 1;
     }
-    const [gx, gy, gz] = [base[0] + x, base[1] + y, base[2] + z];
-    position.push(gx + sx / n, gy + sy / n, gz + sz / n);
-    const edge = x <= 1 || y <= 1 || z <= 1 || x >= N || y >= N || z >= N;
-    key.push(edge ? gx + 1 + NX * (gy + 1 + NY * (gz + 1)) : -1);
-    id[cell] = key.length - 1;
-    return id[cell];
+    if (vertices === key.length) {
+      position = room.position = longer(position);
+      key = room.key = longer(key);
+    }
+    const gx = bx + x;
+    const gy = by + y;
+    const gz = bz + z;
+    position[vertices * 3] = gx + sx / n;
+    position[vertices * 3 + 1] = gy + sy / n;
+    position[vertices * 3 + 2] = gz + sz / n;
+    key[vertices] = x <= 1 || y <= 1 || z <= 1 || x >= N || y >= N || z >= N ? gx + 1 + NX * (gy + 1 + NY * (gz + 1)) : -1;
+    vertices += 1;
+    return (id[cell] = vertices - 1);
   };
+  /** Los dos triángulos de la arista cruzada que tienen en común esas cuatro celdas. El lado de afuera es el del aire. */
+  const quad = (a, b, c, d, air) => {
+    if (a < 0 || b < 0 || c < 0 || d < 0) return;
+    if (corners + 6 > index.length) index = room.index = longer(index);
+    index[corners] = index[corners + 3] = a;
+    index[corners + 1] = c;
+    index[corners + 2] = b;
+    index[corners + 4] = d;
+    index[corners + 5] = c;
+    if (!air) {
+      index[corners + 1] = b;
+      index[corners + 2] = index[corners + 4] = c;
+      index[corners + 5] = d;
+    }
+    corners += 6;
+  };
+  // Cómo es cada fila: 1 toda aire, -1 toda maciza, 2 toda sin ver, 0 de todo. Entre dos iguales no pasa la superficie.
+  const kinds = new Int8Array(P * P);
+  const kindOf = (v) => (v === UNSEEN ? 2 : v > 0 ? 1 : -1);
+  for (let r = 0; r < kinds.length; r += 1) {
+    const kind = kindOf(pad[r * P]);
+    let x = 1;
+    while (x < P && kindOf(pad[r * P + x]) === kind) x += 1;
+    if (x === P) kinds[r] = kind;
+  }
+  const even = (kind, other) => other === kind || other === 2;
   for (let z = 1; z <= N; z += 1) {
     for (let y = 1; y <= N; y += 1) {
-      for (let x = 1, cell = 1 + P * (y + P * z); x <= N; x += 1, cell += 1) {
+      const r = y + P * z;
+      if (kinds[r] === 2 || (kinds[r] && even(kinds[r], kinds[r + 1]) && even(kinds[r], kinds[r + P]))) continue;
+      for (let x = 1, cell = 1 + P * r; x <= N; x += 1, cell += 1) {
         const here = pad[cell];
         if (here === UNSEEN) continue;
-        for (let a = 0; a < 3; a += 1) {
-          const there = pad[cell + step[a]];
-          if (there === UNSEEN || here > 0 === there > 0) continue;
-          const [p, q] = [(a + 1) % 3, (a + 2) % 3];
-          const at = (dp, dq) => vertex(cell - (dp ? step[p] : 0) - (dq ? step[q] : 0), x - ((dp && p === 0) || (dq && q === 0) ? 1 : 0), y - ((dp && p === 1) || (dq && q === 1) ? 1 : 0), z - ((dp && p === 2) || (dq && q === 2) ? 1 : 0));
-          const [A, B, C, D] = [at(1, 1), at(0, 1), at(0, 0), at(1, 0)];
-          if (A < 0 || B < 0 || C < 0 || D < 0) continue;
-          // El lado de afuera es el del aire.
-          if (here > 0) index.push(A, C, B, A, D, C);
-          else index.push(A, B, C, A, C, D);
-        }
+        const air = here > 0;
+        let there = pad[cell + 1];
+        if (there !== UNSEEN && there > 0 !== air) quad(vertex(cell - Y - Z, x, y - 1, z - 1), vertex(cell - Z, x, y, z - 1), vertex(cell, x, y, z), vertex(cell - Y, x, y - 1, z), air);
+        there = pad[cell + Y];
+        if (there !== UNSEEN && there > 0 !== air) quad(vertex(cell - Z - 1, x - 1, y, z - 1), vertex(cell - 1, x - 1, y, z), vertex(cell, x, y, z), vertex(cell - Z, x, y, z - 1), air);
+        there = pad[cell + Z];
+        if (there !== UNSEEN && there > 0 !== air) quad(vertex(cell - 1 - Y, x - 1, y - 1, z), vertex(cell - Y, x, y - 1, z), vertex(cell, x, y, z), vertex(cell - 1, x - 1, y, z), air);
       }
     }
   }
-  return { position: Float64Array.from(position), key: Float64Array.from(key), index: Uint32Array.from(index) };
+  return { position: position.slice(0, vertices * 3), key: key.slice(0, vertices), index: index.slice(0, corners) };
 }
+/** Las doce aristas de una celda: `esquina << 3 | hacia dónde` (1, 2 o 4: x, y o z). */
+const EDGES = Uint8Array.of(1, 2, 4, 10, 12, 17, 20, 28, 33, 34, 42, 49);
+const around = new Float64Array(8);
+/** Dónde va poniendo `surfaceOf` lo que saca; crece si hace falta. */
+const room = { position: new Float64Array(3 * 8192), key: new Float64Array(8192), index: new Uint32Array(6 * 8192) };
+const longer = (a) => {
+  const out = new a.constructor(a.length * 2);
+  out.set(a);
+  return out;
+};

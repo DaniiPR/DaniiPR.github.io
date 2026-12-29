@@ -3,7 +3,7 @@
 import { openGpu } from "./bvh-gpu.js?v=20261227f";
 import { createStereo } from "./dense-gpu.js?v=20261229d";
 import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, within } from "./dense.js?v=20261229d";
-import { bricksOf, closeBlocks, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, padded, press, roofsOf, rowsOf, shaded, siteOf, standing, topOf } from "./dense-mesh.js?v=20261229d";
+import { bricksOf, closeBlocks, crossed, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, press, rimOf, roofsOf, rowsOf, shaded, siteOf, standing, topOf } from "./dense-mesh.js?v=20261229d";
 import { BEST, createPainter } from "./paint-gpu.js?v=20261227f";
 import { createOpeners, eachPhoto, openingOrder } from "./dense-photos.js?v=20261229d";
 import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261229d";
@@ -34,6 +34,7 @@ async function surface(field, blocks, voxel, from) {
   const threads = Math.max(1, (navigator.hardwareConcurrency || 4) - 1);
   const pool = Array.from({ length: threads }, () => new Worker(new URL("./dense-surface.js?v=20261229d", import.meta.url), { type: "module" }));
   const parts = new Array(blocks.length);
+  const some = crossed(field, blocks);
   let next = 0;
   let done = 0;
   try {
@@ -42,10 +43,11 @@ async function surface(field, blocks, voxel, from) {
         while (next < blocks.length) {
           const b = next;
           next += 1;
-          const pad = padded(field, blocks, b);
           done += 1;
-          if (!pad) continue;
-          worker.postMessage({ b, pad, ...from(b), place: field.list[b], size: field.size, voxel, error: voxel * 0.25 }, [pad.buffer]);
+          if (!some[b]) continue;
+          // Aquí se junta lo menos posible, porque los demás hilos esperan por este: cada uno arma su bloque.
+          const [block, rim] = [blocks[b].slice(), rimOf(field, blocks, b)];
+          worker.postMessage({ b, block, rim, ...from(b), place: field.list[b], size: field.size, voxel, error: voxel * 0.25 }, [block.buffer, rim.buffer]);
           return;
         }
         ok();
