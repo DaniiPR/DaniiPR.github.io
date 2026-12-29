@@ -1,6 +1,7 @@
 // Pega las fotos originales sobre la malla, en la tarjeta gráfica: qué fotos ven cada triángulo sin nada delante, y la imagen
 // grande (el atlas) con el pedazo de foto que le toca a cada parte.
 import { SLID } from "./dense.js?v=20261229d";
+import { codesFor, JPEG_SHADER, jpegOf, shaderTables, WORDS } from "./jpeg.js?v=20261229f";
 import { PHOTO, photoOnCard } from "./photo-texture.js?v=20261229f";
 
 /** Fotos que se recuerdan por triángulo, la mejor primero. */
@@ -305,14 +306,14 @@ export async function createPainter({ device }, { width, height, focal, lo, hi }
   });
   const filling = module(FILL);
   const sweep = (entryPoint) => device.createRenderPipelineAsync({ layout: "auto", vertex: { module: filling, entryPoint: "whole" }, fragment: { module: filling, entryPoint, targets: [{ format: "rgba8unorm" }] }, primitive: { topology: "triangle-list" } });
-  const [drawing, scoring, gathering, comparing, dividing, wider, exact, halve, fill] = await Promise.all([
+  const [drawing, scoring, gathering, comparing, dividing, wider, exact, halve, fill, squares] = await Promise.all([
     device.createRenderPipelineAsync({
       layout: "auto",
       vertex: { module: deep, entryPoint: "place", buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }] }] },
       primitive: { topology: "triangle-list" },
       depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "greater" },
     }),
-    compute(module(SCORE), "score"), compute(toning, "gather"), compute(toning, "compare"), compute(module(RATIO), "ratio"), pasting("wider"), pasting("place"), sweep("halve"), sweep("fill"),
+    compute(module(SCORE), "score"), compute(toning, "gather"), compute(toning, "compare"), compute(module(RATIO), "ratio"), pasting("wider"), pasting("place"), sweep("halve"), sweep("fill"), compute(module(JPEG_SHADER), "main"),
   ]);
   const smooth = device.createSampler({ magFilter: "linear", minFilter: "linear", addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge" });
   const filled = (data, usage) => {
@@ -453,13 +454,15 @@ export async function createPainter({ device }, { width, height, focal, lo, hi }
       dab({ x, y, side: n, data }) {
         if (n) device.queue.writeTexture({ texture, origin: [x, y] }, data, { bytesPerRow: n * 4 }, [n, n]);
       },
-      /** Como imagen JPEG. */
-      async save(quality = 0.93) {
-        const canvas = new OffscreenCanvas(side, tall);
-        const context = canvas.getContext("2d");
+      /** Como imagen JPEG, de esa calidad (de 50 a 100). */
+      async save(quality = 93) {
         const rows = 512;
-        const back = device.createBuffer({ size: side * 4 * rows, usage: B.MAP_READ | B.COPY_DST });
-        const strip = device.createTexture({ size: [side, rows], format: "rgba8unorm", usage: T.RENDER_ATTACHMENT | T.COPY_SRC });
+        const strips = Math.ceil(tall / rows);
+        const sizeOf = (k) => (side / 16) * (Math.min(rows, Math.ceil((tall - k * rows) / 16) * 16) / 16) * 6 * WORDS * 4;
+        const strip = device.createTexture({ size: [side, rows], format: "rgba8unorm", usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING });
+        const blocks = device.createBuffer({ size: sizeOf(0), usage: B.STORAGE | B.COPY_SRC });
+        const backs = Array.from({ length: Math.min(3, strips) }, () => device.createBuffer({ size: sizeOf(0), usage: B.MAP_READ | B.COPY_DST }));
+        const tables = filled(shaderTables(quality), B.STORAGE);
         const top = filled(new Uint32Array(4), B.UNIFORM);
         const pass = (encoder, pipeline, view, resources) => {
           const draw = encoder.beginRenderPass({ colorAttachments: [{ view, loadOp: "clear", storeOp: "store" }] });
@@ -471,18 +474,52 @@ export async function createPainter({ device }, { width, height, focal, lo, hi }
         const smaller = device.createCommandEncoder();
         for (let l = 1; l < levels; l += 1) pass(smaller, halve, level(l), [[0, level(l - 1)]]);
         device.queue.submit([smaller.finish()]);
-        for (let y = 0; y < tall; y += rows) {
-          device.queue.writeBuffer(top, 0, new Uint32Array([0, y, 0, 0]));
-          const encoder = device.createCommandEncoder();
-          pass(encoder, fill, strip.createView(), [[0, texture.createView()], [1, { buffer: top }]]);
-          encoder.copyTextureToBuffer({ texture: strip }, { buffer: back, bytesPerRow: side * 4 }, [side, rows]);
-          device.queue.submit([encoder.finish()]);
-          await back.mapAsync(GPUMapMode.READ);
-          context.putImageData(new ImageData(new Uint8ClampedArray(back.getMappedRange().slice(0)), side, rows), 0, y);
-          back.unmap();
+        // Los hilos cuentan primero cuánto sale cada símbolo, y con las cuentas de todos se escogen los códigos más cortos.
+        const threads = Array.from({ length: Math.min(strips, Math.max(1, (navigator.hardwareConcurrency || 4) - 2)) }, () => new Worker(new URL("./jpeg-worker.js?v=20261229f", import.meta.url), { type: "module" }));
+        const answers = (key) => new Promise((ok, fail) => {
+          const list = new Array(strips);
+          let left = strips;
+          for (const thread of threads) {
+            thread.onmessage = ({ data }) => {
+              list[data.strip] = data[key];
+              left -= 1;
+              if (!left) ok(list);
+            };
+            thread.onerror = (event) => fail(new Error(event.message || "Falló un hilo"));
+          }
+        });
+        try {
+          const counting = answers("counts");
+          const free = backs.map(() => Promise.resolve());
+          for (let k = 0; k < strips; k += 1) {
+            const [turn, size] = [k % backs.length, sizeOf(k)];
+            await free[turn];
+            device.queue.writeBuffer(top, 0, new Uint32Array([0, k * rows, 0, 0]));
+            const encoder = device.createCommandEncoder();
+            pass(encoder, fill, strip.createView(), [[0, texture.createView()], [1, { buffer: top }]]);
+            const count = encoder.beginComputePass();
+            count.setPipeline(squares);
+            count.setBindGroup(0, bind(squares, [[0, strip.createView()], [1, { buffer: tables }], [2, { buffer: blocks }]]));
+            count.dispatchWorkgroups(side / 16, size / (side / 16) / 6 / WORDS / 4);
+            count.end();
+            encoder.copyBufferToBuffer(blocks, 0, backs[turn], 0, size);
+            device.queue.submit([encoder.finish()]);
+            free[turn] = backs[turn].mapAsync(GPUMapMode.READ, 0, size).then(() => {
+              const data = backs[turn].getMappedRange(0, size).slice(0);
+              backs[turn].unmap();
+              threads[k % threads.length].postMessage({ strip: k, blocks: data }, [data]);
+            });
+          }
+          await Promise.all(free);
+          const counts = await counting;
+          const codes = [0, 1, 2, 3].map((i) => codesFor(counts.reduce((sum, one) => sum.map((v, s) => v + one[i][s]), new Float64Array(256))));
+          const writing = answers("bytes");
+          for (const thread of threads) thread.postMessage({ codes });
+          return new Blob(jpegOf({ width: side, height: tall, rows, quality, codes, strips: await writing }), { type: "image/jpeg" });
+        } finally {
+          for (const thread of threads) thread.terminate();
+          for (const b of [...backs, blocks, strip, tables, top, texture, where, tints]) b.destroy();
         }
-        for (const b of [back, strip, top, texture, where, tints]) b.destroy();
-        return canvas.convertToBlob({ type: "image/jpeg", quality });
       },
     };
   }
