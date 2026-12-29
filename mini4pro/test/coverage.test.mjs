@@ -75,5 +75,7 @@ test("cobertura: registro de fotos de la app y XMP de DJI", () => {
   assert.equal(PhotoCoverage.parseLog("latitud,longitud\n1,2"), null);
   const xmp = '<x:xmpmeta><rdf:Description drone-dji:GpsLatitude="18.18012345" drone-dji:GpsLongtitude="-65.82012345" drone-dji:RelativeAltitude="+40.10" drone-dji:GimbalPitchDegree="-90.00" drone-dji:GimbalYawDegree="+12.30" drone-dji:FlightYawDegree="+11.00"/></x:xmpmeta>';
   assert.deepEqual(PhotoCoverage.fromXmp(xmp), { position: [18.18012345, -65.82012345], altitude: 40.1, yaw: 12.3, pitch: -90 });
+  // La velocidad viene al norte, al este y hacia abajo.
+  assert.deepEqual(PhotoCoverage.fromXmp(`${xmp} drone-dji:FlightXSpeed="+1.5" drone-dji:FlightYSpeed="-0.3" drone-dji:FlightZSpeed="+0.2"`).speed, [-0.3, 1.5, -0.2]);
   assert.equal(PhotoCoverage.fromXmp("sin datos"), null);
 });

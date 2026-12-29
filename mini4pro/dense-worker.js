@@ -2,7 +2,7 @@
 // una sola malla cerrada y las fotos originales pegadas encima. Entrega un GLB en metros, con la altura hacia arriba.
 import { openGpu } from "./bvh-gpu.js?v=20261227f";
 import { createStereo } from "./dense-gpu.js?v=20261229d";
-import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, within } from "./dense.js?v=20261229d";
+import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, slidesOf, within } from "./dense.js?v=20261229d";
 import { bricksOf, closeBlocks, crossed, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, press, rimOf, roofsOf, rowsOf, shaded, siteOf, standing, topOf } from "./dense-mesh.js?v=20261229d";
 import { BEST, createPainter } from "./paint-gpu.js?v=20261227f";
 import { createOpeners, eachPhoto, openingOrder } from "./dense-photos.js?v=20261229d";
@@ -142,7 +142,7 @@ function inFlight(most) {
 async function speed(gpu, open, files, poses, cameras, ranges, ids) {
   const [width, height] = [WIDTHS.at(-1), (WIDTHS.at(-1) * 3) / 4];
   const trial = await createStereo(gpu, { width, height, focal: (cameras[0].lens[0] * width) / cameras[0].size[0], lo: NEAREST, hi: ranges[ids[0]][1] * 1.05 });
-  await eachPhoto(ids.map((i) => files[i]), cameras[0].size, open, (bitmap, k) => trial.setPhoto(ids[k], bitmap, cameras[ids[k]].lens, cameras[ids[k]].size));
+  await eachPhoto(ids.map((i) => files[i]), cameras[0].size, open, (bitmap, k) => trial.setPhoto(ids[k], bitmap, cameras[ids[k]]));
   await gpu.device.queue.onSubmittedWorkDone();
   const started = performance.now();
   await trial.measure(ids, ids.map((i) => poses[i]), ranges[ids[0]][0], ranges[ids[0]][1]);
@@ -182,11 +182,11 @@ async function make(job) {
 }
 
 /**
- * `files`, `poses` ({R, C}) y `cameras` ({lens, size: [ancho, alto] en que vale el lente, loose: true si es de un video}) van en el
+ * `files`, `poses` ({R, C}) y `cameras` ({lens, size: [ancho, alto] en que vale el lente, loose: true si es de un video, speed: a cuánto iba el dron}) van en el
  * mismo orden, primero las del vuelo; `cloud`: {points, start, photo} de la alineación. `faces`: triángulos del resultado. `area`: el
  * polígono [[x, y], ...] en metros de lo único que se quiere; si no se da, todo lo que cubre el vuelo. `open`: el de createOpeners.
  */
-async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 600000 }, widest, using, check) {
+async function build(gpu, { files, open, poses, cameras: given, cloud, area, faces = 600000 }, widest, using, check) {
   const started = performance.now();
   const times = {};
   const lap = (name) => {
@@ -195,6 +195,8 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   say("measure", 0);
   const partners = partnersOf(poses, cloud);
   const ranges = rangesOf(poses, cloud);
+  const slides = slidesOf(poses, given, cloud);
+  const cameras = given.map((c, i) => ({ ...c, slide: slides[i] }));
   const use = poses.map((_, i) => i).filter((i) => ranges[i] && partners[i].length > 1);
   if (use.length < 3) throw new Error("Hacen falta por lo menos 3 fotos que vean lo mismo.");
   const usable = new Set(use);
@@ -215,7 +217,7 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   let wake = null;
   const opening = eachPhoto(line.map((i) => files[i]), main.size, open, (bitmap, k) => {
     check();
-    stereo.setPhoto(line[k], bitmap, cameras[line[k]].lens, cameras[line[k]].size);
+    stereo.setPhoto(line[k], bitmap, cameras[line[k]]);
     ready = k + 1;
     wake?.();
   });
@@ -381,8 +383,7 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   const atlas = painter.atlas(plan.size, plan.spots, tints);
   const painted = [...plan.lists.keys()].sort((a, b) => a - b);
   await eachPhoto(painted.map((p) => files[use[p]]), main.size, open, (bitmap, k) => {
-    const { lens, size } = cameras[use[painted[k]]];
-    atlas.add(bitmap, lens, size, new Uint32Array(plan.lists.get(painted[k])));
+    atlas.add(bitmap, cameras[use[painted[k]]], new Uint32Array(plan.lists.get(painted[k])));
     say("paste", 0.9 + (0.06 * k) / painted.length);
   });
   atlas.dab(plan.palette);

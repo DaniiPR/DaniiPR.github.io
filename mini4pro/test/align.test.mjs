@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { findFeatures } from "../align-features.js";
 import { openFinder } from "../align-gpu.js";
-import { anglesOf, arrange, comparePhotos, comparePhotosWith, createShare, cutPoints, heightsOf, intersect, lookDown, mainGroup, pairsOf, poseOf, probesOf, project, reachOf, solve, trusted, unproject } from "../align.js";
+import { anglesOf, arrange, comparePhotos, comparePhotosWith, createShare, cutPoints, heightsOf, intersect, lookDown, mainGroup, pairsOf, poseAtRow, poseOf, probesOf, project, projectMoving, reachOf, solve, trusted, unproject } from "../align.js";
 import { landmarksOf, locate, planFit } from "../align-locate.js";
 import { pyramids } from "../align-view.js";
 import { cardOver, serve } from "../card-port.js";
@@ -376,6 +376,28 @@ test("el ajuste repartido entre varios hilos da lo mismo que en uno solo", async
   assert.equal(out.points.length, result.out.points.length);
   assert.ok(Math.abs(out.error - result.out.error) < 1e-6);
   out.poses.forEach(({ C }, i) => assert.ok(Math.hypot(...[...C].map((v, k) => v - result.out.poses[i].C[k])) < 1e-6, `foto ${i}`));
+});
+
+test("si el dron avanzaba mientras se leía la foto, el ajuste mide cuánto tarda y lo corrige", async () => {
+  const random = dice(41);
+  const reading = 0.024;
+  const lens = [...LENS, reading];
+  // Va y viene, a 2.5 m/s.
+  const speeds = world.real.map((_, i) => [0.2, i % 2 ? -2.5 : 2.5, 0]);
+  const moving = world.real.map((pose, i) => ({ pose, lens, speed: speeds[i], tall: HEIGHT }));
+  const seen = world.seen.map((f, i) => {
+    const at = f.spots.map((s) => projectMoving(moving[i], world.spots[s].at));
+    return { spots: f.spots, count: f.count, x: Float32Array.from(at, (p) => p[0] + (random() - 0.5) * 0.4), y: Float32Array.from(at, (p) => p[1] + (random() - 0.5) * 0.4) };
+  });
+  const photos = world.photos.map((p, i) => ({ ...p, speed: speeds[i] }));
+  const out = await arrange({ photos, seen, pairs: result.pairs, model: "FC8482" });
+  assert.ok(Math.abs(out.lenses[0][7] - reading) < 0.0015, `lectura de ${(out.lenses[0][7] * 1000).toFixed(1)} ms`);
+  const blind = await arrange({ photos: world.photos, seen, pairs: result.pairs, model: "FC8482" });
+  assert.ok(out.error < 0.2 && blind.error > out.error * 1.3, `error de ${out.error} px, y ${blind.error} sin contarlo`);
+  // La fila del medio se leyó desde la pose; la última, medio recorrido después.
+  assert.deepEqual([...poseAtRow(moving[0], HEIGHT / 2).C], [...moving[0].pose.C]);
+  const last = poseAtRow(moving[0], HEIGHT).C;
+  assert.ok(Math.abs(last[1] - moving[0].pose.C[1] - 1.25 * reading) < 1e-12);
 });
 
 test("las partes del ajuste llevan todos los puntos, una sola vez y con trabajo parecido", () => {

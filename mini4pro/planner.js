@@ -4677,8 +4677,8 @@ export const PhotoCoverage = {
   },
 
   /**
-   * La foto según el XMP de DJI (lo que va en el JPEG: posición, altura sobre el despegue, gimbal),
-   * o null. `text`: el principio del archivo leído como texto.
+   * La foto según el XMP de DJI (lo que va en el JPEG: posición, altura sobre el despegue, gimbal y, si viene,
+   * `speed`: a cuánto iba, [este, norte, arriba] en m/s), o null. `text`: el principio del archivo leído como texto.
    */
   fromXmp(text) {
     const tag = (name) => {
@@ -4690,7 +4690,10 @@ export const PhotoCoverage = {
     const lat = tag("GpsLatitude") ?? tag("Latitude");
     const lon = tag("GpsLongitude") ?? tag("GpsLongtitude") ?? tag("Longitude");
     if (lat === null || lon === null || (lat === 0 && lon === 0)) return null;
-    return { position: [lat, lon], altitude: tag("RelativeAltitude"), yaw: tag("GimbalYawDegree") ?? tag("FlightYawDegree"), pitch: tag("GimbalPitchDegree") };
+    const photo = { position: [lat, lon], altitude: tag("RelativeAltitude"), yaw: tag("GimbalYawDegree") ?? tag("FlightYawDegree"), pitch: tag("GimbalPitchDegree") };
+    // DJI la da al norte, al este y hacia abajo.
+    const [north, east, down] = ["X", "Y", "Z"].map((k) => tag(`Flight${k}Speed`));
+    return north === null || east === null ? photo : { ...photo, speed: [east, north, -(down ?? 0)] };
   },
 };
 

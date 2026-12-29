@@ -310,14 +310,14 @@ export function unrotatedHead(buffer, info) {
 
 /**
  * La cámara de una foto para saber qué suelo ve: {position, altitude, yaw, pitch, width, height, focal (en
- * anchos de foto)} o null si no se sabe dónde estaba o a qué altura. `pose`: PhotoCoverage.fromXmp.
+ * anchos de foto), speed (a cuánto iba, o null)} o null si no se sabe dónde estaba o a qué altura. `pose`: PhotoCoverage.fromXmp.
  */
 export function photoCamera(info, pose, fallbackFocal) {
   if (!pose?.position || !(pose.altitude > 1) || !info?.width || !info?.height) return null;
   const { width, height } = info;
   // El equivalente de 35 mm compara las diagonales (43.27 mm).
   const wide = info.focal35 ? info.focal35 / 43.267 / (width / Math.hypot(width, height)) : fallbackFocal;
-  return { position: pose.position, altitude: pose.altitude, yaw: pose.yaw ?? 0, pitch: pose.pitch ?? -90, width, height, focal: wide * width, known: pose.yaw !== null };
+  return { position: pose.position, altitude: pose.altitude, yaw: pose.yaw ?? 0, pitch: pose.pitch ?? -90, width, height, focal: wide * width, known: pose.yaw !== null, speed: pose.speed ?? null };
 }
 
 function cameraAxes({ yaw, pitch }) {

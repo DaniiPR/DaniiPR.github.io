@@ -1,5 +1,6 @@
 // A qué distancia está cada píxel de una foto, comparándola con sus vecinas en la tarjeta gráfica (WebGPU). Prueba planos
 // pequeños en cada píxel y se queda con el que hace que todas las fotos se vean iguales ahí (PatchMatch).
+import { SLID } from "./dense.js?v=20261229d";
 
 /** Fotos vecinas con las que se compara cada una. */
 export const VIEWS = 8;
@@ -456,8 +457,8 @@ fn squeeze(@builtin(global_invocation_id) id: vec3u) {
 const TINY = 4;
 
 /** Endereza la foto (le quita la curva del lente) y la reduce, y hace las copias más chicas. */
-const FLATTEN = /* wgsl */ `
-struct Lens { size: vec2f, focal: f32, k1: f32, f: f32, cx: f32, cy: f32, k2: f32, p1: f32, p2: f32, w: f32, h: f32 }
+const FLATTEN = /* wgsl */ `${SLID}
+struct Lens { size: vec2f, focal: f32, k1: f32, f: f32, cx: f32, cy: f32, k2: f32, p1: f32, p2: f32, w: f32, h: f32, slide: vec4f, plane: vec4f }
 @group(0) @binding(0) var<uniform> lens: Lens;
 @group(0) @binding(1) var photo: texture_2d<f32>;
 @group(0) @binding(2) var smooth_: sampler;
@@ -467,7 +468,7 @@ struct Lens { size: vec2f, focal: f32, k1: f32, f: f32, cx: f32, cy: f32, k2: f3
 }
 
 fn tone(p: vec2f) -> f32 {
-  let q = (p - 0.5 * lens.size) / lens.focal;
+  let q = slid((p - 0.5 * lens.size) / lens.focal, lens.slide, lens.plane, lens.cy / lens.f, lens.h / lens.f);
   let r = dot(q, q);
   let d = 1.0 + r * (lens.k1 + r * lens.k2);
   let x = q.x * d + 2.0 * lens.p1 * q.x * q.y + lens.p2 * (r + 2.0 * q.x * q.x);
@@ -488,7 +489,7 @@ fn tone(p: vec2f) -> f32 {
 @fragment fn shrink(@builtin(position) p: vec4f) -> @location(0) vec4f {
   var sum = vec4f(0.0);
   for (var i = 0; i < 64; i++) {
-    let q = ((p.xy + (vec2f(f32(i % 8), f32(i / 8)) - 3.5) / 8.0) * ${TINY}.0 - 0.5 * lens.size) / lens.focal;
+    let q = slid(((p.xy + (vec2f(f32(i % 8), f32(i / 8)) - 3.5) / 8.0) * ${TINY}.0 - 0.5 * lens.size) / lens.focal, lens.slide, lens.plane, lens.cy / lens.f, lens.h / lens.f);
     let r = dot(q, q);
     let d = 1.0 + r * (lens.k1 + r * lens.k2);
     let x = q.x * d + 2.0 * lens.p1 * q.x * q.y + lens.p2 * (r + 2.0 * q.x * q.x);
@@ -555,11 +556,11 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
   const trimmed = new Map();
   const spare = [];
 
-  function setPhoto(id, bitmap, lens, [w, h]) {
+  function setPhoto(id, bitmap, { lens, size: [w, h], slide }) {
     const full = device.createTexture({ size: [bitmap.width, bitmap.height], format: "rgba8unorm", usage: T.TEXTURE_BINDING | T.COPY_DST | T.RENDER_ATTACHMENT });
     device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: full }, [bitmap.width, bitmap.height]);
-    const uniform = device.createBuffer({ size: 48, usage: B.UNIFORM | B.COPY_DST });
-    device.queue.writeBuffer(uniform, 0, new Float32Array([width, height, focal, lens[3], lens[0], lens[1], lens[2], lens[4], lens[5], lens[6], w, h]));
+    const uniform = device.createBuffer({ size: 80, usage: B.UNIFORM | B.COPY_DST });
+    device.queue.writeBuffer(uniform, 0, new Float32Array([width, height, focal, lens[3], lens[0], lens[1], lens[2], lens[4], lens[5], lens[6], w, h, ...slide]));
     const texture = device.createTexture({ size: [width, height], mipLevelCount: LEVELS, format: GRAY, usage: T.TEXTURE_BINDING | T.RENDER_ATTACHMENT | T.COPY_SRC });
     const encoder = device.createCommandEncoder();
     const paint = (pipeline, from, to, withLens) => {

@@ -1,5 +1,6 @@
 // Pega las fotos originales sobre la malla, en la tarjeta gráfica: qué fotos ven cada triángulo sin nada delante, y la imagen
 // grande (el atlas) con el pedazo de foto que le toca a cada parte.
+import { SLID } from "./dense.js?v=20261229d";
 
 /** Fotos que se recuerdan por triángulo, la mejor primero. */
 export const BEST = 6;
@@ -211,8 +212,8 @@ fn ratio(@builtin(global_invocation_id) id: vec3u) {
 `;
 
 /** Copia cada triángulo de la foto original (con la curva del lente) a su lugar en el atlas. */
-const COPY = /* wgsl */ `
-struct Lens { size: vec2f, focal: f32, k1: f32, f: f32, cx: f32, cy: f32, k2: f32, p1: f32, p2: f32, w: f32, h: f32, atlas: vec2f, a: f32, b: f32 }
+const COPY = /* wgsl */ `${SLID}
+struct Lens { size: vec2f, focal: f32, k1: f32, f: f32, cx: f32, cy: f32, k2: f32, p1: f32, p2: f32, w: f32, h: f32, slide: vec4f, plane: vec4f, atlas: vec2f, a: f32, b: f32 }
 @group(0) @binding(0) var<uniform> lens: Lens;
 @group(0) @binding(1) var photo: texture_2d<f32>;
 @group(0) @binding(2) var smooth_: sampler;
@@ -244,7 +245,7 @@ fn put(at: vec2f, p: vec2f, tint: vec3f) -> Out {
 }
 
 fn tone(p: vec2f) -> vec3f {
-  let q = (p - 0.5 * lens.size) / lens.focal;
+  let q = slid((p - 0.5 * lens.size) / lens.focal, lens.slide, lens.plane, lens.cy / lens.f, lens.h / lens.f);
   let r = dot(q, q);
   let d = 1.0 + r * (lens.k1 + r * lens.k2);
   let x = q.x * d + 2.0 * lens.p1 * q.x * q.y + lens.p2 * (r + 2.0 * q.x * q.x);
@@ -429,10 +430,10 @@ export async function createPainter({ device }, { width, height, focal, lo, hi }
     const where = filled(spots, B.STORAGE);
     let fresh = true;
     return {
-      add(bitmap, lens, [w, h], triangles) {
+      add(bitmap, { lens, size: [w, h], slide }, triangles) {
         const photo = device.createTexture({ size: [bitmap.width, bitmap.height], format: "rgba8unorm", usage: T.TEXTURE_BINDING | T.COPY_DST | T.RENDER_ATTACHMENT });
         device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: photo }, [bitmap.width, bitmap.height]);
-        const uniform = filled(new Float32Array([width, height, focal, lens[3], lens[0], lens[1], lens[2], lens[4], lens[5], lens[6], w, h, side, tall, 0, 0]), B.UNIFORM);
+        const uniform = filled(new Float32Array([width, height, focal, lens[3], lens[0], lens[1], lens[2], lens[4], lens[5], lens[6], w, h, ...slide, side, tall, 0, 0]), B.UNIFORM);
         const list = filled(triangles, B.STORAGE);
         const encoder = device.createCommandEncoder();
         const pass = encoder.beginRenderPass({ colorAttachments: [{ view: level(0), loadOp: fresh ? "clear" : "load", clearValue: [0, 0, 0, 0], storeOp: "store" }] });

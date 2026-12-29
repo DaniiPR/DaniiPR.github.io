@@ -35,9 +35,9 @@ export function denseJob(photos, { photos: placed, cloud }) {
     files: use.map((p) => p.file),
     poses: use.map((p) => ({ R: Array.from(placed.get(p.id).pose.R), C: Array.from(placed.get(p.id).pose.C) })),
     cameras: use.map((p) => {
-      const { lens, by, loose } = placed.get(p.id);
+      const { lens, by, loose, speed } = placed.get(p.id);
       const { width, height } = p.camera ?? p.info;
-      return { lens: Array.from(lens), size: [Math.floor(width / by), Math.floor(height / by)], by, loose: Boolean(loose) };
+      return { lens: Array.from(lens), size: [Math.floor(width / by), Math.floor(height / by)], by, loose: Boolean(loose), speed: speed ?? null };
     }),
     cloud: { points: cloud.points, start, photo, color: cloud.color },
   };

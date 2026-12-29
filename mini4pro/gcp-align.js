@@ -1,7 +1,7 @@
 // Alinear las fotos del trabajo para saber dónde debería salir cada blanco en todas, como hace Metashape. Aquí se reparte el
 // trabajo entre los hilos (align-worker.js) y se saca el sitio de cada blanco. Las cuentas están en align.js.
 import { landmarksOf, PITCHES } from "./align-locate.js?v=20261227e";
-import { alike, anglesOf, firstLens, intersect, pairsOf, poseOf, probesOf, project, reachOf, trusted } from "./align.js?v=20261227e";
+import { alike, anglesOf, firstLens, intersect, pairsOf, poseAtRow, poseOf, probesOf, project, projectMoving, reachOf, trusted } from "./align.js?v=20261227e";
 import { levelOf, turned, uprightTurn } from "./level.js?v=20261227f";
 import { metresPerDegree } from "./geodesy.js?v=20261227g";
 import { cardOver } from "./card-port.js?v=20261227e";
@@ -130,7 +130,7 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
     const origin = photos[0].camera.position;
     const [east, north] = metresPerDegree(origin[0]);
     const list = photos.map((p) => {
-      const { position, altitude, yaw, pitch, width, height, focal } = p.camera;
+      const { position, altitude, yaw, pitch, width, height, focal, speed } = p.camera;
       const by = Math.max(1, Math.floor(width / WORK_WIDTH));
       return {
         by,
@@ -140,6 +140,7 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
         width: Math.floor(width / by),
         height: Math.floor(height / by),
         focal: focal / by,
+        speed,
       };
     });
     // Todas a la misma escala: el lente es uno solo.
@@ -210,13 +211,13 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
     if (matches.length < good.length / 2) throw new Error("Las fotos casi no se repiten entre sí: hace falta que una cubra buena parte de la otra.");
     const out = await crew.one({ task: "arrange", threads: helping, photos: some, seen: found.map(({ count, x, y }) => ({ count, x, y })), pairs: matches, model }, (part) => onProgress("adjust", 0.75 + 0.25 * part));
     if (crew.stopped) return null;
-    const alone = { out, seen: found, owners: good.map((i) => ({ id: photos[i].id, by: list[i].by })) };
+    const alone = { out, seen: found, owners: good.map((i) => ({ id: photos[i].id, by: list[i].by, speed: list[i].speed, tall: list[i].height })) };
     const { out: made, seen: all, owners } = (loose.length && (await addLoose(alone, { some, matches, model, compare }))) || alone;
     if (crew.stopped) return null;
     const { end, level } = upright(made, owners);
     const placed = new Map();
-    owners.forEach(({ id, by }, k) => {
-      if (end.joined[k] && end.views[k] >= 40) placed.set(id, { pose: end.poses[k], by, lens: end.lenses[end.camera[k]], views: end.views[k], loose: end.camera[k] === 1 });
+    owners.forEach(({ id, by, speed, tall }, k) => {
+      if (end.joined[k] && end.views[k] >= 40) placed.set(id, { pose: end.poses[k], by, speed, tall, lens: end.lenses[end.camera[k]], views: end.views[k], loose: end.camera[k] === 1 });
     });
     // El color de cada punto es el de la primera foto que lo ve.
     const color = new Uint8Array(end.points.length);
@@ -285,7 +286,7 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
     // Las capturas no pueden dañar lo que ya estaba bien.
     const joined = (o) => o.joined.subarray(0, seen.length).reduce((s, v) => s + v, 0);
     if (joined(end) < joined(out) || end.error > out.error * 1.5 + 0.2) return null;
-    return { out: end, seen: all, owners: [...owners, ...found.map((i) => ({ id: loose[i].id, by }))] };
+    return { out: end, seen: all, owners: [...owners, ...found.map((i) => ({ id: loose[i].id, by, speed: null, tall: h }))] };
   }
   const promise = run().finally(() => crew.stop());
   return { promise, stop: () => crew.stop() };
@@ -305,8 +306,9 @@ export function placeTargets(aligned, readings) {
   const out = new Map();
   for (const [target, list] of byTarget) {
     const rows = list.map((r) => {
-      const { pose, by, lens } = photos.get(r.photoId);
-      return [pose, r.x / by, r.y / by, 1, lens, r];
+      const photo = photos.get(r.photoId);
+      const { by, lens } = photo;
+      return [poseAtRow(photo, r.y / by), r.x / by, r.y / by, 1, lens, r];
     });
     const fits = (place) =>
       rows.filter(([pose, u, v, , lens]) => {
@@ -339,7 +341,7 @@ const depth = ({ R, C }, [x, y, z]) => R[6] * (x - C[0]) + R[7] * (y - C[1]) + R
  */
 export function whereIn(aligned, photo, { place, size }, least = 3.5) {
   const entry = aligned.photos.get(photo.id);
-  const p = entry && project(entry.pose, entry.lens, place);
+  const p = entry && projectMoving(entry, place);
   if (!p) return null;
   const [x, y] = [p[0] * entry.by, p[1] * entry.by];
   const radius = ((size ?? 0.04) * entry.lens[0] * entry.by) / depth(entry.pose, place);

@@ -3,7 +3,11 @@
 //
 // Una foto: {center: [este, norte, arriba] en metros, yaw, pitch, roll en grados, width, height, focal en píxeles}.
 // Una pose: R (9 números, por filas: derecha, abajo y al frente de la foto en este-norte-arriba) y C (el centro).
-// Un lente: Float64Array [f, cx, cy, k1, k2, p1, p2] en píxeles. Las fotos llevan todas el mismo; los cuadros de video, otro.
+// Un lente: Float64Array [f, cx, cy, k1, k2, p1, p2, lectura], en píxeles. Las fotos llevan todas el mismo; los cuadros de video, otro.
+//
+// La lectura es lo que tarda la cámara en leer la foto, de la fila de arriba a la de abajo (segundos; en un video, cuadros). El dron no
+// se detiene mientras tanto: a 2 m/s avanza unos 4 cm, y si no se cuenta, las fotos no casan del todo unas con otras. La pose es la de
+// la fila del medio, y cada foto lleva su `speed`, [este, norte, arriba] por segundo (o por cuadro), si se sabe.
 
 const rad = (d) => (d * Math.PI) / 180;
 
@@ -40,6 +44,18 @@ export function project({ R, C }, lens, [X, Y, Z], out = [0, 0]) {
   out[0] = lens[0] * (x * d + 2 * lens[5] * x * y + lens[6] * (r + 2 * x * x)) + lens[1];
   out[1] = lens[0] * (y * d + lens[5] * (r + 2 * y * y) + 2 * lens[6] * x * y) + lens[2];
   return out;
+}
+
+/** La pose de la cámara cuando leía la fila `v`. Lo que da la alineación de una foto: {pose, lens, speed, tall (su alto)}. */
+export function poseAtRow({ pose: { R, C }, lens, speed, tall }, v) {
+  const late = speed ? (v / tall - 0.5) * (lens[7] || 0) : 0;
+  return late ? { R, C: [C[0] + speed[0] * late, C[1] + speed[1] * late, C[2] + speed[2] * late] } : { R, C };
+}
+
+/** Dónde sale el punto en una foto que se leyó mientras el dron avanzaba, o null. */
+export function projectMoving(photo, place) {
+  const about = project(photo.pose, photo.lens, place);
+  return about && project(poseAtRow(photo, about[1]), photo.lens, place);
 }
 
 /** El rayo (x, y, 1) de un píxel, sin la distorsión del lente. */
@@ -633,7 +649,8 @@ export function tracksOf(seen, pairs) {
   const counts = seen.map((f) => f.count);
   const offset = [0];
   for (const c of counts) offset.push(offset.at(-1) + c);
-  const parent = new Int32Array(offset.at(-1)).map((_, i) => i);
+  const all = offset.at(-1);
+  const parent = Int32Array.from({ length: all }, (_, i) => i);
   const root = (i) => {
     while (parent[i] !== i) {
       parent[i] = parent[parent[i]];
@@ -647,37 +664,48 @@ export function tracksOf(seen, pairs) {
       if (p !== q) parent[Math.max(p, q)] = Math.min(p, q);
     }
   }
-  const groups = new Map();
-  counts.forEach((count, photo) => {
+  // Cada grupo seguido, con sus puntos en el orden de las fotos. El primero de un grupo es su raíz.
+  const size = new Uint32Array(all);
+  for (let i = 0; i < all; i += 1) size[(parent[i] = root(i))] += 1;
+  const from = new Int32Array(all).fill(-1);
+  const first = [];
+  let total = 0;
+  for (let i = 0; i < all; i += 1) {
+    if (parent[i] !== i || size[i] < 2) continue;
+    first.push(i);
+    from[i] = total;
+    total += size[i];
+  }
+  const [owner, inside] = [new Uint16Array(total), new Uint32Array(total)];
+  const put = from.slice();
+  counts.forEach((count, k) => {
     for (let i = 0; i < count; i += 1) {
-      const id = offset[photo] + i;
-      const r = root(id);
-      if (r === id && !groups.has(r)) groups.set(r, []);
-      (groups.get(r) ?? groups.set(r, []).get(r)).push(photo, i);
+      const r = parent[offset[k] + i];
+      if (put[r] < 0) continue;
+      owner[put[r]] = k;
+      inside[put[r]++] = i;
     }
   });
   const start = [0];
-  const photo = [];
-  const feature = [];
-  for (const g of groups.values()) {
-    if (g.length < 4) continue;
-    // Dos sitios distintos de la misma foto no pueden ser el mismo punto: se deja fuera entero.
-    const first = new Map();
+  const [photo, feature] = [new Uint16Array(total), new Uint32Array(total)];
+  let n = 0;
+  for (const r of first) {
+    const base = n;
     let twice = false;
-    for (let k = 0; k < g.length && !twice; k += 2) {
-      const f = seen[g[k]];
-      const other = first.get(g[k]);
-      if (other === undefined) first.set(g[k], g[k + 1]);
-      else twice = Math.abs(f.x[other] - f.x[g[k + 1]]) + Math.abs(f.y[other] - f.y[g[k + 1]]) > 3;
+    for (let k = from[r]; k < from[r] + size[r] && !twice; k += 1) {
+      // Dos sitios distintos de la misma foto no pueden ser el mismo punto: se deja fuera entero.
+      if (n > base && photo[n - 1] === owner[k]) {
+        const { x, y } = seen[owner[k]];
+        twice = Math.abs(x[feature[n - 1]] - x[inside[k]]) + Math.abs(y[feature[n - 1]] - y[inside[k]]) > 3;
+      } else {
+        photo[n] = owner[k];
+        feature[n++] = inside[k];
+      }
     }
-    if (twice || first.size < 2) continue;
-    for (const [p, i] of first) {
-      photo.push(p);
-      feature.push(i);
-    }
-    start.push(photo.length);
+    if (twice || n - base < 2) n = base;
+    else start.push(n);
   }
-  return { start: Uint32Array.from(start), photo: Uint16Array.from(photo), feature: Uint32Array.from(feature) };
+  return { start: Uint32Array.from(start), photo: photo.slice(0, n), feature: feature.slice(0, n) };
 }
 
 /** El punto más cercano a todos los rayos, o null si salen casi paralelos. `rows`: [[pose, u, v, peso, lente si no es `lens`]]. */
@@ -710,13 +738,15 @@ export function intersect(rows, lens = null) {
 // Lentes medidos con las fotos de varios trabajos (el foco y el centro, en anchos de foto). El foco cambia menos de 1 % entre
 // uno y otro, pero en un vuelo que solo mira hacia abajo no se puede medir: se confunde con la altura.
 const LENSES = { FC8482: [0.7365, 0.0015, 0.0007, 0.0625, -0.049] };
+/** Lo que tarda en leer la foto cada cámara, medido igual. */
+const READING = { FC8482: 0.018 };
 
 /** El lente de partida de una cámara: el medido, si se conoce el modelo, o el del EXIF. */
 export function firstLens({ width, height, focal, model = "" }) {
   const known = width * 3 === height * 4 ? LENSES[model] : null;
-  if (!known) return { lens: Float64Array.of(focal, width / 2, height / 2, 0, 0, 0, 0), known: false };
+  if (!known) return { lens: Float64Array.of(focal, width / 2, height / 2, 0, 0, 0, 0, READING[model] ?? 0), known: false };
   const [f, cx, cy, k1, k2] = known;
-  return { lens: Float64Array.of(f * width, width / 2 + cx * width, height / 2 + cy * width, k1, k2, 0, 0), known: true };
+  return { lens: Float64Array.of(f * width, width / 2 + cx * width, height / 2 + cy * width, k1, k2, 0, 0, READING[model] ?? 0), known: true };
 }
 
 /**
@@ -725,70 +755,116 @@ export function firstLens({ width, height, focal, model = "" }) {
  */
 function lensRoom(lens0, known, tilted) {
   const f = lens0[0];
-  if (known && !tilted) return [f * 1e-6, f * 0.01, f * 0.01, 0.003, 1e-7, 0.01, 0.01];
-  return known ? [f * 0.02, f * 0.01, f * 0.01, 0.05, 0.05, 0.01, 0.01] : [f * 0.03, f * 0.02, f * 0.02, 0.1, 0.1, 0.01, 0.01];
+  if (known && !tilted) return [f * 1e-6, f * 0.01, f * 0.01, 0.003, 1e-7, 0.01, 0.01, 0.01];
+  return known ? [f * 0.02, f * 0.01, f * 0.01, 0.05, 0.05, 0.01, 0.01, 0.01] : [f * 0.03, f * 0.02, f * 0.02, 0.1, 0.1, 0.01, 0.01, 0.05];
 }
 
 // ---------- Todas a la vez ----------
 
-const LENS = 7;
+const LENS = 8;
 
 /** Los lentes de `lens`, uno por uno (comparten la memoria). */
 export const lensesOf = ({ lens }) => Array.from({ length: lens.length / LENS }, (_, i) => lens.subarray(i * LENS, (i + 1) * LENS));
 
 /**
  * Una parte de los puntos del ajuste, con sus vistas: {start, photo, uv, points, own (dónde empieza el lente de cada foto), n
- * (fotos), L (números de los lentes), scale}. Se puede repartir entre hilos, porque lo que suman los puntos no depende del orden.
+ * (fotos), L (números de los lentes), scale, speed (lo que avanzaba cada foto, de a tres), tall (el alto de las fotos de cada
+ * lente)}. Se puede repartir entre hilos, porque lo que suman los puntos no depende del orden.
  */
-export function createShare({ start, photo, uv, points: given, own, n, L, scale }) {
+export function createShare({ start, photo, uv, points: given, own, n, L, scale, speed = new Float64Array(n * 3), tall = [1] }) {
   const N = 6 * n + L;
   const P = start.length - 1;
   const W = new Float64Array(photo.length * 18);
   const WK = new Float64Array(P * L * 3);
   const VI = new Float64Array(P * 6);
   const GP = new Float64Array(P * 3);
-  const jp = new Float64Array(6);
-  const jc = new Float64Array(12);
-  const jk = new Float64Array(14);
+  const Rs = new Float64Array(n * 9);
+  const Cs = new Float64Array(n * 3);
+  const flat = (poses) => {
+    for (let i = 0; i < n; i += 1) {
+      Rs.set(poses[i].R, i * 9);
+      Cs.set(poses[i].C, i * 3);
+    }
+  };
+  /** Cuándo se leyó la fila de cada vista: de -0.5, arriba, a 0.5. */
+  const when = Float64Array.from(photo, (cam, o) => uv[o * 2 + 1] / (tall[own[cam] / LENS] ?? 1) - 0.5);
   let points = given;
   let next = given;
   return {
     /** Lo que falta para que cada punto caiga donde se vio. */
     cost(poses, lens, at = points) {
+      flat(poses);
+      const wide = scale * scale;
       let sum = 0;
-      const out = [0, 0];
-      const lenses = lensesOf({ lens });
       for (let p = 0; p < P; p += 1) {
-        const X = [at[p * 3], at[p * 3 + 1], at[p * 3 + 2]];
+        const [X, Y, Z] = [at[p * 3], at[p * 3 + 1], at[p * 3 + 2]];
         for (let o = start[p]; o < start[p + 1]; o += 1) {
-          const e = project(poses[photo[o]], lenses[own[photo[o]] / LENS], X, out) ? (out[0] - uv[o * 2]) ** 2 + (out[1] - uv[o * 2 + 1]) ** 2 : 1e8;
-          sum += scale * scale * Math.log1p(e / (scale * scale));
+          const cam = photo[o];
+          const l0 = own[cam];
+          const [r9, c3] = [cam * 9, cam * 3];
+          const late = when[o] * lens[l0 + 7];
+          const dx = X - Cs[c3] - speed[c3] * late;
+          const dy = Y - Cs[c3 + 1] - speed[c3 + 1] * late;
+          const dz = Z - Cs[c3 + 2] - speed[c3 + 2] * late;
+          const c = Rs[r9 + 6] * dx + Rs[r9 + 7] * dy + Rs[r9 + 8] * dz;
+          let e = 1e8;
+          if (c > 0.1) {
+            const x = (Rs[r9] * dx + Rs[r9 + 1] * dy + Rs[r9 + 2] * dz) / c;
+            const y = (Rs[r9 + 3] * dx + Rs[r9 + 4] * dy + Rs[r9 + 5] * dz) / c;
+            const r = x * x + y * y;
+            const [k1, k2, p1, p2] = [lens[l0 + 3], lens[l0 + 4], lens[l0 + 5], lens[l0 + 6]];
+            if (1 + r * (3 * k1 + 5 * r * k2) > 0) {
+              const d = 1 + r * (k1 + r * k2);
+              const ru = lens[l0] * (x * d + 2 * p1 * x * y + p2 * (r + 2 * x * x)) + lens[l0 + 1] - uv[o * 2];
+              const rv = lens[l0] * (y * d + p1 * (r + 2 * y * y) + 2 * p2 * x * y) + lens[l0 + 2] - uv[o * 2 + 1];
+              e = ru * ru + rv * rv;
+            }
+          }
+          sum += Math.log1p(e / wide);
         }
       }
-      return sum;
+      return sum * wide;
     },
     /** Lo que estos puntos suman a las ecuaciones de las cámaras: {S, rhs}, con S hasta la diagonal. */
     gather(poses, lens, damp) {
+      flat(poses);
       const S = new Float64Array(N * N);
       const rhs = new Float64Array(N);
-      W.fill(0);
+      // Lo de cada cámara consigo misma y con su lente se suma aparte, y se pone en S al final.
+      const own6 = new Float64Array(n * 36);
+      const ownK = new Float64Array(n * LENS * 6);
+      const KK = new Float64Array(L * LENS);
+      const jc = new Float64Array(12);
+      const jk = new Float64Array(16);
+      jk[1] = 1;
+      jk[10] = 1;
       WK.fill(0);
+      const more = 1 + damp;
       for (let p = 0; p < P; p += 1) {
         let [v00, v01, v02, v11, v12, v22, g0, g1, g2] = [0, 0, 0, 0, 0, 0, 0, 0, 0];
         const [X, Y, Z] = [points[p * 3], points[p * 3 + 1], points[p * 3 + 2]];
         const wk = p * L * 3;
-        for (let o = start[p]; o < start[p + 1]; o += 1) {
+        const [first, last] = [start[p], start[p + 1]];
+        for (let o = first; o < last; o += 1) {
           const cam = photo[o];
-          const { R, C } = poses[cam];
           const l0 = own[cam];
+          const [r9, c3, q] = [cam * 9, cam * 3, o * 18];
           const f = lens[l0];
           const [k1, k2, p1, p2] = [lens[l0 + 3], lens[l0 + 4], lens[l0 + 5], lens[l0 + 6]];
-          const [dx, dy, dz] = [X - C[0], Y - C[1], Z - C[2]];
-          const a = R[0] * dx + R[1] * dy + R[2] * dz;
-          const b = R[3] * dx + R[4] * dy + R[5] * dz;
-          const c = R[6] * dx + R[7] * dy + R[8] * dz;
-          if (!(c > 0.1)) continue;
-          const [x, y] = [a / c, b / c];
+          const [r0, r1, r2, r3, r4, r5, r6, r7, r8] = [Rs[r9], Rs[r9 + 1], Rs[r9 + 2], Rs[r9 + 3], Rs[r9 + 4], Rs[r9 + 5], Rs[r9 + 6], Rs[r9 + 7], Rs[r9 + 8]];
+          const [s0, s1, s2] = [speed[c3] * when[o], speed[c3 + 1] * when[o], speed[c3 + 2] * when[o]];
+          const dx = X - Cs[c3] - s0 * lens[l0 + 7];
+          const dy = Y - Cs[c3 + 1] - s1 * lens[l0 + 7];
+          const dz = Z - Cs[c3 + 2] - s2 * lens[l0 + 7];
+          const a = r0 * dx + r1 * dy + r2 * dz;
+          const b = r3 * dx + r4 * dy + r5 * dz;
+          const c = r6 * dx + r7 * dy + r8 * dz;
+          if (!(c > 0.1)) {
+            W.fill(0, q, q + 18);
+            continue;
+          }
+          const x = a / c;
+          const y = b / c;
           const r = x * x + y * y;
           const d = 1 + r * (k1 + r * k2);
           const e = 2 * k1 + 4 * r * k2;
@@ -800,109 +876,166 @@ export function createShare({ start, photo, uv, points: given, own, n, L, scale 
           const xx = (f * (d + x * x * e + 2 * p1 * y + 6 * p2 * x)) / c;
           const xy = (f * (x * y * e + 2 * p1 * x + 2 * p2 * y)) / c;
           const yy = (f * (d + y * y * e + 6 * p1 * y + 2 * p2 * x)) / c;
-          for (let row = 0; row < 2; row += 1) {
-            const g = row ? xy : xx;
-            const h = row ? yy : xy;
-            const l = -(g * x + h * y);
-            const q = row * 3;
-            jp[q] = g * R[0] + h * R[3] + l * R[6];
-            jp[q + 1] = g * R[1] + h * R[4] + l * R[7];
-            jp[q + 2] = g * R[2] + h * R[5] + l * R[8];
-            const m = row * 6;
-            jc[m] = b * l - c * h;
-            jc[m + 1] = c * g - a * l;
-            jc[m + 2] = a * h - b * g;
-            jc[m + 3] = -jp[q];
-            jc[m + 4] = -jp[q + 1];
-            jc[m + 5] = -jp[q + 2];
-          }
+          const lu = -(xx * x + xy * y);
+          const lv = -(xy * x + yy * y);
+          const u0 = xx * r0 + xy * r3 + lu * r6;
+          const u1 = xx * r1 + xy * r4 + lu * r7;
+          const u2 = xx * r2 + xy * r5 + lu * r8;
+          const h0 = xy * r0 + yy * r3 + lv * r6;
+          const h1 = xy * r1 + yy * r4 + lv * r7;
+          const h2 = xy * r2 + yy * r5 + lv * r8;
+          jc[0] = b * lu - c * xy;
+          jc[1] = c * xx - a * lu;
+          jc[2] = a * xy - b * xx;
+          jc[3] = -u0;
+          jc[4] = -u1;
+          jc[5] = -u2;
+          jc[6] = b * lv - c * yy;
+          jc[7] = c * xy - a * lv;
+          jc[8] = a * yy - b * xy;
+          jc[9] = -h0;
+          jc[10] = -h1;
+          jc[11] = -h2;
           jk[0] = xd;
-          jk[1] = 1;
           jk[3] = f * x * r;
           jk[4] = f * x * r * r;
           jk[5] = f * 2 * x * y;
           jk[6] = f * (r + 2 * x * x);
-          jk[7] = yd;
-          jk[9] = 1;
-          jk[10] = f * y * r;
-          jk[11] = f * y * r * r;
-          jk[12] = f * (r + 2 * y * y);
-          jk[13] = f * 2 * x * y;
-          v00 += w * (jp[0] * jp[0] + jp[3] * jp[3]);
-          v01 += w * (jp[0] * jp[1] + jp[3] * jp[4]);
-          v02 += w * (jp[0] * jp[2] + jp[3] * jp[5]);
-          v11 += w * (jp[1] * jp[1] + jp[4] * jp[4]);
-          v12 += w * (jp[1] * jp[2] + jp[4] * jp[5]);
-          v22 += w * (jp[2] * jp[2] + jp[5] * jp[5]);
-          g0 -= w * (jp[0] * ru + jp[3] * rv);
-          g1 -= w * (jp[1] * ru + jp[4] * rv);
-          g2 -= w * (jp[2] * ru + jp[5] * rv);
-          const at = cam * 6;
+          jk[7] = -(u0 * s0 + u1 * s1 + u2 * s2);
+          jk[8] = yd;
+          jk[11] = f * y * r;
+          jk[12] = f * y * r * r;
+          jk[13] = f * (r + 2 * y * y);
+          jk[14] = f * 2 * x * y;
+          jk[15] = -(h0 * s0 + h1 * s1 + h2 * s2);
+          v00 += w * (u0 * u0 + h0 * h0);
+          v01 += w * (u0 * u1 + h0 * h1);
+          v02 += w * (u0 * u2 + h0 * h2);
+          v11 += w * (u1 * u1 + h1 * h1);
+          v12 += w * (u1 * u2 + h1 * h2);
+          v22 += w * (u2 * u2 + h2 * h2);
+          g0 -= w * (u0 * ru + h0 * rv);
+          g1 -= w * (u1 * ru + h1 * rv);
+          g2 -= w * (u2 * ru + h2 * rv);
           for (let i = 0; i < 6; i += 1) {
-            const [s, t] = [w * jc[i], w * jc[i + 6]];
-            rhs[at + i] -= s * ru + t * rv;
-            for (let j = 0; j <= i; j += 1) S[(at + i) * N + at + j] += s * jc[j] + t * jc[j + 6];
-            for (let j = 0; j < 3; j += 1) W[o * 18 + i * 3 + j] = s * jp[j] + t * jp[j + 3];
-            for (let j = 0; j < LENS; j += 1) S[(6 * n + l0 + j) * N + at + i] += s * jk[j] + t * jk[j + 7];
+            const s = w * jc[i];
+            const t = w * jc[i + 6];
+            rhs[cam * 6 + i] -= s * ru + t * rv;
+            const at = cam * 36 + i * 6;
+            for (let j = 0; j <= i; j += 1) own6[at + j] += s * jc[j] + t * jc[j + 6];
+            W[q + i * 3] = s * u0 + t * h0;
+            W[q + i * 3 + 1] = s * u1 + t * h1;
+            W[q + i * 3 + 2] = s * u2 + t * h2;
           }
           for (let i = 0; i < LENS; i += 1) {
-            const [s, t] = [w * jk[i], w * jk[i + 7]];
+            const s = w * jk[i];
+            const t = w * jk[i + 8];
             rhs[6 * n + l0 + i] -= s * ru + t * rv;
-            for (let j = 0; j <= i; j += 1) S[(6 * n + l0 + i) * N + 6 * n + l0 + j] += s * jk[j] + t * jk[j + 7];
-            for (let j = 0; j < 3; j += 1) WK[wk + (l0 + i) * 3 + j] += s * jp[j] + t * jp[j + 3];
+            const at = (cam * LENS + i) * 6;
+            ownK[at] += s * jc[0] + t * jc[6];
+            ownK[at + 1] += s * jc[1] + t * jc[7];
+            ownK[at + 2] += s * jc[2] + t * jc[8];
+            ownK[at + 3] += s * jc[3] + t * jc[9];
+            ownK[at + 4] += s * jc[4] + t * jc[10];
+            ownK[at + 5] += s * jc[5] + t * jc[11];
+            for (let j = 0; j <= i; j += 1) KK[(l0 + i) * LENS + j] += s * jk[j] + t * jk[j + 8];
+            const k = wk + (l0 + i) * 3;
+            WK[k] += s * u0 + t * h0;
+            WK[k + 1] += s * u1 + t * h1;
+            WK[k + 2] += s * u2 + t * h2;
           }
         }
-        const more = 1 + damp;
         v00 = v00 * more + 1e-9;
         v11 = v11 * more + 1e-9;
         v22 = v22 * more + 1e-9;
-        const [m0, m1, m2] = [v11 * v22 - v12 * v12, v02 * v12 - v01 * v22, v01 * v12 - v02 * v11];
+        const m0 = v11 * v22 - v12 * v12;
+        const m1 = v02 * v12 - v01 * v22;
+        const m2 = v01 * v12 - v02 * v11;
         const det = 1 / (v00 * m0 + v01 * m1 + v02 * m2);
-        const [i00, i01, i02, i11, i12, i22] = [m0 * det, m1 * det, m2 * det, (v00 * v22 - v02 * v02) * det, (v01 * v02 - v00 * v12) * det, (v00 * v11 - v01 * v01) * det];
-        VI.set([i00, i01, i02, i11, i12, i22], p * 6);
+        const i00 = m0 * det;
+        const i01 = m1 * det;
+        const i02 = m2 * det;
+        const i11 = (v00 * v22 - v02 * v02) * det;
+        const i12 = (v01 * v02 - v00 * v12) * det;
+        const i22 = (v00 * v11 - v01 * v01) * det;
+        VI[p * 6] = i00;
+        VI[p * 6 + 1] = i01;
+        VI[p * 6 + 2] = i02;
+        VI[p * 6 + 3] = i11;
+        VI[p * 6 + 4] = i12;
+        VI[p * 6 + 5] = i22;
         GP[p * 3] = g0;
         GP[p * 3 + 1] = g1;
         GP[p * 3 + 2] = g2;
-        const take = (M, q, row, size, lensToo) => {
-          // M · V⁻¹, y lo que eso le quita a las filas de las cámaras anteriores del punto.
-          for (let i = 0; i < size; i += 1) {
-            const [a, b, c] = [M[q + i * 3], M[q + i * 3 + 1], M[q + i * 3 + 2]];
+        // W · V⁻¹, y lo que eso le quita a las filas de las cámaras anteriores del punto (las fotos de un punto van en orden).
+        for (let o = first; o < last; o += 1) {
+          const row = photo[o] * 6;
+          for (let i = 0; i < 6; i += 1) {
+            const q = o * 18 + i * 3;
+            const [a, b, c] = [W[q], W[q + 1], W[q + 2]];
             const y0 = a * i00 + b * i01 + c * i02;
             const y1 = a * i01 + b * i11 + c * i12;
             const y2 = a * i02 + b * i12 + c * i22;
             rhs[row + i] -= y0 * g0 + y1 * g1 + y2 * g2;
             const line = (row + i) * N;
-            for (let o = start[p]; o < start[p + 1]; o += 1) {
-              const at = photo[o] * 6;
-              if (at > row) continue;
-              const m = o * 18;
-              const last = at === row ? i + 1 : 6;
-              for (let j = 0; j < last; j += 1) S[line + at + j] -= y0 * W[m + j * 3] + y1 * W[m + j * 3 + 1] + y2 * W[m + j * 3 + 2];
+            for (let m = first; m <= o; m += 1) {
+              const at = line + photo[m] * 6;
+              const k = m * 18;
+              S[at] -= y0 * W[k] + y1 * W[k + 1] + y2 * W[k + 2];
+              S[at + 1] -= y0 * W[k + 3] + y1 * W[k + 4] + y2 * W[k + 5];
+              S[at + 2] -= y0 * W[k + 6] + y1 * W[k + 7] + y2 * W[k + 8];
+              S[at + 3] -= y0 * W[k + 9] + y1 * W[k + 10] + y2 * W[k + 11];
+              S[at + 4] -= y0 * W[k + 12] + y1 * W[k + 13] + y2 * W[k + 14];
+              S[at + 5] -= y0 * W[k + 15] + y1 * W[k + 16] + y2 * W[k + 17];
             }
-            if (lensToo) for (let j = 0; j <= i; j += 1) S[line + 6 * n + j] -= y0 * WK[wk + j * 3] + y1 * WK[wk + j * 3 + 1] + y2 * WK[wk + j * 3 + 2];
           }
-        };
-        for (let o = start[p]; o < start[p + 1]; o += 1) take(W, o * 18, photo[o] * 6, 6, false);
-        take(WK, wk, 6 * n, L, true);
+        }
+        for (let i = 0; i < L; i += 1) {
+          const [a, b, c] = [WK[wk + i * 3], WK[wk + i * 3 + 1], WK[wk + i * 3 + 2]];
+          if (a === 0 && b === 0 && c === 0) continue;
+          const y0 = a * i00 + b * i01 + c * i02;
+          const y1 = a * i01 + b * i11 + c * i12;
+          const y2 = a * i02 + b * i12 + c * i22;
+          rhs[6 * n + i] -= y0 * g0 + y1 * g1 + y2 * g2;
+          const line = (6 * n + i) * N;
+          for (let m = first; m < last; m += 1) {
+            const at = line + photo[m] * 6;
+            for (let j = 0, k = m * 18; j < 6; j += 1, k += 3) S[at + j] -= y0 * W[k] + y1 * W[k + 1] + y2 * W[k + 2];
+          }
+          for (let j = 0; j <= i; j += 1) S[line + 6 * n + j] -= y0 * WK[wk + j * 3] + y1 * WK[wk + j * 3 + 1] + y2 * WK[wk + j * 3 + 2];
+        }
       }
+      for (let cam = 0; cam < n; cam += 1) {
+        const at = cam * 6;
+        for (let i = 0; i < 6; i += 1) for (let j = 0; j <= i; j += 1) S[(at + i) * N + at + j] += own6[cam * 36 + i * 6 + j];
+        for (let i = 0; i < LENS; i += 1) for (let j = 0; j < 6; j += 1) S[(6 * n + own[cam] + i) * N + at + j] += ownK[(cam * LENS + i) * 6 + j];
+      }
+      for (let i = 0; i < L; i += 1) for (let j = 0; j <= i % LENS; j += 1) S[(6 * n + i) * N + 6 * n + i - (i % LENS) + j] += KK[i * LENS + j];
       return { S, rhs };
     },
     /** Mueve los puntos con lo que se movieron las cámaras, sin quedarse todavía con eso, y da lo que falta entonces. */
     move(step, poses, lens) {
       next = new Float64Array(points.length);
       for (let p = 0; p < P; p += 1) {
-        const s = [GP[p * 3], GP[p * 3 + 1], GP[p * 3 + 2]];
+        let [s0, s1, s2] = [GP[p * 3], GP[p * 3 + 1], GP[p * 3 + 2]];
         for (let o = start[p]; o < start[p + 1]; o += 1) {
-          for (let i = 0; i < 6; i += 1) {
+          for (let i = 0, k = o * 18; i < 6; i += 1, k += 3) {
             const d = step[photo[o] * 6 + i];
-            for (let j = 0; j < 3; j += 1) s[j] -= W[o * 18 + i * 3 + j] * d;
+            s0 -= W[k] * d;
+            s1 -= W[k + 1] * d;
+            s2 -= W[k + 2] * d;
           }
         }
-        for (let i = 0; i < L; i += 1) for (let j = 0; j < 3; j += 1) s[j] -= WK[(p * L + i) * 3 + j] * step[6 * n + i];
+        for (let i = 0, k = p * L * 3; i < L; i += 1, k += 3) {
+          const d = step[6 * n + i];
+          s0 -= WK[k] * d;
+          s1 -= WK[k + 1] * d;
+          s2 -= WK[k + 2] * d;
+        }
         const q = p * 6;
-        next[p * 3] = points[p * 3] + VI[q] * s[0] + VI[q + 1] * s[1] + VI[q + 2] * s[2];
-        next[p * 3 + 1] = points[p * 3 + 1] + VI[q + 1] * s[0] + VI[q + 3] * s[1] + VI[q + 4] * s[2];
-        next[p * 3 + 2] = points[p * 3 + 2] + VI[q + 2] * s[0] + VI[q + 4] * s[1] + VI[q + 5] * s[2];
+        next[p * 3] = points[p * 3] + VI[q] * s0 + VI[q + 1] * s1 + VI[q + 2] * s2;
+        next[p * 3 + 1] = points[p * 3 + 1] + VI[q + 1] * s0 + VI[q + 3] * s1 + VI[q + 4] * s2;
+        next[p * 3 + 2] = points[p * 3 + 2] + VI[q + 2] * s0 + VI[q + 4] * s1 + VI[q + 5] * s2;
       }
       return this.cost(poses, lens, next);
     },
@@ -933,7 +1066,7 @@ export function cutPoints(start, count) {
 }
 
 /** Los mismos números que createShare, con cada parte en otro hilo. `helpers`: funciones que piden algo a un hilo. */
-async function shareOut({ start, photo, uv, points, own, n, L, scale }, helpers) {
+async function shareOut({ start, photo, uv, points, own, n, L, scale, speed, tall }, helpers) {
   // Cada parte guarda una tabla de las cámaras: con muchas fotos no caben tantas.
   const most = Math.max(1, Math.floor(6e8 / ((6 * n + L) ** 2 * 8)));
   const cuts = cutPoints(start, Math.min(helpers.length, most));
@@ -943,7 +1076,7 @@ async function shareOut({ start, photo, uv, points, own, n, L, scale }, helpers)
   await all((i) => {
     const [p0, p1] = cuts[i];
     const [o0, o1] = [start[p0], start[p1]];
-    return { step: "open", share: { start: start.slice(p0, p1 + 1).map((o) => o - o0), photo: photo.slice(o0, o1), uv: uv.slice(o0 * 2, o1 * 2), points: points.slice(p0 * 3, p1 * 3), own, n, L, scale } };
+    return { step: "open", share: { start: start.slice(p0, p1 + 1).map((o) => o - o0), photo: photo.slice(o0, o1), uv: uv.slice(o0 * 2, o1 * 2), points: points.slice(p0 * 3, p1 * 3), own, n, L, scale, speed, tall } };
   });
   return {
     cost: async (poses, lens) => total(await all(() => ({ step: "cost", poses, lens }))),
@@ -981,7 +1114,7 @@ export async function adjust(work, { scale = 2, turns: most = 10, lensSigma = ne
   const L = work.lens.length;
   const own = Uint16Array.from(work.camera ?? new Uint8Array(n), (c) => c * LENS);
   const N = 6 * n + L;
-  const whole = { start, photo, uv, points: work.points, own, n, L, scale };
+  const whole = { start, photo, uv, points: work.points, own, n, L, scale, speed: work.speed, tall: work.tall };
   const share = helpers?.length ? await shareOut(whole, helpers) : createShare(whole);
   const pull = (poses, lens) => {
     let sum = 0;
@@ -1042,65 +1175,174 @@ export async function adjust(work, { scale = 2, turns: most = 10, lensSigma = ne
   return { before: first, after: now };
 }
 
-/** Pone cada punto en el cruce de sus rayos y quita las vistas que caen a más de `limit` píxeles, y los puntos que se quedan sin dos. */
+/** De dónde se leyó la fila `v` de la foto `i` de `work`. */
+function centerAt({ poses, speed, tall, camera }, lens, i, v) {
+  const { C } = poses[i];
+  const kind = camera?.[i] ?? 0;
+  const late = speed ? (v / tall[kind] - 0.5) * (lens[kind * LENS + 7] || 0) : 0;
+  return late ? [C[0] + speed[i * 3] * late, C[1] + speed[i * 3 + 1] * late, C[2] + speed[i * 3 + 2] * late] : [C[0], C[1], C[2]];
+}
+
+/**
+ * Pone cada punto en el cruce de sus rayos y quita las vistas que caen a más de `limit` píxeles, y los puntos que se quedan sin dos.
+ * Son cientos de miles de vistas: todo va en listas de números, sin un arreglo por cada una.
+ */
 export function rebuild(work, tracks, seen, limit) {
-  const { poses, camera } = work;
-  const lenses = lensesOf(work);
-  const [start, photo, uv, points, feature] = [[0], [], [], [], []];
-  const out = [0, 0];
+  const { poses, camera, lens } = work;
+  const all = tracks.photo.length;
+  const most = tracks.start.reduce((m, s, i) => Math.max(m, i ? s - tracks.start[i - 1] : 0), 0);
+  const start = new Uint32Array(tracks.start.length);
+  const [photo, uv, feature, points] = [new Uint16Array(all), new Float64Array(all * 2), new Uint32Array(all), new Float64Array((tracks.start.length - 1) * 3)];
+  // Las vistas del punto: el centro, el rayo, y su lugar en la lista.
+  const [rows, rays] = [new Float64Array(most * 3), new Float64Array(most * 3)];
+  const [which, errors] = [new Uint32Array(most), new Float64Array(most)];
+  const near = Math.cos(rad(1.5));
+  let [P, n] = [0, 0];
   for (let p = 0; p + 1 < tracks.start.length; p += 1) {
-    let rows = [];
-    for (let o = tracks.start[p]; o < tracks.start[p + 1]; o += 1) rows.push([poses[tracks.photo[o]], seen[tracks.photo[o]].x[tracks.feature[o]], seen[tracks.photo[o]].y[tracks.feature[o]], 1, lenses[camera?.[tracks.photo[o]] ?? 0], o]);
-    let X = null;
-    for (let turn = 0; turn < 4 && rows.length >= 2; turn += 1) {
-      X = intersect(rows);
-      if (!X) break;
-      const errors = rows.map(([pose, u, v, , lens]) => (project(pose, lens, X, out) ? Math.hypot(out[0] - u, out[1] - v) : Infinity));
-      const worst = Math.max(...errors);
-      if (worst <= limit) break;
+    let m = 0;
+    for (let o = tracks.start[p]; o < tracks.start[p + 1]; o += 1, m += 1) {
+      const i = tracks.photo[o];
+      const { R } = poses[i];
+      const l0 = (camera?.[i] ?? 0) * LENS;
+      const [u, v] = [seen[i].x[tracks.feature[o]], seen[i].y[tracks.feature[o]]];
+      const [k1, k2, p1, p2] = [lens[l0 + 3], lens[l0 + 4], lens[l0 + 5], lens[l0 + 6]];
+      const a = (u - lens[l0 + 1]) / lens[l0];
+      const b = (v - lens[l0 + 2]) / lens[l0];
+      let x = a;
+      let y = b;
+      for (let k = 0; k < 6; k += 1) {
+        const r = x * x + y * y;
+        const d = 1 + r * (k1 + r * k2);
+        const nx = (a - 2 * p1 * x * y - p2 * (r + 2 * x * x)) / d;
+        y = (b - p1 * (r + 2 * y * y) - 2 * p2 * x * y) / d;
+        x = nx;
+      }
+      const [d0, d1, d2] = [R[0] * x + R[3] * y + R[6], R[1] * x + R[4] * y + R[7], R[2] * x + R[5] * y + R[8]];
+      const long = Math.sqrt(d0 * d0 + d1 * d1 + d2 * d2);
+      rays[m * 3] = d0 / long;
+      rays[m * 3 + 1] = d1 / long;
+      rays[m * 3 + 2] = d2 / long;
+      const C = centerAt(work, lens, i, v);
+      rows[m * 3] = C[0];
+      rows[m * 3 + 1] = C[1];
+      rows[m * 3 + 2] = C[2];
+      which[m] = o;
+    }
+    let good = false;
+    let [X, Y, Z] = [0, 0, 0];
+    for (let turn = 0; turn < 4 && m >= 2; turn += 1) {
+      // Si todas miran casi por el mismo lado, no se sabe a qué distancia queda.
+      let apart = false;
+      for (let i = 1; i < m && !apart; i += 1) for (let j = 0; j < i && !apart; j += 1) apart = rays[i * 3] * rays[j * 3] + rays[i * 3 + 1] * rays[j * 3 + 1] + rays[i * 3 + 2] * rays[j * 3 + 2] <= near;
+      if (!apart) break;
+      let [s00, s01, s02, s11, s12, s22, b0, b1, b2] = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+      for (let i = 0; i < m; i += 1) {
+        const [d0, d1, d2] = [rays[i * 3], rays[i * 3 + 1], rays[i * 3 + 2]];
+        const [c0, c1, c2] = [rows[i * 3], rows[i * 3 + 1], rows[i * 3 + 2]];
+        const along = d0 * c0 + d1 * c1 + d2 * c2;
+        s00 += 1 - d0 * d0;
+        s01 -= d0 * d1;
+        s02 -= d0 * d2;
+        s11 += 1 - d1 * d1;
+        s12 -= d1 * d2;
+        s22 += 1 - d2 * d2;
+        b0 += c0 - d0 * along;
+        b1 += c1 - d1 * along;
+        b2 += c2 - d2 * along;
+      }
+      const [m0, m1, m2] = [s11 * s22 - s12 * s12, s02 * s12 - s01 * s22, s01 * s12 - s02 * s11];
+      const det = s00 * m0 + s01 * m1 + s02 * m2;
+      if (!(det > 0)) break;
+      X = (m0 * b0 + m1 * b1 + m2 * b2) / det;
+      Y = (m1 * b0 + (s00 * s22 - s02 * s02) * b1 + (s01 * s02 - s00 * s12) * b2) / det;
+      Z = (m2 * b0 + (s01 * s02 - s00 * s12) * b1 + (s00 * s11 - s01 * s01) * b2) / det;
+      let worst = 0;
+      for (let i = 0; i < m; i += 1) {
+        const o = which[i];
+        errors[i] = missed(poses[tracks.photo[o]].R, rows[i * 3], rows[i * 3 + 1], rows[i * 3 + 2], lens, (camera?.[tracks.photo[o]] ?? 0) * LENS, X, Y, Z, seen[tracks.photo[o]].x[tracks.feature[o]], seen[tracks.photo[o]].y[tracks.feature[o]]);
+        worst = Math.max(worst, errors[i]);
+      }
+      if (worst <= limit) {
+        good = true;
+        break;
+      }
       // Fuera las peores, de a poco: una mala mueve el punto y hace ver mal a las buenas.
-      rows = rows.filter((_, i) => errors[i] <= Math.max(limit, worst * 0.6));
-      X = null;
+      const keep = Math.max(limit, worst * 0.6);
+      let k = 0;
+      for (let i = 0; i < m; i += 1) {
+        if (!(errors[i] <= keep)) continue;
+        rows.copyWithin(k * 3, i * 3, i * 3 + 3);
+        rays.copyWithin(k * 3, i * 3, i * 3 + 3);
+        which[k++] = which[i];
+      }
+      m = k;
     }
-    if (!X || rows.length < 2) continue;
-    for (const [, u, v, , , o] of rows) {
-      photo.push(tracks.photo[o]);
-      uv.push(u, v);
-      feature.push(tracks.feature[o]);
+    if (!good) continue;
+    for (let i = 0; i < m; i += 1, n += 1) {
+      const o = which[i];
+      photo[n] = tracks.photo[o];
+      feature[n] = tracks.feature[o];
+      uv[n * 2] = seen[photo[n]].x[feature[n]];
+      uv[n * 2 + 1] = seen[photo[n]].y[feature[n]];
     }
-    points.push(...X);
-    start.push(photo.length);
+    points[P * 3] = X;
+    points[P * 3 + 1] = Y;
+    points[P * 3 + 2] = Z;
+    start[++P] = n;
   }
-  Object.assign(work, { start: Uint32Array.from(start), photo: Uint16Array.from(photo), uv: Float64Array.from(uv), points: Float64Array.from(points), feature: Uint32Array.from(feature) });
-  return work;
+  return Object.assign(work, { start: start.slice(0, P + 1), photo: photo.slice(0, n), uv: uv.slice(0, n * 2), points: points.slice(0, P * 3), feature: feature.slice(0, n) });
+}
+
+/** A cuántos píxeles de (u, v) cae el punto en una foto. Es la cuenta de project. */
+function missed(R, cx, cy, cz, lens, l0, X, Y, Z, u, v) {
+  const [dx, dy, dz] = [X - cx, Y - cy, Z - cz];
+  const c = R[6] * dx + R[7] * dy + R[8] * dz;
+  if (!(c > 0.1)) return Infinity;
+  const x = (R[0] * dx + R[1] * dy + R[2] * dz) / c;
+  const y = (R[3] * dx + R[4] * dy + R[5] * dz) / c;
+  const r = x * x + y * y;
+  const [k1, k2, p1, p2] = [lens[l0 + 3], lens[l0 + 4], lens[l0 + 5], lens[l0 + 6]];
+  if (1 + r * (3 * k1 + 5 * r * k2) <= 0) return Infinity;
+  const d = 1 + r * (k1 + r * k2);
+  const ru = lens[l0] * (x * d + 2 * p1 * x * y + p2 * (r + 2 * x * x)) + lens[l0 + 1] - u;
+  const rv = lens[l0] * (y * d + p1 * (r + 2 * y * y) + 2 * p2 * x * y) + lens[l0 + 2] - v;
+  return Math.sqrt(ru * ru + rv * rv);
 }
 
 /** Errores en píxeles de todas las vistas de `work`. */
-export function errorsOf({ poses, lens, camera, points, start, photo, uv }) {
-  const lenses = lensesOf({ lens });
-  const out = [0, 0];
+export function errorsOf(work) {
+  const { poses, lens, camera, points, start, photo, uv } = work;
   const list = new Float32Array(photo.length);
   for (let p = 0; p + 1 < start.length; p += 1) {
     for (let o = start[p]; o < start[p + 1]; o += 1) {
-      list[o] = project(poses[photo[o]], lenses[camera?.[photo[o]] ?? 0], [points[p * 3], points[p * 3 + 1], points[p * 3 + 2]], out) ? Math.hypot(out[0] - uv[o * 2], out[1] - uv[o * 2 + 1]) : Infinity;
+      const C = centerAt(work, lens, photo[o], uv[o * 2 + 1]);
+      list[o] = missed(poses[photo[o]].R, C[0], C[1], C[2], lens, (camera?.[photo[o]] ?? 0) * LENS, points[p * 3], points[p * 3 + 1], points[p * 3 + 2], uv[o * 2], uv[o * 2 + 1]);
     }
   }
   return list;
 }
 
-/** Los `most` puntos que se ven en más fotos: con ellos las primeras vueltas van más rápido. */
+/** De cada punto, las vistas que entran al ajuste: más no lo mejoran, y el tiempo crece con el cuadrado. */
+const VIEWS = 16;
+
+/** Los `most` puntos que se ven en más fotos, con hasta VIEWS de sus vistas, repartidas. */
 function longest(tracks, most) {
-  const size = (p) => tracks.start[p + 1] - tracks.start[p];
-  const chosen = Array.from({ length: tracks.start.length - 1 }, (_, p) => p).sort((p, q) => size(q) - size(p)).slice(0, most);
-  const [start, photo, feature] = [[0], [], []];
-  for (const p of chosen) {
-    for (let o = tracks.start[p]; o < tracks.start[p + 1]; o += 1) {
-      photo.push(tracks.photo[o]);
-      feature.push(tracks.feature[o]);
+  const count = tracks.start.length - 1;
+  most = Math.min(most, count);
+  const size = Uint32Array.from({ length: count }, (_, p) => tracks.start[p + 1] - tracks.start[p]);
+  const chosen = Array.from(size, (_, p) => p).sort((p, q) => size[q] - size[p]).slice(0, most);
+  const start = new Uint32Array(most + 1);
+  chosen.forEach((p, i) => (start[i + 1] = start[i] + Math.min(VIEWS, size[p])));
+  const [photo, feature] = [new Uint16Array(start[most]), new Uint32Array(start[most])];
+  chosen.forEach((p, i) => {
+    const m = start[i + 1] - start[i];
+    for (let k = 0; k < m; k += 1) {
+      const o = tracks.start[p] + (m === size[p] ? k : Math.floor(((k + 0.5) * size[p]) / m));
+      photo[start[i] + k] = tracks.photo[o];
+      feature[start[i] + k] = tracks.feature[o];
     }
-    start.push(photo.length);
-  }
-  return { start: Uint32Array.from(start), photo: Uint16Array.from(photo), feature: Uint32Array.from(feature) };
+  });
+  return { start, photo, feature };
 }
 
 /** Los puntos que dos fotos deben compartir para contar como unidas. */
@@ -1138,7 +1380,8 @@ export function mainGroup({ start, photo }, n, video = null) {
  * La alineación completa, ya con los pares: devuelve {poses, lenses, camera (qué lente lleva cada foto), points, start, photo, uv,
  * views (vistas por foto), error (mediana en píxeles), joined (lo de mainGroup)}. `pairs`: [{a, b, list}] de verifyPair, `seen`:
  * los puntos de cada foto. Para añadir cuadros de video a unas fotos ya alineadas, todas llegan con la `pose` que se sabe, los
- * cuadros con `video` (no hay GPS que los sujete, y su lente es otro) y en `lenses` van los dos lentes.
+ * cuadros con `video` (no hay GPS que los sujete, y su lente es otro) y en `lenses` van los dos lentes. Una foto con `speed` se corrige
+ * por lo que avanzó el dron mientras se leía.
  */
 export async function arrange({ photos, seen, pairs, model = "", lenses = null, progress = null, helpers = null }) {
   const poses = photos.map((p) => p.pose ?? poseOf(p));
@@ -1146,14 +1389,17 @@ export async function arrange({ photos, seen, pairs, model = "", lenses = null, 
   const camera = Uint8Array.from(photos, (p) => (p.video ? 1 : 0));
   const pitch = photos.filter((p) => !p.video).map((p) => p.pitch).sort((a, b) => a - b);
   const tilted = pitch[Math.floor(pitch.length * 0.95)] - pitch[0] > 15;
-  const kinds = [photos.find((p) => !p.video), photos.find((p) => p.video)].filter(Boolean).map((p, i) => firstLens({ ...p, model: i ? "" : model }));
+  const kinds = [photos.find((p) => !p.video), photos.find((p) => p.video)].filter(Boolean).map((p, i) => ({ height: p.height, ...firstLens({ ...p, model: i ? "" : model }) }));
   const lens = Float64Array.from(kinds.flatMap((k) => [...k.lens]));
   const room = kinds.flatMap((k) => lensRoom(k.lens, k.known, tilted));
   const tracks = tracksOf(seen, pairs);
-  const few = longest(tracks, Math.max(5000, photos.length * 40));
+  const few = longest(tracks, Math.max(2500, photos.length * 20));
   // Para el ajuste fino bastan los que más fotos unen: con el resto solo se tarda más.
-  const many = longest(tracks, Math.max(20000, photos.length * 150));
-  const work = { poses, priors, camera, lens: lenses ? Float64Array.from(lenses.flatMap((l) => [...l])) : lens.slice(), lens0: lens };
+  const many = longest(tracks, Math.max(6000, photos.length * 75));
+  const speed = new Float64Array(photos.length * 3);
+  photos.forEach((p, i) => p.speed && speed.set(p.speed, i * 3));
+  const tall = kinds.map((k) => k.height);
+  const work = { poses, priors, camera, speed, tall, lens: lenses ? Float64Array.from(lenses.flatMap((l) => Array.from({ length: LENS }, (_, k) => l[k] ?? 0))) : lens.slice(), lens0: lens };
   const rounds = [
     { set: few, limit: 400, scale: 60, turns: 6, enough: 0.01 },
     { set: few, limit: 120, scale: 20, turns: 6, enough: 0.01 },
@@ -1161,7 +1407,7 @@ export async function arrange({ photos, seen, pairs, model = "", lenses = null, 
     { set: few, limit: 12, scale: 3, turns: 15, lensSigma: room, enough: 0.001 },
     { set: many, limit: 4, scale: 1.5, turns: 6, lensSigma: room, enough: 0.001 },
     { set: many, limit: 2.5, scale: 1, turns: 8, lensSigma: room, enough: 0.0005 },
-  ].slice(lenses ? 2 : 0);
+  ].slice(lenses ? 3 : 0);
   for (const [i, { set, limit, ...how }] of rounds.entries()) {
     rebuild(work, set, seen, limit);
     await adjust(work, { ...how, helpers, progress: (part) => progress?.((i + part) / rounds.length) });
@@ -1169,6 +1415,9 @@ export async function arrange({ photos, seen, pairs, model = "", lenses = null, 
   rebuild(work, tracks, seen, 2.5);
   const views = new Uint32Array(photos.length);
   for (const p of work.photo) views[p] += 1;
-  const sorted = errorsOf(work).sort();
+  const errors = errorsOf(work);
+  // Para la mediana basta una parte.
+  const each = Math.ceil(errors.length / 60000);
+  const sorted = errors.filter((_, i) => i % each === 0).sort();
   return { poses: work.poses, lenses: lensesOf(work).map((l) => l.slice()), camera, points: work.points, start: work.start, photo: work.photo, feature: work.feature, uv: work.uv, views, joined: mainGroup(work, photos.length, camera), error: sorted[sorted.length >> 1] ?? NaN };
 }
