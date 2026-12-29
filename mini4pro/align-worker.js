@@ -24,25 +24,37 @@ function shrink(gray, width, height, by) {
   return out;
 }
 
-/** El color de cada punto, para la nube. */
-async function colorsAt(photo, width, height, seen) {
-  if (photo.colors) {
-    const spots = new Float32Array(seen.count * 2);
-    for (let i = 0; i < seen.count; i += 1) spots.set([seen.x[i] * seen.shrunk, seen.y[i] * seen.shrunk], i * 2);
-    return photo.colors(spots);
-  }
-  const [w, h] = [Math.round(width / 4), Math.round(height / 4)];
+/** Los colores de la foto, a un cuarto de su tamaño: {data (RGB), w, h}. */
+async function smaller(photo, width, height) {
+  const [w, h] = [Math.floor(width / 4), Math.floor(height / 4)];
+  if (photo.small) return { data: await photo.small(), w, h };
+  if (photo.colors) return { data: await photo.colors(Float32Array.from({ length: w * h * 2 }, (_, i) => (i % 2 ? Math.floor(i / 2 / w) : (i / 2) % w) * 4 + 2)), w, h };
   const canvas = new OffscreenCanvas(w, h);
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   ctx.drawImage(photo.source, 0, 0, w, h);
-  const { data } = ctx.getImageData(0, 0, w, h);
+  return { data: ctx.getImageData(0, 0, w, h).data.filter((_, i) => i % 4 < 3), w, h };
+}
+
+/** El color de cada punto en lo de `smaller`. */
+function colorsFrom({ data, w, h }, seen, by) {
   const out = new Uint8Array(seen.count * 3);
   for (let i = 0; i < seen.count; i += 1) {
-    const x = Math.min(w - 1, Math.max(0, Math.floor(seen.x[i] * seen.shrunk / 4)));
-    const y = Math.min(h - 1, Math.max(0, Math.floor(seen.y[i] * seen.shrunk / 4)));
-    out.set(data.subarray((y * w + x) * 4, (y * w + x) * 4 + 3), i * 3);
+    const x = Math.min(w - 1, Math.max(0, Math.floor((seen.x[i] * by) / 4)));
+    const y = Math.min(h - 1, Math.max(0, Math.floor((seen.y[i] * by) / 4)));
+    out.set(data.subarray((y * w + x) * 3, (y * w + x) * 3 + 3), i * 3);
   }
   return out;
+}
+
+/** El color de cada punto, para la nube. */
+async function colorsAt(photo, width, height, seen, by) {
+  if (!photo.colors) return colorsFrom(await smaller(photo, width, height), seen, by);
+  const spots = new Float32Array(seen.count * 2);
+  for (let i = 0; i < seen.count; i += 1) {
+    spots[i * 2] = seen.x[i] * by;
+    spots[i * 2 + 1] = seen.y[i] * by;
+  }
+  return photo.colors(spots);
 }
 
 /** La tarjeta gráfica, si la hay. Si falla con una foto, sigue el procesador. */
@@ -98,7 +110,7 @@ const jobs = {
       if (photo.width !== width || photo.height !== height) throw new Error("la foto no mide lo que dice");
       const gray = shrink(await photo.gray(), width, height, by);
       const seen = await features(gray, Math.floor(width / by), Math.floor(height / by), pose, lens, key);
-      seen.color = await colorsAt(photo, width, height, { ...seen, shrunk: by });
+      seen.color = await colorsAt(photo, width, height, seen, by);
       return seen;
     } finally {
       photo.close();
@@ -134,26 +146,31 @@ const jobs = {
     else return share.points();
     return null;
   },
-  /** De dónde se tomó una foto sin GPS, y sus detalles: {pose, lens, inside, pitch, seen} o null si no se sabe. */
-  async locate({ file, by, width, height, landmarks, pitches, key }) {
+  /**
+   * Lo de una foto sin GPS que no depende de dónde se tomó: {gray, plain (los puntos de la foto derecha, si los busca la tarjeta), small
+   * (sus colores, achicada)}. Se puede ir haciendo mientras se ajustan las demás.
+   */
+  async peek({ file, by, width, height }) {
     const photo = await openPhoto(file);
     try {
       if (photo.width !== width || photo.height !== height) throw new Error("la foto no mide lo que dice");
-      const [w, h] = [Math.floor(width / by), Math.floor(height / by)];
       const gray = shrink(await photo.gray(), width, height, by);
-      // Los puntos de la foto derecha no dependen de dónde estaba: se van buscando.
-      const plain = card?.find(gray, w, h);
-      plain?.catch(() => {});
-      const place = (find) => locate(gray, w, h, landmarks, find, { pitches, alike });
-      const spot = await (card ? place(Object.assign((...given) => card.find(...given), { warped: card.warped })).catch(() => place(findFeatures)) : place(findFeatures));
-      if (!spot) return null;
-      const { down, ...found } = spot;
-      const seen = await features(gray, w, h, found.pose, found.lens, key, { plain, down });
-      seen.color = await colorsAt(photo, width, height, { ...seen, shrunk: by });
-      return { ...found, seen };
+      const plain = card && (await card.find(gray, Math.floor(width / by), Math.floor(height / by)).catch(() => null));
+      return { gray, plain, small: await smaller(photo, width, height) };
     } finally {
       photo.close();
     }
+  },
+  /** De dónde se tomó una foto sin GPS, y sus detalles: {pose, lens, inside, pitch, seen} o null si no se sabe. `opened`: lo de peek. */
+  async locate({ opened: { gray, plain, small }, by, width, height, landmarks, pitches, key }) {
+    const [w, h] = [Math.floor(width / by), Math.floor(height / by)];
+    const place = (find) => locate(gray, w, h, landmarks, find, { pitches, alike });
+    const spot = await (card ? place(Object.assign((...given) => card.find(...given), { warped: card.warped })).catch(() => place(findFeatures)) : place(findFeatures));
+    if (!spot) return null;
+    const { down, ...found } = spot;
+    const seen = await features(gray, w, h, found.pose, found.lens, key, { plain, down });
+    seen.color = colorsFrom(small, seen, by);
+    return { ...found, seen };
   },
   /** Un recorte de cada sitio, con bastante alrededor para reconocerlo: [{crop}]. */
   async show({ file, spots }) {

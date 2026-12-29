@@ -53,6 +53,7 @@ async function openFrame(blob) {
         height,
         gray: async (x = 0, y = 0, w = width, h = height) => grayOf(pixels, x, y, w, h),
         colors: async (spots) => colorsOf(pixels, width, height, spots),
+        small: async () => smallOf(pixels, width, height),
         close: () => frame.close(),
       };
     }
@@ -88,6 +89,24 @@ export function grayOf({ all, offset, stride, red }, x, y, w, h) {
   for (let r = 0, o = 0; r < h; r += 1) {
     let i = offset + (y + r) * stride + x * 4;
     for (let k = 0; k < w; k += 1, i += 4) out[o++] = (all[i + red] * 77 + all[i + 1] * 150 + all[i + 2 - red] * 29 + 128) >> 8;
+  }
+  return out;
+}
+
+/** Los colores de esa foto a un cuarto de su tamaño, [r, g, b...]: el promedio de cuatro de los 16 píxeles de cada cuadro. */
+export function smallOf({ all, offset, stride, red }, width, height) {
+  const [w, h] = [Math.floor(width / 4), Math.floor(height / 4)];
+  const out = new Uint8Array(w * h * 3);
+  const [b, c, d] = [stride + 8, 2 * stride + 4, 3 * stride + 12];
+  for (let y = 0, o = 0; y < h; y += 1) {
+    let i = offset + y * 4 * stride + red;
+    let g = offset + y * 4 * stride + 1;
+    let j = offset + y * 4 * stride + 2 - red;
+    for (let x = 0; x < w; x += 1, i += 16, g += 16, j += 16) {
+      out[o++] = (all[i] + all[i + b] + all[i + c] + all[i + d] + 2) >> 2;
+      out[o++] = (all[g] + all[g + b] + all[g + c] + all[g + d] + 2) >> 2;
+      out[o++] = (all[j] + all[j + b] + all[j + c] + all[j + d] + 2) >> 2;
+    }
   }
   return out;
 }

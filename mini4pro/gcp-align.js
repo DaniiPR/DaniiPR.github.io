@@ -29,6 +29,9 @@ function openCard() {
 /** Varios hilos que se reparten una lista de trabajos, con la tarjeta gráfica de openCard si la van a usar. `stop()` los apaga todos. */
 function createCrew(size, card = null) {
   const workers = [];
+  /** Los que están sin hacer nada, y quienes esperan por uno. */
+  const idle = [];
+  const waiting = [];
   let stopped = false;
   const start = async () => {
     const worker = new Worker(new URL("./align-worker.js?v=20261227g", import.meta.url), { type: "module" });
@@ -39,6 +42,8 @@ function createCrew(size, card = null) {
     }
     return worker;
   };
+  const borrow = () => idle.pop() ?? (workers.length < size ? start() : new Promise((ok) => waiting.push(ok)));
+  const giveBack = (worker) => (waiting.shift() ?? ((w) => idle.push(w)))(worker);
   /** Hace un trabajo en un hilo. */
   const ask = (worker, job, onProgress) =>
     new Promise((ok, no) => {
@@ -53,31 +58,44 @@ function createCrew(size, card = null) {
       };
       worker.postMessage(job);
     });
+  /** Se lo da a un hilo que esté libre. */
+  const one = async (job, onProgress) => {
+    const worker = await borrow();
+    try {
+      const result = await ask(worker, job, onProgress);
+      giveBack(worker);
+      return result;
+    } catch (error) {
+      worker.terminate();
+      workers.splice(workers.indexOf(worker), 1);
+      waiting.shift()?.(start());
+      throw error;
+    }
+  };
   return {
     size,
-    /** `make(i)` da el trabajo i, `done(resultado, i)` lo recibe. Uno que falla se apunta con done(null, i). */
-    async all(count, make, done) {
+    one,
+    /**
+     * `make(i)` da el trabajo i (o una promesa), `done(resultado, i)` lo recibe. Uno que falla se apunta con done(null, i). `most`:
+     * cuántos hilos a la vez, para dejarles alguno a los demás.
+     */
+    async all(count, make, done, most = size) {
       let next = 0;
       await Promise.all(
-        Array.from({ length: Math.min(size, count) }, async (_, n) => {
-          let worker = workers[n] ?? (await start());
+        Array.from({ length: Math.min(most, count) }, async () => {
           while (next < count && !stopped) {
             const i = next++;
             let result = null;
             try {
-              result = await ask(worker, make(i));
+              result = await one(await make(i));
             } catch (error) {
               console.warn(error);
-              worker.terminate();
-              workers.splice(workers.indexOf(worker), 1);
-              worker = await start();
             }
             if (!stopped) done(result, i);
           }
         }),
       );
     },
-    one: async (job, onProgress) => ask(workers[0] ?? (await start()), job, onProgress),
     /** Si la tarjeta gráfica está atendiendo. */
     card: card?.ready ?? false,
     stop() {
@@ -209,6 +227,8 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
     });
     if (crew.stopped) return null;
     if (matches.length < good.length / 2) throw new Error("Las fotos casi no se repiten entre sí: hace falta que una cubra buena parte de la otra.");
+    // Mientras se ajustan, la tarjeta y los demás hilos van abriendo las que no traen GPS.
+    if (loose.length) peekLoose();
     const out = await crew.one({ task: "arrange", threads: helping, photos: some, seen: found.map(({ count, x, y }) => ({ count, x, y })), pairs: matches, model }, (part) => onProgress("adjust", 0.75 + 0.25 * part));
     if (crew.stopped) return null;
     const alone = { out, seen: found, owners: good.map((i) => ({ id: photos[i].id, by: list[i].by, speed: list[i].speed, tall: list[i].height })) };
@@ -235,6 +255,16 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
     return { end: { ...out, ...turned(out, uprightTurn(level.up), center) }, level };
   }
 
+  /** Lo que cada foto sin GPS deja ver sin saber dónde se tomó, según se va teniendo; null si no se pudo abrir. */
+  const peeked = [];
+  function peekLoose() {
+    const [width, height] = [loose[0].info.width, loose[0].info.height];
+    const by = Math.max(1, Math.floor(width / WORK_WIDTH));
+    const ready = [];
+    loose.forEach((_, i) => (peeked[i] = new Promise((ok) => (ready[i] = ok))));
+    crew.all(loose.length, (i) => ({ task: "peek", file: loose[i].file, by, width, height }), (result, i) => ready[i](result), Math.ceil((crew.size * 2) / 3));
+  }
+
   /** Ubica las fotos sin GPS y ajusta todas juntas otra vez. Da null si ninguna se pudo ubicar. */
   async function addLoose({ out, seen, owners }, { some, matches, model, compare }) {
     const say = (step, part) => tell(step, share + (1 - share) * part);
@@ -247,7 +277,11 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
     const look = (which, pitches) =>
       crew.all(
         which.length,
-        (k) => ({ task: "locate", file: loose[which[k]].file, by, width, height, landmarks, pitches: pitches(which[k]), key: `captura ${which[k]}` }),
+        async (k) => {
+          const opened = await peeked[which[k]];
+          peeked[which[k]] = null;
+          return { task: "locate", opened, by, width, height, landmarks, pitches: pitches(which[k]), key: `captura ${which[k]}` };
+        },
         (result, k) => {
           spots[which[k]] = result;
           done += 1;
@@ -273,7 +307,7 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
     const tall = Float64Array.from({ length: out.points.length / 3 }, (_, i) => out.points[i * 3 + 2]).sort();
     const level = (p) => tall[Math.floor((tall.length - 1) * p)];
     const reach = { ground: level(0.5), low: level(0.02) - 3, high: level(0.98) + 3, band: 80 };
-    const pairs = pairsOf(photosNow, photosNow.map((p) => p.pose), { ground: reach.ground }).filter(([a, b]) => Math.max(a, b) >= seen.length);
+    const pairs = pairsOf(photosNow, photosNow.map((p) => p.pose), { ground: reach.ground, most: 8, others: 12 }).filter(([a, b]) => Math.max(a, b) >= seen.length);
     const more = [];
     await compare(all, pairs, reach, (r, part) => {
       if (trusted(r)) more.push({ a: r.a, b: r.b, list: r.list });

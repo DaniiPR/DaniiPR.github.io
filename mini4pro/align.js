@@ -1404,8 +1404,8 @@ export async function arrange({ photos, seen, pairs, model = "", lenses = null, 
     { set: few, limit: 400, scale: 60, turns: 6, enough: 0.01 },
     { set: few, limit: 120, scale: 20, turns: 6, enough: 0.01 },
     { set: few, limit: 40, scale: 8, turns: 8, lensSigma: room, enough: 0.003 },
-    { set: few, limit: 12, scale: 3, turns: 15, lensSigma: room, enough: 0.001 },
-    { set: many, limit: 4, scale: 1.5, turns: 6, lensSigma: room, enough: 0.001 },
+    { set: few, limit: 12, scale: 3, turns: 15, lensSigma: room, enough: 0.01 },
+    { set: many, limit: 4, scale: 1.5, turns: 6, lensSigma: room, enough: 0.005 },
     { set: many, limit: 2.5, scale: 1, turns: 8, lensSigma: room, enough: 0.0005 },
   ].slice(lenses ? 3 : 0);
   for (const [i, { set, limit, ...how }] of rounds.entries()) {
