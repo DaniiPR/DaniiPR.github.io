@@ -52,7 +52,7 @@ async function surface(field, blocks, voxel, from) {
       };
       worker.onmessage = ({ data }) => {
         if (data.index.length) parts[data.b] = data;
-        if (done % 40 === 0) say("surface", 0.55 + (0.09 * done) / blocks.length);
+        if (done % 40 === 0) say("surface", 0.61 + (0.09 * done) / blocks.length);
         feed();
       };
       worker.onerror = (event) => fail(new Error(event.message || "Falló un hilo"));
@@ -224,7 +224,7 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
       const ids = group(i);
       // El video ya viene alisado por la cámara: trae menos ruido que las fotos.
       await send(() => stereo.measure(ids, ids.map((j) => poses[j]), ranges[i][0], ranges[i][1], cameras[i].loose ? 0.15 : 0.6));
-      if (k % 4 === 0) say("measure", 0.02 + (0.24 * k) / use.length);
+      if (k % 4 === 0) say("measure", 0.02 + (0.3 * k) / use.length);
       check();
     }
     await send();
@@ -245,7 +245,7 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   const [measured, step] = [[], 4];
   // De a ocho: mientras unas llegan de la tarjeta, se sacan los puntos de otras.
   for (let k = 0; k < use.length; k += 8) {
-    say("fuse", 0.27 + (0.05 * k) / use.length);
+    say("fuse", 0.32 + (0.05 * k) / use.length);
     measured.push(...(await Promise.all(use.slice(k, k + 8).map((i) => stereo.points(i, poses[i], step)))));
   }
   // Los puntos que pide cada cuadro de medio metro son los que hacen falta para que haya superficie (`SURE`), con margen.
@@ -260,12 +260,12 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   await stereo.fuse(field.list.map((b) => b.map((v, c) => field.origin[c] + v * 64 * voxel)), use.map((id) => ({ id, pose: poses[id] })), voxel, 3 * voxel, SURE, THIN, (i, block, cells) => {
     blocks[i] = block;
     thin[i] = cells;
-    if (i % 64 === 0) say("fuse", 0.32 + (0.05 * i) / field.list.length);
+    if (i % 64 === 0) say("fuse", 0.37 + (0.05 * i) / field.list.length);
   });
   stereo.forget(stereo.trimmed);
   check();
   lap("fuse");
-  say("fill", 0.37);
+  say("fill", 0.42);
   const top = topOf(field, blocks);
   const site = siteOf(top, voxel);
   if (area) for (let c = 0; c < site.length; c += 1) if (site[c] && !inside(field.origin[0] + (c % top.w) * voxel, field.origin[1] + Math.floor(c / top.w) * voxel)) site[c] = 0;
@@ -297,10 +297,11 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   const crown = shaded(filled, top.w, top.h, voxel, 0.1, 1.5);
   const eaves = eavesOf(roofs, top.w, top.h, voxel);
   const over = (ground, b, m) => leavesOf(ground, top.w, top.h, voxel, field.list[b], m);
-  say("surface", 0.55);
+  say("surface", 0.61);
   let mesh = await surface(field, blocks, voxel, (b) => ({ leaves: over(crown, b), open: over(eaves, b, 0) }));
   blocks.length = 0;
   lap("surface");
+  say("pipes", 0.71);
   const found = await search;
   check();
   const pipes = found?.pipes ?? [];
@@ -310,7 +311,7 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   const tops = heightGrid(mesh, { cell: voxel, box: [0, 0, top.w * voxel, top.h * voxel] });
   for (let i = 0; i < tops.z.length; i += 1) tops.z[i] += field.origin[2];
   lap("tops");
-  say("light", 0.65);
+  say("light", 0.72);
   await MeshoptSimplifier.ready;
   const lighter = (most) => {
     const less = MeshoptSimplifier.simplify(mesh.index, mesh.position, 3, Math.min(mesh.index.length, most * 3), 1, ["ErrorAbsolute", "Prune"])[0];
@@ -335,7 +336,7 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   if (pipes.length) mesh = together(mesh, tubes);
   for (let i = 0; i < mesh.position.length; i += 1) mesh.position[i] += field.origin[i % 3];
   lap("simplify");
-  say("choose", 0.77);
+  say("choose", 0.8);
   const near = neighbours(mesh.index);
   const painter = await createPainter(gpu, { width, height, focal, lo: NEAREST, hi: far });
   const normal = smoothNormals(mesh.position, mesh.index, near);
@@ -377,12 +378,12 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   await eachPhoto(painted.map((p) => files[use[p]]), main.size, open, (bitmap, k) => {
     const { lens, size } = cameras[use[painted[k]]];
     atlas.add(bitmap, lens, size, new Uint32Array(plan.lists.get(painted[k])));
-    say("paste", 0.86 + (0.09 * k) / painted.length);
+    say("paste", 0.9 + (0.06 * k) / painted.length);
   });
   atlas.dab(plan.palette);
   await gpu.device.queue.onSubmittedWorkDone();
   check();
-  say("save", 0.95);
+  say("save", 0.97);
   const jpeg = new Uint8Array(await (await atlas.save()).arrayBuffer());
   const position = new Float32Array(plan.vertex.length * 3);
   plan.vertex.forEach((v, i) => position.set(mesh.position.subarray(v * 3, v * 3 + 3), i * 3));

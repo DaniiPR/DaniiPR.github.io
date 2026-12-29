@@ -22,7 +22,7 @@
     <link rel="stylesheet" href="styles.css?v=20261228d" />
     <link rel="stylesheet" href="ppk.css?v=20261226a" />
     <link rel="stylesheet" href="gcp.css?v=20261226d" />
-    <link rel="stylesheet" href="modelo.css?v=20261229a" />
+    <link rel="stylesheet" href="modelo.css?v=20261229d" />
   </head>
   <body class="ppk-page gcp-page modelo-page">
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -58,6 +58,7 @@
               <div class="ppk-step-title">Modelo 3D</div>
               <p class="ppk-step-status" id="model-status">Las fotos del vuelo, o el GLB de Metashape con textura. Puedes juntar varias carpetas, con todo lo que tengan adentro. Si grabaste un video dándole la vuelta a la casa, añade sus capturas: con ellas salen las paredes y los árboles.</p>
               <div id="make-bar" class="gcp-bar" hidden><span></span></div>
+              <ol id="steps" class="modelo-steps" aria-label="Pasos del modelo" hidden></ol>
               <ul id="basket" class="modelo-basket" aria-label="Carpetas escogidas" hidden></ul>
               <div class="gcp-step-buttons">
                 <button id="make-button" class="button primary small" type="button" hidden>Crear el modelo</button>
@@ -107,6 +108,11 @@
                   <button id="heights-save" class="button outline small" type="button">Bajar alturas (DEM)</button>
                 </div>
               </div>
+              <details id="how" class="modelo-retouch" hidden>
+                <summary id="how-title">Cómo se hizo</summary>
+                <ol id="how-steps" class="modelo-steps"></ol>
+                <p class="ppk-step-status" id="how-about"></p>
+              </details>
               <details id="retouch" class="modelo-retouch" hidden>
                 <summary>Retocar la malla</summary>
                 <p class="ppk-step-status" id="retouch-facts" role="status"></p>
@@ -252,6 +258,13 @@
         <div class="modelo-tools segmented">
           <button id="cloud-top" type="button">Desde arriba</button>
           <button id="cloud-side" type="button" class="selected">En 3D</button>
+        </div>
+      </div>
+      <div id="making" class="modelo-stage modelo-making" hidden>
+        <div class="modelo-making-note" role="status">
+          <b id="making-step"></b><span id="making-time"></span>
+          <div id="making-bar" class="gcp-bar"><span></span></div>
+          <small id="making-left"></small>
         </div>
       </div>
       <div id="busy" class="modelo-busy" role="status" hidden></div>

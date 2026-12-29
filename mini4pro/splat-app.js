@@ -4,6 +4,7 @@ import { OrbitControls, PerspectiveCamera } from "./vendor/three-lite.js?v=188";
 import { droppedFiles } from "./dropped.js?v=20261226j";
 import { isPhoto, withoutCopies } from "./gcp-photos.js?v=20261227g";
 import { folderOf, inOrder } from "./photo-folders.js?v=20261226j";
+import { stepText } from "./model-steps.js?v=20261229d";
 import { ALIGNING, placePhotos } from "./photos-model.js?v=20261229d";
 import { screenCamera } from "./splat-job.js?v=20261226g";
 
@@ -163,7 +164,7 @@ async function fromPhotos(items) {
   busy = { from: 0 };
   prepare();
   name = photos[0].name.replace(/\.\w+$/, "");
-  placing = placePhotos(photos, { onProgress: show });
+  placing = placePhotos(photos, { onProgress: (step, part) => show(stepText(step), part) });
   try {
     const placed = await placing.promise;
     placing = null;

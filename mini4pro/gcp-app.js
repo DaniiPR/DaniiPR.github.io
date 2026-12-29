@@ -31,6 +31,7 @@ import {
 } from "./gcp-photos.js?v=20261227g";
 import { CoordinateFile } from "./coordinate-file.js?v=20261227g";
 import { setupPrint } from "./gcp-print.js?v=20261227g";
+import { stepText } from "./model-steps.js?v=20261229d";
 import { createViewer } from "./gcp-viewer.js?v=20261227g";
 import { alignable, alignPhotos, camerasOf, isHidden, lookFor, missingTargets, placeTargets, possibleTargets, showSpots, toCamerasCsv, unplaced, whereIn } from "./gcp-align.js?v=20261229d";
 
@@ -952,8 +953,8 @@ $("align-button").addEventListener("click", async () => {
     setStep("step-align", `${text}…`);
   };
   try {
-    show("Buscando detalles en las fotos", 0);
-    state.aligning = alignPhotos(usable, { loose, onProgress: show });
+    show(stepText("detail"), 0);
+    state.aligning = alignPhotos(usable, { loose, onProgress: (step, part) => show(stepText(step), part) });
     update();
     const aligned = await state.aligning.promise;
     if (!aligned) return;

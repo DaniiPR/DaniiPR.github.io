@@ -2,10 +2,12 @@
 // partido en objetos. El trabajo pesado está en modelo-worker.js y el dibujo en modelo-view.js.
 import { EVERYTHING, firstBox, outlineOf, squareMetres } from "./cloud-area.js?v=20261229d";
 import { metresPerDegree } from "./geodesy.js?v=20261227g";
+import { drawSteps, stepClock, stepText, stepsLeft, timeText } from "./model-steps.js?v=20261229d";
 import { MOST, lengthFrom, sizedAgain, sizedGlb, sizedTops } from "./model-size.js?v=20261229d";
 import { areaOf3d, crossed, lineOf } from "./roof-measure.js?v=20261227g";
 import { areaText, depthText, lengthText, noDrain, pipeTags, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261229d";
 import { fallOf, spans } from "./roof-relief.js?v=20261229d";
+import { createMakingView } from "./making-view.js?v=20261229d";
 import { createModelView } from "./modelo-view.js?v=20261227h";
 import { droppedFiles } from "./dropped.js?v=20261226j";
 import { folderOf, foldersOf, inOrder } from "./photo-folders.js?v=20261226j";
@@ -64,6 +66,9 @@ let saidBefore = "";
 let zone = null;
 /** El dibujo de esa nube. */
 let picker = null;
+/** Mientras se hace un modelo: su reloj (de model-steps.js), el paso en que acaba, y el dibujo de lo que va saliendo. */
+let clock = null;
+let [until, ticking, scene] = ["open", 0, null];
 /** El modelo que se abre es el mismo retocado, o el de antes: se mira desde el mismo sitio, para comparar. */
 let stay = false;
 /** Triángulos de la casa sola: los que deja Metashape en alta. */
@@ -98,6 +103,9 @@ function refresh() {
   $("folder-button").classList.toggle("outline", basket.length > 0);
   $("folder-button").hidden = away || !("webkitdirectory" in $("folder-file"));
   $("make-cancel").hidden = $("make-bar").hidden = !making;
+  $("steps").hidden = !clock;
+  $("making").hidden = !making;
+  $("how").hidden = !file?.steps || !opened || away;
   $("made").hidden = !file?.made || !opened || away;
   $("zone").hidden = $("cloud").hidden = !zone || Boolean(making);
   $("model-status").hidden = Boolean(zone);
@@ -142,6 +150,16 @@ function open(next) {
   worker.postMessage({ type: "open", file, tops: file.tops });
 }
 
+const tookOf = ({ steps }) => steps.reduce((s, q) => s + q.seconds, 0);
+
+/** Lo que tardó cada paso de este modelo, si salió de las fotos. */
+function showHow() {
+  if (!file.steps) return;
+  $("how-title").textContent = "Cómo se hizo, en " + timeText(tookOf(file));
+  $("how-about").textContent = file.about;
+  drawSteps($("how-steps"), file.steps);
+}
+
 // ---------- Los retoques de la malla ----------
 
 /** Cuenta lo que tiene la malla cuando se abre el panel, no antes: tarda alrededor de un segundo. */
@@ -181,8 +199,8 @@ async function applyTool() {
     const done = await retouch(from, tool, Number($("retouch-amount").value), (part) => setBusy("retouch", TOOLS[tool].name + " (" + Math.round(part * 100) + " %)"));
     setBusy(null);
     if (!done.blob) return toast(done.why || "No hay nada que cambiar con esa medida.");
-    const { made, sized, again, origin, tops, whole } = from;
-    reopen(Object.assign(new File([done.blob], from.name, { type: "model/gltf-binary" }), { made, sized, again, origin, tops, whole, facts: done.facts, before: from }), done.said);
+    const { made, only, about, steps, sized, again, origin, tops, whole } = from;
+    reopen(Object.assign(new File([done.blob], from.name, { type: "model/gltf-binary" }), { made, only, about, steps, sized, again, origin, tops, whole, facts: done.facts, before: from }), done.said);
   } catch (error) {
     console.error(error);
     handlers.error({ during: "retouch", message: error.message });
@@ -196,7 +214,8 @@ const handlers = {
   async opened(data) {
     opened = data;
     const [w, h] = data.size;
-    $("model-status").textContent = file.name + ": " + data.triangles.toLocaleString("en-US") + " triángulos, " + number(w, 0) + " × " + number(h, 0) + " m." + (file.made ? " " + file.made : "") + (sizeText() && " " + sizeText()) + (data.pipes.length ? " Trae aparte " + (data.pipes.length === 1 ? "un tubo" : data.pipes.length + " tubos") + " del techo." : "") + (data.textured ? "" : " Sin textura: los árboles se reconocen peor.");
+    const about = () => ($("model-status").textContent = file.name + ": " + data.triangles.toLocaleString("en-US") + " triángulos, " + number(w, 0) + " × " + number(h, 0) + " m." + (file.made ? " " + file.made + (file.steps ? " en " + timeText(tookOf(file)) : "") + "." + file.only : "") + (sizeText() && " " + sizeText()) + (data.pipes.length ? " Trae aparte " + (data.pipes.length === 1 ? "un tubo" : data.pipes.length + " tubos") + " del techo." : "") + (data.textured ? "" : " Sin textura: los árboles se reconocen peor."));
+    about();
     $("drop").hidden = true;
     $("stage").hidden = false;
     $("model-button").textContent = "Otro GLB";
@@ -211,6 +230,13 @@ const handlers = {
       console.error(error);
       return handlers.error({ during: "open", message: "Este navegador no pudo dibujar el modelo en 3D." });
     }
+    if (clock) {
+      clock.end();
+      file.steps = clock.list();
+      stopClock();
+      about();
+    }
+    showHow();
     chosen = new Set(data.suggested);
     setBusy(null);
     showRoofs();
@@ -255,6 +281,7 @@ const handlers = {
     toast("Listo: " + Math.round(triangles).toLocaleString("en-US") + " triángulos, " + number(blob.size / 1e6, 0) + " MB." + (several ? " Como el modelo trae varias texturas, cada objeto sale en varias mallas." : ""));
   },
   error({ during, message }) {
+    if (clock) stopClock();
     setBusy(null);
     if (during === "open") {
       $("step-model").classList.add("error");
@@ -303,29 +330,58 @@ function setBasket(items) {
 const enough = (photos, least) => photos.length >= least || toast("Escoge todas las fotos del vuelo: con menos de " + least + " no sale un modelo.");
 const nameFor = (photos) => "modelo-" + photos[0].name.replace(/\.[^.]*$/, "");
 
-/** Espera por `start(onProgress)`, que da {promise, stop}, enseñando cómo va. Da lo que salga, o null si se canceló o falló. */
-async function making3d(start) {
+/** Los segundos de cada paso, que siguen corriendo entre un aviso y otro. */
+function tick() {
+  const list = clock.list();
+  drawSteps($("steps"), list, stepsLeft(list, until));
+  $("making-time").textContent = timeText(clock.total());
+}
+
+function stopClock() {
+  clearInterval(ticking);
+  clock = null;
+  refresh();
+}
+
+/**
+ * Espera por `start(onProgress)`, que da {promise, stop}, enseñando cómo va y lo que lleva cada paso. Da lo que salga, o null si se canceló
+ * o falló. `last`: el último paso; si es "open", el reloj sigue hasta que el modelo se vea.
+ */
+async function making3d(start, last = "open") {
   const before = $("model-status").textContent;
   $("step-model").classList.remove("error");
-  making = start((text, part) => {
+  clock = stepClock();
+  until = last;
+  scene = createMakingView($("making"));
+  const mine = scene;
+  making = start((step, part, what) => {
     if (!making) return;
-    $("model-status").textContent = text + "…";
-    $("make-bar").firstElementChild.style.width = Math.round(100 * part) + "%";
+    clock.at(step);
+    if (what) mine.tell(what);
+    const left = part > 0.12 ? (clock.total() * (1 - part)) / part : 0;
+    $("model-status").textContent = $("making-step").textContent = stepText(step) + "…";
+    $("making-left").textContent = left > 3 ? "Faltan unos " + (left < 20 ? Math.ceil(left) + " s" : timeText(5 * Math.ceil(left / 5))) : "";
+    $("make-bar").firstElementChild.style.width = $("making-bar").firstElementChild.style.width = (100 * part).toFixed(1) + "%";
+    tick();
   });
   busy = "make";
+  ticking = setInterval(tick, 100);
   refresh();
+  let out = null;
   try {
-    const out = await making.promise;
+    out = await making.promise;
     making = busy = null;
     $("model-status").textContent = before;
-    refresh();
-    return out;
   } catch (error) {
     console.error(error);
     making = null;
     handlers.error({ during: "open", message: error.message || "No se pudo hacer el modelo." });
-    return null;
   }
+  mine.dispose();
+  if (out && last === "open") clock.at("open");
+  else stopClock();
+  refresh();
+  return out;
 }
 
 /** Hace el modelo con `photos` o, si ya están alineadas, con `again`. `area` y `faces`: ver modelFromPhotos. Dice si salió. */
@@ -333,13 +389,13 @@ async function make3d({ photos = null, again = null, area, faces, name, whole = 
   if (busy) return false;
   const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261229d");
   if (photos && !enough(photos, LEAST_PHOTOS)) return false;
-  const started = performance.now();
   const out = await making3d((onProgress) => modelFromPhotos(photos, { onProgress, again, area, faces }));
   if (!out) return false;
-  const time = (performance.now() - started) / 1000;
   const next = new File([out.blob], name + ".glb", { type: "model/gltf-binary" });
-  next.made = "Hecho con " + out.used + " de " + out.total + " fotos en " + (time < 90 ? number(time, 0) + " s." : number(time / 60) + " min.") + (area ? " Solo el área escogida: para la sombra de lo que hay alrededor hace falta el modelo entero." : "");
+  next.made = "Hecho con " + out.used + " de " + out.total + " fotos";
+  next.only = area ? " Solo el área escogida: para la sombra de lo que hay alrededor hace falta el modelo entero." : "";
   next.again = out.again;
+  next.about = "Guarda detalles de " + number(100 * out.info.voxel) + " cm o más" + (out.info.gpu ? ", con la tarjeta " + out.info.gpu : "") + ".";
   next.sized = out.again.sized;
   next.origin = out.origin;
   next.tops = out.tops;
@@ -870,9 +926,9 @@ const sizeText = () => (file.sized ? "Tamaño corregido con una medida real de "
 async function resized(from, k, real) {
   const again = sizedAgain(from.again, k);
   if (again) again.sized = real;
-  const { made, origin, whole } = from;
+  const { made, only, about, steps, origin, whole } = from;
   const next = new File([await sizedGlb(from, k)], from.name, { type: "model/gltf-binary" });
-  return Object.assign(next, { made, origin, again, sized: real, tops: sizedTops(from.tops, k), whole: whole && (await resized(whole, k, real)) });
+  return Object.assign(next, { made, only, about, steps, origin, again, sized: real, tops: sizedTops(from.tops, k), whole: whole && (await resized(whole, k, real)) });
 }
 
 /** Pone el modelo del tamaño que diga una medida tomada en el sitio, entre los dos puntos tocados. */
@@ -1066,7 +1122,7 @@ $("area-first").addEventListener("click", async () => {
   const photos = basket.map((p) => p.file);
   const { ALIGNING, LEAST_PHOTOS, placePhotos } = await import("./photos-model.js?v=20261229d");
   if (busy || !enough(photos, LEAST_PHOTOS)) return;
-  const placed = await making3d((onProgress) => placePhotos(photos, { onProgress: (text, part) => onProgress(text, part / ALIGNING) }));
+  const placed = await making3d((onProgress) => placePhotos(photos, { onProgress: (step, part, what) => onProgress(step, part / ALIGNING, what) }), "adjust");
   if (placed) openZone({ placed, area: houseIn(placed), name: nameFor(photos), whole: null });
 });
 $("basket-clear").addEventListener("click", () => setBasket([]));

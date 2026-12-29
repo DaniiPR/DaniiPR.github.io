@@ -263,6 +263,127 @@
   background: #14262e;
 }
 
+/* Lo que va saliendo mientras se hace el modelo, y los pasos con lo que tarda cada uno. */
+.modelo-making {
+  z-index: 5;
+  background: radial-gradient(circle at 50% 40%, #1b3540, #0d1a20 75%);
+}
+
+.modelo-making canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.modelo-making-note {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  bottom: 28px;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0 16px;
+  width: min(420px, calc(100% - 32px));
+  padding: 14px 18px;
+  transform: translateX(-50%);
+  border-radius: 14px;
+  background: var(--panel-solid);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+  font-size: 14px;
+}
+
+.modelo-making-note span {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.modelo-making-note .gcp-bar,
+.modelo-making-note small {
+  grid-column: 1 / -1;
+}
+
+.modelo-making-note small {
+  min-height: 17px;
+  margin-top: 6px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.modelo-steps {
+  margin: 12px 0 2px;
+  padding: 0;
+  list-style: none;
+  font-size: 12.5px;
+}
+
+.modelo-steps li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  align-items: center;
+  gap: 0 8px;
+  padding: 4px 0 7px;
+}
+
+.modelo-steps i {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--stroke);
+  border-radius: 50%;
+}
+
+.modelo-steps .done i {
+  border-color: var(--ok);
+  background: var(--ok);
+  clip-path: polygon(14% 44%, 0 62%, 40% 100%, 100% 20%, 84% 6%, 38% 70%);
+  border-radius: 0;
+}
+
+.modelo-steps .now i {
+  border-color: var(--accent-soft);
+  border-top-color: var(--accent);
+  animation: modelo-turn 0.8s linear infinite;
+}
+
+.modelo-steps .now span {
+  font-weight: 600;
+}
+
+.modelo-steps .later {
+  color: var(--text-3);
+}
+
+.modelo-steps b {
+  color: var(--text-2);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.modelo-steps u {
+  position: absolute;
+  bottom: 1px;
+  left: 24px;
+  height: 3px;
+  max-width: calc(100% - 24px);
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+  text-decoration: none;
+}
+
+@keyframes modelo-turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modelo-steps .now i {
+    animation: none;
+  }
+}
+
 #zone .ppk-step-status {
   margin-top: 10px;
 }
