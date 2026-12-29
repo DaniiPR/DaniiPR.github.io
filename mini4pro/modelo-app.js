@@ -2,10 +2,10 @@
 // partido en objetos. El trabajo pesado está en modelo-worker.js y el dibujo en modelo-view.js.
 import { EVERYTHING, firstBox, outlineOf, squareMetres } from "./cloud-area.js?v=20261229d";
 import { metresPerDegree } from "./geodesy.js?v=20261227g";
-import { MOST, lengthFrom, sizedAgain, sizedGlb, sizedTops } from "./model-size.js?v=20261229a";
+import { MOST, lengthFrom, sizedAgain, sizedGlb, sizedTops } from "./model-size.js?v=20261229d";
 import { areaOf3d, crossed, lineOf } from "./roof-measure.js?v=20261227g";
-import { areaText, depthText, lengthText, noDrain, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261227k";
-import { fallOf, spans } from "./roof-relief.js?v=20261227k";
+import { areaText, depthText, lengthText, noDrain, pipeTags, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261229d";
+import { fallOf, spans } from "./roof-relief.js?v=20261229d";
 import { createModelView } from "./modelo-view.js?v=20261227h";
 import { droppedFiles } from "./dropped.js?v=20261226j";
 import { folderOf, foldersOf, inOrder } from "./photo-folders.js?v=20261226j";
@@ -22,6 +22,7 @@ const EDGE = "#ff3b30";
 const HIDDEN = "#ffb3ae";
 const AREA = "#7fd4ff";
 const GEAR = "#ffb020";
+const PIPE = "#d08bff";
 const CURVE = "#ffd9a0";
 const SHORE = "#0a4fd0";
 const DRAIN = "#00e5ff";
@@ -38,7 +39,7 @@ let view = null;
 let opened = null;
 let chosen = new Set();
 let result = null;
-/** Los contornos de los techos marcados, con su relieve y su agua: {areas, buildings, relief, contours, water, shores, under, dxf}. */
+/** Los contornos de los techos marcados, con su relieve, su agua y sus tubos: {areas, buildings, relief, contours, water, shores, pipes, under, dxf}. */
 let outlines = null;
 /** Lo que se ve de ellos: "edges", "relief" o "water". */
 let mode = "edges";
@@ -124,7 +125,7 @@ function refresh() {
 }
 
 function start() {
-  worker = new Worker("modelo-worker.js?v=20261227k", { type: "module" });
+  worker = new Worker("modelo-worker.js?v=20261229d", { type: "module" });
   worker.addEventListener("message", ({ data }) => handlers[data.type](data));
   worker.addEventListener("error", (e) => handlers.error({ during: busy, message: e.message || "La página no pudo cargar su cálculo. Recárgala." }));
 }
@@ -195,7 +196,7 @@ const handlers = {
   async opened(data) {
     opened = data;
     const [w, h] = data.size;
-    $("model-status").textContent = file.name + ": " + data.triangles.toLocaleString("en-US") + " triángulos, " + number(w, 0) + " × " + number(h, 0) + " m." + (file.made ? " " + file.made : "") + (sizeText() && " " + sizeText()) + (data.textured ? "" : " Sin textura: los árboles se reconocen peor.");
+    $("model-status").textContent = file.name + ": " + data.triangles.toLocaleString("en-US") + " triángulos, " + number(w, 0) + " × " + number(h, 0) + " m." + (file.made ? " " + file.made : "") + (sizeText() && " " + sizeText()) + (data.pipes.length ? " Trae aparte " + (data.pipes.length === 1 ? "un tubo" : data.pipes.length + " tubos") + " del techo." : "") + (data.textured ? "" : " Sin textura: los árboles se reconocen peor.");
     $("drop").hidden = true;
     $("stage").hidden = false;
     $("model-button").textContent = "Otro GLB";
@@ -463,6 +464,8 @@ function drawOutlines() {
     view.loop(a.outline.map(on(a.plane)), AREA, 2);
     for (const q of a.holes) view.loop(q.outline.map(on(a.plane)), GEAR, 2);
   }
+  // Por encima del tubo, para que se vea la línea entera.
+  view.strokes(outlines.pipes.map((p) => ({ points: p.points.map(([x, y, z]) => [x, y, z + p.clearance + p.diameter + 0.01]), closed: false })), PIPE, 3);
   for (const b of outlines.buildings) {
     const path = b.outline.map(([x, y], i) => [x, y, b.up[i] + over]);
     view.loop(path, HIDDEN, 3, (i) => !seen(b.sides[i]));
@@ -557,6 +560,15 @@ function edgeRows() {
     row.append(make("small", "", text[0].toUpperCase() + text.slice(1) + "."));
     rows.push(row);
   });
+  const { pipes } = outlines;
+  if (pipes.length) {
+    const row = outlineRow(PIPE, "Tubería, " + (pipes.length === 1 ? "un tramo" : pipes.length + " tramos"), long(pipes.reduce((s, p) => s + p.length, 0)));
+    const list = make("small", "");
+    pipes.forEach((p, i) => list.append(make("div", "", `T${i + 1}: ${long(p.length)}, ${deep(p.diameter)} de grueso` + (p.clearance > 0.015 ? `, con ${deep(p.clearance)} libres debajo` : "") + ".")));
+    list.append(make("div", "", "El grueso sale de las fotos: puede fallar 1 cm."));
+    row.append(list);
+    rows.push(row);
+  }
   return rows;
 }
 
@@ -580,7 +592,7 @@ function waterRows() {
 
 function roofNote() {
   const { contours, water } = outlines;
-  if (mode === "edges") return "En rojo el borde exterior, en celeste las áreas planas y en anaranjado lo que tienen encima.";
+  if (mode === "edges") return "En rojo el borde exterior, en celeste las áreas planas y en anaranjado lo que tienen encima." + (outlines.pipes.length ? " En violeta, la tubería." : "");
   if (mode === "relief") return "Más oscuro es más bajo, en cada área por separado. Una curva cada " + deep(contours.step) + ". Los desniveles de menos de 1 cm pueden ser del modelo.";
   const supposed = water.drains.filter((d) => d.supposed).length;
   const found = water.ponds.length ? "Se quedan unos " + waterText(water.litres) + " en " + size(water.size) + ". " : "No se queda agua de más de 1 cm de hondo. ";
@@ -728,6 +740,7 @@ function buildLabels() {
     ...(measuring ? measureTags() : []),
     ...(result?.objects ?? []).map((o) => ({ text: o.name + ": " + percent(o.year), color: colorOf(o), at: [...middle(o), view.heightAt(...middle(o))] })),
     ...(outlines && mode === "edges" && !result && !measuring ? sideTags() : []),
+    ...(outlines && mode === "edges" && !measuring ? pipeTags(outlines.pipes).map((at, i) => ({ text: "T" + (i + 1), color: PIPE, at, quiet: true })) : []),
     ...(outlines && mode === "water" ? outlines.water.ponds.map((p, i) => ({ text: String(i + 1), color: SHORE, at: [...p.at, view.heightAt(...p.at)] })) : []),
   ];
   $("labels").replaceChildren(

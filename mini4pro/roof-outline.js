@@ -794,7 +794,7 @@ function outerEdges(grid, every, { parapet, fall, world, weigh, owner, smooth })
  * medida de cada lado de 30 cm o más al lado de su línea. Con el relieve (roof-relief.js) salen también las curvas de nivel, las orillas
  * de los charcos y los desagües, con los supuestos en su propia capa.
  */
-export function outlinesDxf({ areas, buildings }, { contours = null, shores = [], drains = [] } = {}) {
+export function outlinesDxf({ areas, buildings }, { contours = null, shores = [], drains = [], pipes = [] } = {}) {
   const out = ["0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", "6", "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES"];
   const at = (v) => v.toFixed(4);
   const draw = (layer, color, points, up, names, closed = true) => {
@@ -819,5 +819,12 @@ export function outlinesDxf({ areas, buildings }, { contours = null, shores = []
   for (const { level, points, closed } of contours?.lines ?? []) draw("CURVAS_DE_NIVEL", 34, points, () => contours.base + level, null, closed);
   for (const { points, closed, area } of shores) draw("AGUA", 150, points, (x, y) => heightOn(areas[area].plane, x, y), null, closed);
   for (const { at: [x, y], z, supposed } of drains) out.push("0", "CIRCLE", "8", supposed ? "DESAGUES_POSIBLES" : "DESAGUES", "62", supposed ? "8" : "4", "10", at(x), "20", at(y), "30", at(z), "40", "0.1");
+  // El eje de cada tubo, a su altura, y su letrero en el medio.
+  pipes.forEach(({ points, diameter, clearance, length }, i) => {
+    const up = clearance + diameter / 2;
+    draw("TUBERIA", 6, points, (x, y, k) => points[k][2] + up, null, false);
+    const [x, y, z] = points[points.length >> 1];
+    out.push("0", "TEXT", "8", "MEDIDAS_TUBERIA", "62", "6", "10", at(x + 0.05), "20", at(y + 0.05), "30", at(z + up), "40", "0.1", "1", `T${i + 1} D=${(diameter * 100).toFixed(1)}cm L=${length.toFixed(2)}m`);
+  });
   return [...out, "0", "ENDSEC", "0", "EOF", ""].join("\r\n");
 }

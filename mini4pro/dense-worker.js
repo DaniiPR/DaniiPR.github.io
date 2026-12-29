@@ -7,11 +7,13 @@ import { bricksOf, closeBlocks, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, 
 import { BEST, createPainter } from "./paint-gpu.js?v=20261227f";
 import { createOpeners, eachPhoto, openingOrder } from "./dense-photos.js?v=20261229d";
 import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261229d";
-import { heightGrid } from "./roof-outline.js?v=20261227j";
+import { heightGrid } from "./roof-outline.js?v=20261229d";
 import { facing, PASSES, smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261229d";
 import { guidedOn } from "./smooth-gpu.js?v=20261229b";
 import { addThin, THIN } from "./dense-thin.js?v=20261229d";
-import { writeGlb } from "./glb.js?v=20261227f";
+import { flattenUnder, tubesOf } from "./dense-pipes.js?v=20261229d";
+import { pipeWorker, searchPipes } from "./pipes-gpu.js?v=20261229d";
+import { TUBES, writeGlb } from "./glb.js?v=20261229d";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
 
 /** Avisa por qué paso va (los de model-steps.js) y qué parte del trabajo lleva hecha. */
@@ -102,6 +104,24 @@ function compact(position, index) {
     return to[v];
   });
   return { position: out.slice(0, n * 3), index: next };
+}
+
+/** Deja pasar lo que llegó de otros hilos mientras se hacía una cuenta larga. */
+const breathe = () => new Promise((ok) => {
+  const { port1, port2 } = new MessageChannel();
+  port1.onmessage = () => ok(port1.close());
+  port2.postMessage(0);
+});
+
+/** Agrega `more` ({position, index}) al final de la malla. */
+function together(mesh, more) {
+  const position = new Float32Array(mesh.position.length + more.position.length);
+  position.set(mesh.position);
+  position.set(more.position, mesh.position.length);
+  const index = new Uint32Array(mesh.index.length + more.index.length);
+  index.set(mesh.index);
+  index.set(more.index.map((v) => v + mesh.position.length / 3), mesh.index.length);
+  return { position, index };
 }
 
 /**
@@ -210,6 +230,7 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
     await send();
   };
   await Promise.all([opening, measuring()]);
+  const counting = pipeWorker();
   const send = inFlight(8);
   for (const i of use) {
     const ids = group(i);
@@ -249,15 +270,28 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   const site = siteOf(top, voxel);
   if (area) for (let c = 0; c < site.length; c += 1) if (site[c] && !inside(field.origin[0] + (c % top.w) * voxel, field.origin[1] + Math.floor(c / top.w) * voxel)) site[c] = 0;
   const roofs = roofsOf(field, blocks, top, voxel);
+  // Los tubos se buscan mientras se hace lo demás. Las capturas no sirven para eso: son borrosas.
+  const sharp = use.filter((i) => !cameras[i].loose);
+  const search = searchPipes(gpu, counting, { width, height, focal }, sharp.map((i) => ({ pose: poses[i], gray: stereo.photos.get(i) })), field.origin, { roofs, top: top.top, site, w: top.w, h: top.h, voxel }).catch((error) => {
+    console.warn("No se pudieron buscar los tubos del techo:", error);
+    return null;
+  });
+  await breathe();
   const floors = floorsOf(field, blocks, top, voxel, roofs);
+  await breathe();
   const filled = fillTop(top, voxel, floors, roofs, standing(field, blocks));
+  await breathe();
   const shade = shaded(filled, top.w, top.h, voxel, 0.8, 1.5);
   const pressed = evenRoofs({ roofs, floors, fill: filled.fill, shade }, top.w, top.h, voxel);
+  await breathe();
   closeBlocks(field, blocks, filled, site, top.w, floors, roofs);
+  await breathe();
   press(field, blocks, pressed.filter((c) => site[c]), roofs, top.w);
+  await breathe();
   lap("fill");
   const { pieces, joined: posts, has } = addThin(field, blocks, thin, voxel, shaded(filled, top.w, top.h, voxel), shade);
   thin.length = 0;
+  await breathe();
   lap("thin");
   // Solo lo que está justo encima o debajo de una copa: engordar la pared de al lado la movería.
   const crown = shaded(filled, top.w, top.h, voxel, 0.1, 1.5);
@@ -267,6 +301,11 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   let mesh = await surface(field, blocks, voxel, (b) => ({ leaves: over(crown, b), open: over(eaves, b, 0) }));
   blocks.length = 0;
   lap("surface");
+  const found = await search;
+  check();
+  const pipes = found?.pipes ?? [];
+  if (pipes.length) flattenUnder(mesh.position, pipes, found.bare);
+  lap("pipes");
   // Al aligerarla, la malla queda en triángulos grandes que en un techo plano suben o bajan hasta medio centímetro: el relieve sale de aquí.
   const tops = heightGrid(mesh, { cell: voxel, box: [0, 0, top.w * voxel, top.h * voxel] });
   for (let i = 0; i < tops.z.length; i += 1) tops.z[i] += field.origin[2];
@@ -290,6 +329,10 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   // El techo y el suelo debajo de una copa, no la copa.
   const leafy = ([x, y, z]) => Math.abs(z / voxel - shade[Math.min(top.h - 1, Math.max(0, Math.floor(y / voxel))) * top.w + Math.min(top.w - 1, Math.max(0, Math.floor(x / voxel)))]) < 0.2 / voxel;
   mesh = finer(mesh, (p, q) => leafy(p) || leafy(q) || leafy(p.map((v, k) => (v + q[k]) / 2)), { over: 0.2 });
+  // Los tubos van al final, cada uno con su forma, en vez del bulto que dejaban en el techo.
+  const roofed = mesh.index.length / 3;
+  const tubes = tubesOf(pipes, found?.sun);
+  if (pipes.length) mesh = together(mesh, tubes);
   for (let i = 0; i < mesh.position.length; i += 1) mesh.position[i] += field.origin[i % 3];
   lap("simplify");
   say("choose", 0.77);
@@ -303,6 +346,8 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   const gains = exposed(gainsOf(rated, BEST, use.length), rated, BEST, use.map((i) => !cameras[i].loose), areas(mesh));
   const fair = withoutGhosts(rated, BEST, gains);
   const label = joined(choose(fair, near, BEST), fair, near, BEST);
+  // Un tubo mide dos o tres píxeles de ancho: con un pedazo de foto en cada lado sale a parches. Va de un color, con su lado en sombra.
+  label.fill(-1, roofed);
   const project = (photo, v) => {
     const { R, C } = poses[use[photo]];
     const [x, y, z] = [mesh.position[v * 3] - C[0], mesh.position[v * 3 + 1] - C[1], mesh.position[v * 3 + 2] - C[2]];
@@ -315,7 +360,12 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   const seen = await painter.gather({ ...mesh, normal: vertexNormals(normal, mesh.index, mesh.position.length / 3) }, toned);
   stereo.forget(stereo.checked);
   check();
-  const plan = layout({ index: mesh.index, near, label, project, colors: hiddenColors(seen.colors, mesh.index, label) }, side, (main.size[0] * 2) / width, high);
+  const colors = hiddenColors(seen.colors, mesh.index, label);
+  tubes.shade.forEach((light, i) => {
+    const c = colors[roofed + i];
+    colors[roofed + i] = [16, 8, 0].reduce((all, k) => all + (Math.round((((c >> k) & 255) * light) / 4) * 4) * 2 ** k, 0);
+  });
+  const plan = layout({ index: mesh.index, near, label, project, colors }, side, (main.size[0] * 2) / width, high);
   lap("layout");
   const corners = new Uint32Array(plan.vertex.length * 2);
   plan.vertex.forEach((v, i) => corners.set([v, plan.photo[i]], i * 2));
@@ -341,8 +391,10 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
     glb: { json: { images: [{ bufferView: 0, mimeType: "image/jpeg" }], bufferViews: [{ byteLength: jpeg.length }] }, bin: jpeg },
     parts: [{ textured: true, image: 0, firstTriangle: 0, triangles }],
     position, uv: plan.uv, index: plan.index, origin: [0, 0, 0],
+    pipes: pipes.map(({ points, diameter, clearance, length }) => ({ points: points.map((p) => p.map((v, k) => v + field.origin[k])), diameter, clearance, length })),
   };
-  const blob = writeGlb(model, [{ name: "Modelo", triangles: Uint32Array.from({ length: triangles }, (_, i) => i) }]);
+  const range = (from, to) => Uint32Array.from({ length: to - from }, (_, i) => from + i);
+  const blob = writeGlb(model, [{ name: "Modelo", triangles: range(0, roofed) }, { name: TUBES, triangles: range(roofed, triangles) }]);
   lap("total");
   self.postMessage({ type: "done", blob, tops: { ...tops, x0: field.origin[0], y0: field.origin[1] }, info: { speed: one, triangles, photos: use.length, voxel, width, charts: plan.charts, scale: plan.scale, atlas: plan.size, bricks: field.list.length, thin: pieces, posts, times, gpu: gpu.name } });
 }

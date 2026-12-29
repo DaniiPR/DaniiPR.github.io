@@ -1,12 +1,13 @@
 // El plano del techo en PDF, a escala: una hoja con las medidas de cada lado sobre la ortofoto y otra con el relieve y el agua. Sin DOM.
 import { createPdf, textWidth } from "./pdf.js?v=20261227g";
-import { fallOf } from "./roof-relief.js?v=20261227k";
+import { fallOf } from "./roof-relief.js?v=20261229d";
 
 const PAPERS = { carta: [215.9, 279.4], tabloide: [279.4, 431.8] };
 const SCALES = [20, 25, 40, 50, 75, 100, 125, 150, 200, 250, 300, 400, 500, 750, 1000];
 const EDGE = "#d62118";
 const AREA = "#0b62c4";
 const GEAR = "#c46a00";
+const PIPE = "#7a28b8";
 const CURVE = "#7a4a12";
 const WATER = "#1f7dff";
 const INK = "#1b2733";
@@ -58,12 +59,23 @@ export function sheetFor({ buildings }) {
   return { ...paper, box: [cx - w, cy - h, cx + w, cy + h] };
 }
 
+/** Dónde se escribe el nombre de cada tubo: a la mitad o, si ahí está el de otro, más allá. */
+export function pipeTags(pipes, apart = 0.9) {
+  const taken = [];
+  for (const { points } of pipes) {
+    const far = (p) => Math.min(Infinity, ...taken.map((q) => Math.hypot(p[0] - q[0], p[1] - q[1])));
+    const tries = [0.5, 0.35, 0.65, 0.2, 0.8].map((f) => points[Math.round(f * (points.length - 1))]);
+    taken.push(tries.find((p) => far(p) >= apart) ?? tries.reduce((a, b) => (far(b) > far(a) ? b : a)));
+  }
+  return taken;
+}
+
 /**
- * El plano en un Blob. `outlines`: lo que da roofOutlines. `photo`: { jpeg, size: [ancho, alto] en píxeles, box: [x0, y0, x1, y1] en
+ * El plano en un Blob. `outlines`: lo que da roofOutlines, con `pipes` (glb.js) si el techo tiene tubos. `photo`: { jpeg, size: [ancho, alto] en píxeles, box: [x0, y0, x1, y1] en
  * metros } o null. `relief`: { contours (contoursOf), water (waterOf), shores } o null. `title`, `notes` (líneas) y `feet` (pies y pulgadas).
  */
 export function roofPlan({ outlines, photo = null, relief = null, title, notes = [], feet = false }) {
-  const { areas, buildings } = outlines;
+  const { areas, buildings, pipes = [] } = outlines;
   const { name: paper, scale, width, height, map: [mw, mh], box } = sheetFor(outlines);
   const k = 1000 / scale;
   const [cx, cy] = [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2];
@@ -155,6 +167,7 @@ export function roofPlan({ outlines, photo = null, relief = null, title, notes =
       sheet.line(a.outline.map(to), { color: AREA, width: thin ? 0.2 : 0.35, closed: true });
       for (const q of a.holes) sheet.line(q.outline.map(to), { color: GEAR, width: 0.3, closed: true });
     }
+    for (const { points, diameter } of pipes) sheet.line(points.map(to), { color: PIPE, width: Math.max(thin ? 0.25 : 0.45, diameter * k), closed: false });
     for (const b of buildings) b.outline.forEach((p, i) => sheet.line([to(p), to(b.outline[(i + 1) % b.outline.length])], { color: EDGE, width: thin ? 0.35 : 0.55, dash: b.sides[i].seen >= 0.6 ? null : [1.6, 1.2] }));
   };
   const numbered = areas.map((a, i) => ({ a, name: "Área " + (i + 1), spot: roomiest(a) }));
@@ -177,6 +190,10 @@ export function roofPlan({ outlines, photo = null, relief = null, title, notes =
       sheet.text(name, [x, y - 0.4], { size: 3, align: 0.5, bold: true, color: AREA, halo: "#ffffff" });
       sheet.text(areaText(a.size, feet), [x, y + 3.2], { size: 2.8, align: 0.5, color: AREA, halo: "#ffffff" });
     }
+    pipeTags(pipes).forEach((at, i) => {
+      const [x, y] = to(at);
+      sheet.text("T" + (i + 1), [x, y - 1], { size: 2.6, align: 0.5, bold: true, color: PIPE, halo: "#ffffff" });
+    });
     buildings.forEach((b, i) => {
       mark(EDGE);
       say("Borde exterior" + (buildings.length > 1 ? " " + (i + 1) : ""), { bold: true, indent: 8 });
@@ -198,6 +215,15 @@ export function roofPlan({ outlines, photo = null, relief = null, title, notes =
     if (areas.some((a) => a.holes.length)) {
       mark(GEAR);
       say("Equipos y objetos sobre el techo", { indent: 8 });
+      skip(1);
+    }
+    if (pipes.length) {
+      mark(PIPE);
+      say("Tubería: " + lengthText(pipes.reduce((s, p) => s + p.length, 0), feet) + " en total", { bold: true, indent: 8 });
+      const most = 12;
+      pipes.slice(0, most).forEach((p, i) => say(`T${i + 1}. ${lengthText(p.length, feet)}, ${depthText(p.diameter, feet)} de grueso` + (p.clearance > 0.015 ? `, ${depthText(p.clearance, feet)} libres debajo` : ""), { size: 2.6, indent: 8 }));
+      if (pipes.length > most) say("Y " + (pipes.length - most) + " más cortos, sin escribir aquí.", { size: 2.6, indent: 8 });
+      say("El grueso puede fallar 1 cm.", { size: 2.5, indent: 8, color: "#5b6773" });
     }
     skip(3);
     for (const n of notes) say(n, { size: 2.5, color: "#5b6773" });

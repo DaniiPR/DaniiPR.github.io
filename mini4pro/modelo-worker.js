@@ -1,17 +1,20 @@
 // El trabajo pesado de la página «Sombra del techo», en otro hilo para que no se trabe: abrir el GLB, encontrar techos y objetos,
 // seguir el sol con la tarjeta gráfica (o el procesador) y escribir el GLB por objetos.
 import { dilate } from "./grid.js?v=20261227f";
-import { imageBlob, readModel, splitByPart, writeGlb } from "./glb.js?v=20261227f";
+import { imageBlob, readModel, rejoined, splitByPart, TUBES, withoutTubes, writeGlb } from "./glb.js?v=20261229d";
 import { buildBvh, traceCpu } from "./bvh.js?v=20261225a";
 import { openGpu, traceGpu } from "./bvh-gpu.js?v=20261227f";
 import { buildingOf, colorMap, describe, findObjects, findRoofs, heightMap, labelTriangles, LEAST, perimeter, reachOf, roofPoints, summarize, sunPath } from "./shade.js?v=20261227f";
-import { heightGrid, outlinesDxf, roofOutlines } from "./roof-outline.js?v=20261227j";
-import { contoursOf, reliefOf, shores, waterOf } from "./roof-relief.js?v=20261227k";
+import { heightGrid, outlinesDxf, roofOutlines } from "./roof-outline.js?v=20261229d";
+import { contoursOf, reliefOf, shores, waterOf } from "./roof-relief.js?v=20261229d";
 import { volumeOf } from "./roof-measure.js?v=20261227g";
 import { geoTiff } from "./geotiff.js?v=20261227g";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
 
 let model = null;
+/** El modelo sin los tubos del techo: de ahí salen los techos, el relieve y las medidas. Los tubos no son parte de la forma del techo. */
+let bare = null;
+let tubes = null;
 let grid = null;
 let rgb = null;
 let roofs = null;
@@ -34,16 +37,17 @@ async function pixels(blob, side) {
 }
 
 async function open(file, full) {
-  model = grid = rgb = roofs = result = land = null;
+  model = bare = tubes = grid = rgb = roofs = result = land = null;
   say("Abriendo el modelo", 0.05);
   model = readModel(await file.arrayBuffer());
+  ({ bare, tubes } = withoutTubes(model));
   tops = full && { ...full, x0: full.x0 - model.origin[0], y0: full.y0 - model.origin[1], z: full.z.map((v) => v - model.origin[2]) };
   const [wide, deep] = model.size;
   if (Math.max(wide, deep) > 2000 || Math.max(wide, deep) < 3) {
     throw new Error("El modelo mide " + wide.toFixed(1) + " × " + deep.toFixed(1) + ": no parece estar en metros. En Metashape ponle escala (con GCP o el GPS) y expórtalo otra vez.");
   }
   say("Mirándolo desde arriba", 0.3);
-  grid = heightMap(model);
+  grid = heightMap(bare);
   const used = new Set(model.parts.filter((p) => p.textured).map((p) => p.image));
   const images = [];
   const blobs = [];
@@ -51,7 +55,7 @@ async function open(file, full) {
     blobs[i] = imageBlob(model.glb, i);
     images[i] = await pixels(blobs[i], 2048);
   }
-  rgb = colorMap(grid, model, images);
+  rgb = colorMap(grid, bare, images);
   say("Buscando los techos", 0.7);
   roofs = findRoofs(grid, rgb);
   const { position, uv, index, parts, size, triangles, origin } = model;
@@ -59,7 +63,7 @@ async function open(file, full) {
   const copy = { position: position.slice(), uv: uv.slice(), index: index.slice(), z: z.slice(), roofLabel: roofs.label.slice() };
   self.postMessage(
     {
-      type: "opened", ...copy, parts, size, triangles, origin, blobs, textured: used.size > 0,
+      type: "opened", ...copy, parts, size, triangles, origin, pipes: model.pipes, blobs, textured: used.size > 0,
       grid: { w, h, cell, x0, y0 }, roofs: roofs.roofs, suggested: roofs.suggested, gpu: (await gpu)?.name ?? null,
     },
     Object.values(copy).map((a) => a.buffer),
@@ -75,11 +79,12 @@ async function calculate({ chosen, latitude }) {
   const suns = sunPath(latitude);
   const found = findObjects(grid, rgb, building, suns);
   const label = labelTriangles(model, grid, building, found);
+  label.fill(0, bare.triangles);
   const points = roofPoints(grid, building.points);
   let low = Infinity;
   for (let i = 2; i < points.length; i += 3) low = Math.min(low, points[i]);
   const { position, index } = model;
-  const above = (t) => position[index[t * 3] * 3 + 2] > low || position[index[t * 3 + 1] * 3 + 2] > low || position[index[t * 3 + 2] * 3 + 2] > low;
+  const above = (t) => t < bare.triangles && (position[index[t * 3] * 3 + 2] > low || position[index[t * 3 + 1] * 3 + 2] > low || position[index[t * 3 + 2] * 3 + 2] > low);
   say("Siguiendo el sol del año", 0.45);
   const bvh = buildBvh(position, index, label, above);
   let masks = null;
@@ -136,26 +141,28 @@ async function outline({ chosen }) {
   };
   const fine = { cell: Math.max(0.02, Math.sqrt((wide * deep) / 5e6)), box };
   say("Sacando los contornos", 0.2);
-  const first = roofOutlines(heightGrid(model, fine), { ...options, draft: true });
+  const first = roofOutlines(heightGrid(bare, fine), { ...options, draft: true });
   say("Sacando los contornos", 0.6);
   // Otra vez, ya sin las copas que tapan la orilla.
-  const seen = first.under && heightGrid(model, { ...fine, under: first.under });
+  const seen = first.under && heightGrid(bare, { ...fine, under: first.under });
   const found = seen ? roofOutlines(seen, options) : { areas: [], buildings: [] };
   if (!found.buildings.length) throw new Error("No encontré una superficie plana en los techos marcados.");
   const { areas, buildings } = found;
   say("Mirando el relieve", 0.9);
   const relief = reliefOf(seen, found, { full: tops });
-  land = { found, relief, contours: contoursOf(relief) };
+  // Los tubos que van por estos techos, aunque una punta se salga.
+  const pipes = model.pipes.filter(({ points }) => points.filter(([x, y]) => options.ours(x, y) === 1).length > points.length / 2);
+  land = { found, relief, contours: contoursOf(relief), pipes };
   const under = { w: seen.w, h: seen.h, cell: seen.cell, x0: seen.x0, y0: seen.y0, under: first.under };
-  self.postMessage({ type: "outlined", areas, buildings, relief, contours: land.contours, under, ...wet([]) });
+  self.postMessage({ type: "outlined", areas, buildings, relief, contours: land.contours, pipes, under, ...wet([]) });
 }
 
 /** El agua del último relieve con estos desagües, y el DXF con todo. */
 function wet(drains) {
-  const { found, relief, contours } = land;
+  const { found, relief, contours, pipes } = land;
   const water = waterOf(relief, found.areas, { drains });
   const edges = shores(relief, water.depth);
-  return { water, shores: edges, dxf: outlinesDxf(found, { contours, shores: edges, drains: water.drains }) };
+  return { water, shores: edges, dxf: outlinesDxf(found, { contours, shores: edges, drains: water.drains, pipes }) };
 }
 
 const drain = ({ drains, turn }) => land && self.postMessage({ type: "drained", turn, ...wet(drains) });
@@ -165,7 +172,7 @@ function volume({ points, turn }) {
   const [xs, ys] = [points.map((p) => p[0]), points.map((p) => p[1])];
   const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs) + 0.01, Math.max(...ys) + 0.01];
   const cell = Math.max(0.01, Math.sqrt(((box[2] - box[0]) * (box[3] - box[1])) / 1e6));
-  self.postMessage({ type: "volume", turn, ...volumeOf(heightGrid(model, { cell, box }), points) });
+  self.postMessage({ type: "volume", turn, ...volumeOf(heightGrid(bare, { cell, box }), points) });
 }
 
 /** El mapa de alturas del modelo entero, en GeoTIFF: metros sobre lo más bajo del modelo. `place`: ver placeOf en modelo-app.js. */
@@ -220,15 +227,15 @@ async function save({ names, crop, limit }) {
   say("Escribiendo el GLB", 0.1);
   const { position, index, parts } = model;
   const { w, h, cell, x0, y0 } = grid;
-  const lists = new Map([[0, []], ...result.objects.map((o) => [o.id, []])]);
+  const inside = (x, y) => {
+    const [u, v] = [Math.floor((x - x0) / cell), Math.floor((y - y0) / cell)];
+    return u >= 0 && v >= 0 && u < w && v < h && result.border.mask[v * w + u];
+  };
+  const lists = new Map([[0, []], [TUBES, []], ...result.objects.map((o) => [o.id, []])]);
   for (let t = 0; t < result.label.length; t += 1) {
     const [a, b, c] = [index[t * 3] * 3, index[t * 3 + 1] * 3, index[t * 3 + 2] * 3];
-    if (crop && !result.label[t]) {
-      const u = Math.floor(((position[a] + position[b] + position[c]) / 3 - x0) / cell);
-      const v = Math.floor(((position[a + 1] + position[b + 1] + position[c + 1]) / 3 - y0) / cell);
-      if (u < 0 || v < 0 || u >= w || v >= h || !result.border.mask[v * w + u]) continue;
-    }
-    lists.get(result.label[t]).push(t);
+    if (crop && !result.label[t] && !inside((position[a] + position[b] + position[c]) / 3, (position[a + 1] + position[b + 1] + position[c + 1]) / 3)) continue;
+    lists.get(t < bare.triangles ? result.label[t] : TUBES).push(t);
   }
   const groups = [{ id: 0, name: "Edificio y terreno" }, ...result.objects.map((o) => ({ id: o.id, name: names[o.id] || o.name, kind: o.kind, area: o.area }))]
     .map((g) => ({ ...g, triangles: Uint32Array.from(lists.get(g.id)) }))
@@ -251,7 +258,9 @@ async function save({ names, crop, limit }) {
       delete g.triangles;
     });
   }
-  const blob = writeGlb(model, groups);
+  if (lists.get(TUBES).length) groups.push({ name: TUBES, triangles: Uint32Array.from(lists.get(TUBES)) });
+  const pipes = model.pipes.filter(({ points }) => !crop || points.some(([x, y]) => inside(x, y)));
+  const blob = writeGlb({ ...model, pipes }, groups);
   const after = groups.reduce((s, g) => s + (g.corners ? size(g) : g.triangles.length), 0);
   self.postMessage({ type: "saved", blob, triangles: after, before });
 }
@@ -263,14 +272,15 @@ async function save({ names, crop, limit }) {
 async function lighten({ limit }) {
   say("Aligerando el modelo", 0.2);
   await MeshoptSimplifier.ready;
-  const corners = splitByPart(model.parts, model.index, Uint32Array.from({ length: model.triangles }, (_, t) => t));
+  const corners = splitByPart(bare.parts, bare.index, Uint32Array.from({ length: bare.triangles }, (_, t) => t));
+  const { model: all, groups } = rejoined(bare, tubes);
   let whole = null;
   for (const most of [0.03, 0.06]) {
     whole = { name: "Modelo", corners };
     reduce(whole, limit, most);
     if (size(whole) <= limit * 1.05) break;
   }
-  self.postMessage({ type: "saved", blob: writeGlb(model, [whole]), triangles: size(whole), before: model.triangles, whole: true });
+  self.postMessage({ type: "saved", blob: writeGlb(all, [whole, ...groups]), triangles: size(whole), before: model.triangles, whole: true });
 }
 
 const jobs = { open: ({ file, tops: full }) => open(file, full), calculate, outline, drain, volume, heights, photo, save, lighten };
