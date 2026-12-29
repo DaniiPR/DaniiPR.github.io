@@ -10,9 +10,47 @@ function disk(r) {
 
 const square = (r) => Array.from({ length: 2 * r + 1 }, (_, i) => [i - r, r]);
 
+// Lo que más tarda de estas cuentas es quedarse con lo mayor de dos filas, millones de veces. El navegador lo hace de cuatro en cuatro
+// números con esta función de WebAssembly, que es: (to, a, b, end) => do { *to = max(*a, *b); to += 16; a += 16; b += 16 } while (to < end).
+// prettier-ignore
+const FOUR = Uint8Array.of(
+  0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, // el encabezado
+  1, 8, 1, 0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 0, // recibe cuatro enteros
+  3, 2, 1, 0, 5, 3, 1, 0, 1, // una función y una memoria
+  7, 13, 2, 3, 0x6d, 0x61, 0x78, 0, 0, 3, 0x6d, 0x65, 0x6d, 2, 0, // que se llaman max y mem
+  10, 54, 1, 52, 0, 3, 0x40,
+  0x20, 0, 0x20, 1, 0xfd, 0, 2, 0, 0x20, 2, 0xfd, 0, 2, 0, 0xfd, 0xeb, 1, 0xfd, 11, 2, 0, // *to = max(*a, *b)
+  0x20, 1, 0x41, 16, 0x6a, 0x21, 1, 0x20, 2, 0x41, 16, 0x6a, 0x21, 2, 0x20, 0, 0x41, 16, 0x6a, 0x22, 0, // adelanta los tres
+  0x20, 3, 0x49, 13, 0, 11, 11, // y sigue hasta end
+);
+const fast = (() => {
+  try {
+    return new WebAssembly.Instance(new WebAssembly.Module(FOUR)).exports;
+  } catch {
+    return null;
+  }
+})();
+/** Si se está usando esa función. */
+export const quick = Boolean(fast);
+let slow = new Float32Array(0);
+
+/** Sitio para `n` números, y la función que se queda con lo mayor de dos filas de ese sitio (posiciones en bytes). */
+function bench(n) {
+  if (fast) {
+    const lack = n * 4 - fast.mem.buffer.byteLength;
+    if (lack > 0) fast.mem.grow(Math.ceil(lack / 65536));
+    return { heap: new Float32Array(fast.mem.buffer), larger: fast.max };
+  }
+  if (slow.length < n) slow = new Float32Array(n);
+  const heap = slow;
+  const larger = (to, a, b, end) => {
+    for (let [t, p, q] = [to / 4, a / 4, b / 4]; t < end / 4; t += 1, p += 1, q += 1) heap[t] = heap[p] < heap[q] ? heap[q] : heap[p];
+  };
+  return { heap, larger };
+}
+
 /** Máximo (o mínimo) de cada celda y sus vecinas. Lo que no es un número no cuenta. */
 function extreme(a, w, h, rows, sign) {
-  const out = new Float32Array(w * h).fill(-Infinity);
   const widths = new Map();
   for (const [d, half] of rows) {
     if (!widths.has(half)) widths.set(half, []);
@@ -21,35 +59,38 @@ function extreme(a, w, h, rows, sign) {
   // Por fila: el máximo de 1, 2, 4, 8... celdas seguidas. Con dos de esos, encimados, sale el de cualquier ancho.
   const most = Math.max(...widths.keys());
   const pad = most + 1;
-  const long = w + 2 * pad;
-  const runs = [new Float32Array(long).fill(-Infinity)];
-  while (1 << runs.length <= 2 * most + 1) runs.push(new Float32Array(long).fill(-Infinity));
+  const count = 32 - Math.clz32(2 * most + 1);
+  const four = (n) => (n + 3) & ~3;
+  // En la memoria: lo que sale, la fila corrida y las de 1, 2, 4... Cada una con aire después, porque se lee pasando la orilla.
+  const step = four(w);
+  const long = four(w + 2 * pad);
+  const wide = long + four(2 * pad) + 4;
+  const slid = step * h;
+  const run = (l) => slid + step + l * wide;
+  const { heap, larger } = bench(run(count));
+  heap.fill(-Infinity, 0, run(count));
   const plan = [...widths].map(([half, shifts]) => {
     const level = 31 - Math.clz32(2 * half + 1);
-    return { run: runs[level], first: pad - half, second: pad + half + 1 - (1 << level), shifts };
+    return { first: 4 * (run(level) + pad - half), second: 4 * (run(level) + pad + half + 1 - (1 << level)), shifts };
   });
-  const slid = new Float32Array(w);
   for (let y = 0; y < h; y += 1) {
-    const line = runs[0];
     let some = false;
-    for (let x = 0, i = y * w; x < w; x += 1, i += 1) {
+    for (let x = 0, i = y * w, o = run(0) + pad; x < w; x += 1, i += 1, o += 1) {
       const v = sign * a[i];
-      line[x + pad] = v > -Infinity ? v : -Infinity;
-      if (v > -Infinity) some = true;
+      if (v > -Infinity) {
+        heap[o] = v;
+        some = true;
+      } else heap[o] = -Infinity;
     }
     if (!some) continue;
-    for (let l = 1; l < runs.length; l += 1) {
-      const [from, to, jump] = [runs[l - 1], runs[l], 1 << (l - 1)];
-      for (let x = 0; x + jump < long; x += 1) to[x] = from[x] > from[x + jump] ? from[x] : from[x + jump];
-    }
-    for (const { run, first, second, shifts } of plan) {
-      for (let x = 0; x < w; x += 1) slid[x] = run[x + first] > run[x + second] ? run[x + first] : run[x + second];
-      for (const d of shifts) {
-        if (y - d < 0 || y - d >= h) continue;
-        for (let x = 0, i = (y - d) * w; x < w; x += 1, i += 1) if (slid[x] > out[i]) out[i] = slid[x];
-      }
+    for (let l = 1; l < count; l += 1) larger(4 * run(l), 4 * (run(l - 1) + (1 << (l - 1))), 4 * run(l - 1), 4 * (run(l) + long));
+    for (const { first, second, shifts } of plan) {
+      larger(4 * slid, second, first, 4 * (slid + step));
+      for (const d of shifts) if (y - d >= 0 && y - d < h) larger(4 * (y - d) * step, 4 * (y - d) * step, 4 * slid, 4 * (y - d + 1) * step);
     }
   }
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y += 1) out.set(heap.subarray(y * step, y * step + w), y * w);
   if (sign < 0) for (let i = 0; i < out.length; i += 1) out[i] = -out[i];
   return out;
 }
@@ -61,26 +102,22 @@ export const maximumDisk = (a, w, h, r) => extreme(a, w, h, disk(r), 1);
 
 /** Agranda una mancha con un disco (o un cuadrado). */
 export function dilate(mask, w, h, r, box = false) {
+  const marked = new Float32Array(w * h);
+  for (let i = 0; i < marked.length; i += 1) marked[i] = mask[i] ? 1 : NaN;
+  const most = extreme(marked, w, h, box ? square(r) : disk(r), 1);
   const out = new Uint8Array(w * h);
-  const sums = new Int32Array(w + 1);
-  const rows = box ? square(r) : disk(r);
-  for (let y = 0; y < h; y += 1) {
-    let any = 0;
-    for (let x = 0; x < w; x += 1) {
-      any += mask[y * w + x] ? 1 : 0;
-      sums[x + 1] = any;
-    }
-    if (!any) continue;
-    for (const [d, half] of rows) {
-      const t = y + d;
-      if (t < 0 || t >= h) continue;
-      for (let x = 0; x < w; x += 1) if (sums[Math.min(w, x + half + 1)] > sums[Math.max(0, x - half)]) out[t * w + x] = 1;
-    }
-  }
+  for (let i = 0; i < out.length; i += 1) out[i] = most[i] > 0 ? 1 : 0;
   return out;
 }
 
-const invert = (mask) => Uint8Array.from(mask, (v) => (v ? 0 : 1));
+/** 1 donde se cumple y 0 donde no. Hace lo de `Uint8Array.from(a, test)`, que con millones de celdas tarda ocho veces más. */
+export function marks(a, test) {
+  const out = new Uint8Array(a.length);
+  for (let i = 0; i < out.length; i += 1) if (test(a[i], i)) out[i] = 1;
+  return out;
+}
+
+const invert = (mask) => marks(mask, (v) => !v);
 /** Lo de afuera de la cuadrícula no encoge la mancha. */
 export const erode = (mask, w, h, r, box = false) => invert(dilate(invert(mask), w, h, r, box));
 export const open = (mask, w, h, r, box = false) => dilate(erode(mask, w, h, r, box), w, h, r, box);
@@ -150,11 +187,9 @@ export function components(mask, w, h, diagonal = false) {
       mine.push(c);
       const x = c % w;
       const y = (c - x) / w;
-      for (let dy = -1; dy <= 1; dy += 1) {
-        for (let dx = -1; dx <= 1; dx += 1) {
-          if ((!dx && !dy) || (!diagonal && dx && dy)) continue;
-          const [u, v] = [x + dx, y + dy];
-          if (u < 0 || v < 0 || u >= w || v >= h) continue;
+      for (let v = Math.max(0, y - 1); v <= y + 1 && v < h; v += 1) {
+        for (let u = Math.max(0, x - 1); u <= x + 1 && u < w; u += 1) {
+          if (!diagonal && u !== x && v !== y) continue;
           const n = v * w + u;
           if (mask[n] && !label[n]) {
             label[n] = id;
@@ -187,27 +222,33 @@ export function fillHoles(mask, w, h) {
  */
 export function nearest(mask, w, h, inside = null) {
   const from = new Int32Array(w * h).fill(-1);
+  for (let i = 0; i < mask.length; i += 1) if (mask[i]) from[i] = i;
+  // Se empieza por las marcadas que tienen al lado alguna sin marcar: a las demás no hay a quién llevarlas.
   let edge = [];
-  for (let i = 0; i < mask.length; i += 1) {
-    if (mask[i]) {
-      from[i] = i;
-      edge.push(i);
+  for (let y = 0, c = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1, c += 1) {
+      if (from[c] < 0) continue;
+      const [l, r, d, u] = [x > 0, x < w - 1, y > 0, y < h - 1];
+      if ((l && from[c - 1] < 0) || (r && from[c + 1] < 0) || (d && (from[c - w] < 0 || (l && from[c - w - 1] < 0) || (r && from[c - w + 1] < 0))) || (u && (from[c + w] < 0 || (l && from[c + w - 1] < 0) || (r && from[c + w + 1] < 0)))) edge.push(c);
     }
   }
-  const away = (c, s) => ((c % w) - (s % w)) ** 2 + (Math.floor(c / w) - Math.floor(s / w)) ** 2;
   while (edge.length) {
     const next = [];
     for (const c of edge) {
       const x = c % w;
       const y = (c - x) / w;
-      for (let dy = -1; dy <= 1; dy += 1) {
-        for (let dx = -1; dx <= 1; dx += 1) {
-          const [u, v] = [x + dx, y + dy];
-          if (u < 0 || v < 0 || u >= w || v >= h) continue;
+      for (let v = Math.max(0, y - 1); v <= y + 1 && v < h; v += 1) {
+        for (let u = Math.max(0, x - 1); u <= x + 1 && u < w; u += 1) {
           const n = v * w + u;
-          if (inside && !inside[n]) continue;
-          if (from[n] < 0) next.push(n);
-          if (from[n] < 0 || away(n, from[c]) < away(n, from[n])) from[n] = from[c];
+          const [mine, old] = [from[c], from[n]];
+          if (old === mine || (inside && !inside[n])) continue;
+          if (old < 0) {
+            next.push(n);
+            from[n] = mine;
+            continue;
+          }
+          const [a, b] = [mine % w, old % w];
+          if ((u - a) ** 2 + (v - (mine - a) / w) ** 2 < (u - b) ** 2 + (v - (old - b) / w) ** 2) from[n] = mine;
         }
       }
     }

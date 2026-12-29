@@ -1,6 +1,6 @@
 // De las distancias medidas en las fotos a una malla cerrada: qué bloques del espacio hacen falta, qué se pone donde ninguna foto
 // vio y cómo se saca la superficie. Todo en metros, z hacia arriba; `voxel` es el lado de una celda.
-import { components, dilate, erode, fillHoles, maximumDisk, minimumDisk, nearest, quantile } from "./grid.js?v=20261227f";
+import { components, dilate, erode, fillHoles, marks, maximumDisk, minimumDisk, nearest, quantile } from "./grid.js?v=20261229d";
 
 const N = 64;
 const UNSEEN = -128;
@@ -12,14 +12,22 @@ const UNSEEN = -128;
 export function bricksOf(scan, voxel, least = 60) {
   const side = N * voxel;
   const hits = new Map();
+  // Los puntos llegan en fila y casi siempre caen en el mismo bloque que el anterior: se cuentan juntos.
+  let [last, run] = [-1, 0];
+  const count = (key) => {
+    if (key !== last) {
+      if (run) hits.set(last, (hits.get(last) || 0) + run);
+      [last, run] = [key, 0];
+    }
+    run += 1;
+  };
   scan((x, y, z) => {
     // Si la superficie pasa justo por donde se juntan dos bloques, uno encima del otro, hacen falta los dos.
-    const [a, b] = [Math.floor(z / side - 3 / N), Math.floor(z / side + 3 / N)];
-    for (let k = a; k <= b; k += 1) {
-      const key = (Math.floor(x / side) + 512) * 1048576 + (Math.floor(y / side) + 512) * 1024 + k + 512;
-      hits.set(key, (hits.get(key) || 0) + 1);
-    }
+    const a = Math.floor(z / side - 3 / N);
+    const b = Math.floor(z / side + 3 / N);
+    for (let k = a; k <= b; k += 1) count((Math.floor(x / side) + 512) * 1048576 + (Math.floor(y / side) + 512) * 1024 + k + 512);
   });
+  count(-1);
   const found = [];
   for (const [key, count] of hits) if (count >= least) found.push([Math.floor(key / 1048576), Math.floor(key / 1024) % 1024, key % 1024]);
   if (!found.length) return null;
@@ -56,34 +64,59 @@ export function bricksOf(scan, voxel, least = 60) {
   return { origin: lo.map((v) => (v - 512) * side), size, list, at, voxel };
 }
 
-/** La altura más alta que se midió en cada columna, en celdas desde el fondo (NaN donde no se midió). */
-export function topOf(field, blocks) {
+/** Cómo es cada fila de un bloque: de todo, toda sin ver o toda aire lejos de la superficie. Tres de cada cuatro son de las últimas dos. */
+const [MIXED, BLIND, CLEAR] = [0, 1, 2];
+
+/** Cómo es cada fila de 64 celdas de un bloque, para que quien lo recorra se salte las que son todas iguales. */
+export function rowsOf(block) {
+  const four = new Int32Array(block.buffer, block.byteOffset, block.length / 4);
+  const out = new Uint8Array(N * N);
+  for (let r = 0, i = 0; r < out.length; r += 1, i += N / 4) {
+    const first = four[i];
+    const kind = first === -0x7f7f7f80 ? BLIND : first === 0x7f7f7f7f ? CLEAR : MIXED;
+    if (kind === MIXED) continue;
+    let k = 1;
+    while (k < N / 4 && four[i + k] === first) k += 1;
+    if (k === N / 4) out[r] = kind;
+  }
+  return out;
+}
+
+/** La altura más alta que se midió en cada columna, en celdas desde el fondo (NaN donde no se midió). `rows`: lo de `rowsOf`. */
+export function topOf(field, blocks, rows = blocks.map(rowsOf)) {
   const [nx, ny, nz] = field.size;
   const [w, h] = [nx * N, ny * N];
   const top = new Float32Array(w * h).fill(NaN);
   // Rebanada por rebanada, de arriba hacia abajo: columna por columna, la memoria va a saltos y tarda el doble.
   const [above, high] = [new Int8Array(N * N), new Float32Array(N * N)];
+  /** Cómo es cada fila de `above`. */
+  const over = new Uint8Array(N);
   for (let j = 0; j < ny; j += 1) {
     for (let i = 0; i < nx; i += 1) {
       above.fill(UNSEEN);
+      over.fill(BLIND);
       high.fill(NaN);
       let left = N * N;
       for (let k = nz - 1; k >= 0 && left; k -= 1) {
         const b = field.at[i + nx * (j + ny * k)];
         if (b < 0) {
           above.fill(UNSEEN);
+          over.fill(BLIND);
           continue;
         }
-        const block = blocks[b];
-        for (let z = k * N + N - 1, e = N * N * (N - 1); e >= 0 && left; z -= 1, e -= N * N) {
-          for (let c = 0; c < N * N; c += 1) {
-            const v = block[e + c];
-            // Sin aire medido encima no es una superficie vista.
-            if (v <= 0 && v !== UNSEEN && above[c] > 0 && high[c] !== high[c]) {
-              high[c] = z + v / (v - above[c]);
-              left -= 1;
+        const [block, kinds] = [blocks[b], rows[b]];
+        for (let z = k * N + N - 1; z >= k * N && left; z -= 1) {
+          for (let y = 0, r = (z - k * N) * N; y < N; y += 1, r += 1) {
+            if (same(above, over, y, kinds[r])) continue;
+            for (let c = y * N, e = r * N; c < y * N + N; c += 1, e += 1) {
+              const v = block[e];
+              // Sin aire medido encima no es una superficie vista.
+              if (v <= 0 && v !== UNSEEN && above[c] > 0 && high[c] !== high[c]) {
+                high[c] = z + v / (v - above[c]);
+                left -= 1;
+              }
+              above[c] = v;
             }
-            above[c] = v;
           }
         }
       }
@@ -93,59 +126,74 @@ export function topOf(field, blocks) {
   return { top, w, h };
 }
 
+/** Si la fila `y` es toda igual, la deja en `above` y da true: ahí no puede empezar una superficie. */
+function same(above, over, y, kind) {
+  if (kind !== MIXED && kind !== over[y]) above.fill(kind === BLIND ? UNSEEN : 127, y * N, y * N + N);
+  over[y] = kind;
+  return kind !== MIXED;
+}
+
 /** Lo que las fotos cubren bien, sin las hilachas de la orilla: 1 adentro. Se mira en cuadros de 10 cm: más fino no cambia nada. */
 export function siteOf({ top, w, h }, voxel) {
   const k = Math.max(1, Math.round(0.1 / voxel));
   const [W, H] = [Math.ceil(w / k), Math.ceil(h / k)];
   const count = new Uint16Array(W * H);
-  for (let c = 0; c < top.length; c += 1) if (!Number.isNaN(top[c])) count[Math.floor(Math.floor(c / w) / k) * W + Math.floor((c % w) / k)] += 1;
+  /** El cuadro de cada columna. */
+  const across = Uint32Array.from({ length: w }, (_, x) => Math.floor(x / k));
+  for (let y = 0, c = 0; y < h; y += 1) for (let x = 0, row = Math.floor(y / k) * W; x < w; x += 1, c += 1) if (top[c] === top[c]) count[row + across[x]] += 1;
   const cells = (m) => Math.max(1, Math.round(m / voxel / k));
-  let mask = Uint8Array.from(count, (v) => (v * 2 >= k * k ? 1 : 0));
+  let mask = marks(count, (v) => v * 2 >= k * k);
   mask = fillHoles(erode(dilate(mask, W, H, cells(0.5)), W, H, cells(0.5)), W, H);
   mask = dilate(erode(mask, W, H, cells(1)), W, H, cells(1));
   const { cells: groups } = components(mask, W, H);
   const most = groups.reduce((m, g) => Math.max(m, g.length), 0);
   for (const g of groups) if (g.length < most) for (const c of g) mask[c] = 0;
-  return Uint8Array.from(top, (_, c) => mask[Math.floor(Math.floor(c / w) / k) * W + Math.floor((c % w) / k)]);
+  const out = new Uint8Array(w * h);
+  for (let y = 0, c = 0; y < h; y += 1) for (let x = 0, row = Math.floor(y / k) * W; x < w; x += 1, c += 1) out[c] = mask[row + across[x]];
+  return out;
 }
 
 /**
  * Los techos y el suelo de cada columna, sin las hojas que tengan encima: la superficie más alta que mira hacia arriba y es parte de un
  * plano parejo de por lo menos `least` m². Las hojas de una palma nunca llegan a eso. En celdas desde el fondo, NaN donde no hay.
  */
-export function roofsOf(field, blocks, { w, h }, voxel, least = 1) {
+export function roofsOf(field, blocks, { w, h }, voxel, least = 1, rows = blocks.map(rowsOf)) {
   const [nx, ny, nz] = field.size;
   // Todas las superficies de cada columna, de arriba hacia abajo: las de la columna c van de start[c] a start[c + 1].
   const start = new Uint32Array(w * h + 1);
   let [where, heights, n] = [new Uint32Array(w * h), new Float32Array(w * h), 0];
-  const above = new Int8Array(N * N);
+  const [above, over] = [new Int8Array(N * N), new Uint8Array(N)];
   for (let j = 0; j < ny; j += 1) {
     for (let i = 0; i < nx; i += 1) {
       above.fill(UNSEEN);
+      over.fill(BLIND);
       for (let k = nz - 1; k >= 0; k -= 1) {
         const b = field.at[i + nx * (j + ny * k)];
         if (b < 0) {
           above.fill(UNSEEN);
+          over.fill(BLIND);
           continue;
         }
-        const block = blocks[b];
-        for (let z = k * N + N - 1, e = N * N * (N - 1); e >= 0; z -= 1, e -= N * N) {
+        const [block, kinds] = [blocks[b], rows[b]];
+        for (let z = k * N + N - 1; z >= k * N; z -= 1) {
           if (n + N * N > where.length) {
             const [more, also] = [new Uint32Array(where.length * 2), new Float32Array(where.length * 2)];
             more.set(where);
             also.set(heights);
             [where, heights] = [more, also];
           }
-          for (let c = 0; c < N * N; c += 1) {
-            const v = block[e + c];
-            if (v <= 0 && above[c] > 0 && v !== UNSEEN) {
-              const cell = (j * N + (c >> 6)) * w + i * N + (c & 63);
-              where[n] = cell;
-              heights[n] = z + v / (v - above[c]);
-              n += 1;
-              start[cell + 1] += 1;
+          for (let y = 0, r = (z - k * N) * N; y < N; y += 1, r += 1) {
+            if (same(above, over, y, kinds[r])) continue;
+            for (let c = y * N, e = r * N, cell = (j * N + y) * w + i * N; c < y * N + N; c += 1, e += 1, cell += 1) {
+              const v = block[e];
+              if (v <= 0 && above[c] > 0 && v !== UNSEEN) {
+                where[n] = cell;
+                heights[n] = z + v / (v - above[c]);
+                n += 1;
+                start[cell + 1] += 1;
+              }
+              above[c] = v;
             }
-            above[c] = v;
           }
         }
       }
@@ -156,55 +204,70 @@ export function roofsOf(field, blocks, { w, h }, voxel, least = 1) {
   const next = start.slice(0, w * h);
   for (let e = 0; e < n; e += 1) level[next[where[e]]++] = heights[e];
   /** La superficie de la columna `c` que está a menos de `reach` de la altura `z`, o -1. */
-  const same = (c, z, reach) => {
+  const matching = (c, z, reach) => {
     for (let e = start[c]; e < start[c + 1]; e += 1) if (Math.abs(level[e] - z) < reach) return e;
     return -1;
   };
   // Pareja: a 10 cm hacia cada lado sigue casi a la misma altura.
   const far = Math.max(1, Math.round(0.1 / voxel));
   const flat = new Uint8Array(level.length);
+  const even = 0.05 / voxel;
   for (let y = far; y < h - far; y += 1) {
     for (let x = far; x < w - far; x += 1) {
       const c = y * w + x;
       for (let e = start[c]; e < start[c + 1]; e += 1) {
-        let n = 0;
-        for (const d of [far, -far, far * w, -far * w]) if (same(c + d, level[e], 0.05 / voxel) >= 0) n += 1;
-        if (n > 2) flat[e] = 1;
+        const z = level[e];
+        const beside = (matching(c + far, z, even) >= 0) + (matching(c - far, z, even) >= 0) + (matching(c + far * w, z, even) >= 0) + (matching(c - far * w, z, even) >= 0);
+        if (beside > 2) flat[e] = 1;
       }
     }
   }
   const out = new Float32Array(w * h).fill(NaN);
   const taken = new Uint8Array(level.length);
-  const mine = [];
+  // Las columnas y superficies del plano que se está siguiendo, de dos en dos.
+  const mine = new Uint32Array(2 * n);
+  let held = 0;
   const reach = 0.03 / voxel;
+  const follow = (c, z) => {
+    const o = matching(c, z, reach);
+    if (o < 0 || taken[o] || !flat[o]) return;
+    taken[o] = 1;
+    mine[held] = c;
+    mine[held + 1] = o;
+    held += 2;
+  };
+  const raise = (c, o) => {
+    if (o >= 0 && !(out[c] >= level[o])) out[c] = level[o];
+  };
+  const wide = 0.05 / voxel;
   for (let c = 0; c < w * h; c += 1) {
     for (let e = start[c]; e < start[c + 1]; e += 1) {
       if (!flat[e] || taken[e]) continue;
       taken[e] = 1;
-      mine.length = 0;
-      mine.push(c, e);
-      for (let k = 0; k < mine.length; k += 2) {
-        const [here, z] = [mine[k], level[mine[k + 1]]];
+      mine[0] = c;
+      mine[1] = e;
+      held = 2;
+      for (let k = 0; k < held; k += 2) {
+        const here = mine[k];
+        const z = level[mine[k + 1]];
         const x = here % w;
-        for (const n of [x > 0 ? here - 1 : -1, x < w - 1 ? here + 1 : -1, here - w, here + w]) {
-          if (n < 0 || n >= w * h) continue;
-          const o = same(n, z, reach);
-          if (o < 0 || taken[o] || !flat[o]) continue;
-          taken[o] = 1;
-          mine.push(n, o);
-        }
+        if (x > 0) follow(here - 1, z);
+        if (x < w - 1) follow(here + 1, z);
+        if (here >= w) follow(here - w, z);
+        if (here + w < w * h) follow(here + w, z);
       }
-      if ((mine.length / 2) * voxel * voxel < least) continue;
+      if ((held / 2) * voxel * voxel < least) continue;
       // Con su orilla, que no tiene vecinas parejas por los cuatro lados.
-      for (let k = 0; k < mine.length; k += 2) {
-        const [here, z] = [mine[k], level[mine[k + 1]]];
-        const [x, y] = [here % w, Math.floor(here / w)];
-        for (let d = 0; d <= far; d += 1) {
-          for (const n of d ? [x >= d ? here - d : -1, x + d < w ? here + d : -1, y >= d ? here - d * w : -1, y + d < h ? here + d * w : -1] : [here]) {
-            if (n < 0) continue;
-            const o = d ? same(n, z, 0.05 / voxel) : mine[k + 1];
-            if (o >= 0 && !(out[n] >= level[o])) out[n] = level[o];
-          }
+      for (let k = 0; k < held; k += 2) {
+        const here = mine[k];
+        const z = level[mine[k + 1]];
+        const x = here % w;
+        raise(here, mine[k + 1]);
+        for (let d = 1; d <= far; d += 1) {
+          if (x >= d) raise(here - d, matching(here - d, z, wide));
+          if (x + d < w) raise(here + d, matching(here + d, z, wide));
+          if (here >= d * w) raise(here - d * w, matching(here - d * w, z, wide));
+          if (here + d * w < w * h) raise(here + d * w, matching(here + d * w, z, wide));
         }
       }
     }
@@ -213,16 +276,15 @@ export function roofsOf(field, blocks, { w, h }, voxel, least = 1) {
 }
 
 /** Cuántas celdas macizas se midieron en cada columna, de lo más alto hacia abajo: un cable tiene unas pocas; una verja, casi todas. */
-export function standing(field, blocks) {
+export function standing(field, blocks, rows = blocks.map(rowsOf)) {
   const [nx, ny] = field.size;
   const w = nx * N;
   const out = new Uint16Array(w * ny * N);
   field.list.forEach(([i, j], b) => {
-    const block = blocks[b];
-    for (let e = 0; e < block.length; e += N * N) {
-      for (let y = 0, c = e; y < N; y += 1) {
-        for (let x = 0, cell = (j * N + y) * w + i * N; x < N; x += 1, c += 1, cell += 1) if (block[c] <= 0 && block[c] !== UNSEEN) out[cell] += 1;
-      }
+    const [block, kinds] = [blocks[b], rows[b]];
+    for (let r = 0; r < N * N; r += 1) {
+      if (kinds[r] !== MIXED) continue;
+      for (let c = r * N, cell = (j * N + (r % N)) * w + i * N; c < r * N + N; c += 1, cell += 1) if (block[c] <= 0 && block[c] !== UNSEEN) out[cell] += 1;
     }
   });
   return out;
@@ -274,7 +336,7 @@ export function fillTop({ top, w, h }, voxel, floors = null, roofs = null, stand
     }
   });
   // Lo que falta: las rajas, con lo que tienen al lado; lo ancho, con lo más bajo del borde.
-  const missing = Uint8Array.from(out, (v) => (Number.isNaN(v) ? 1 : 0));
+  const missing = marks(out, (v) => Number.isNaN(v));
   const empty = components(missing, w, h, true);
   const levels = [];
   const seeds = new Uint8Array(w * h);
@@ -356,7 +418,14 @@ export function evenRoofs({ roofs, floors, fill, shade }, w, h, voxel) {
       const [a, b] = [Math.max(-r, -at), Math.min(r, (step === 1 ? w : h) - 1 - at)];
       some.length = 0;
       for (let d = a; d <= b; d += 1) if (Math.abs(from[c + d * step] - own) < same) some.push(from[c + d * step]);
-      to[c] = some.length > r / 2 ? some.sort((p, q) => p - q)[some.length >> 1] : from[c];
+      // Son una docena: ordenarlas así es más rápido que con sort.
+      for (let i = 1; i < some.length; i += 1) {
+        const v = some[i];
+        let k = i - 1;
+        for (; k >= 0 && some[k] > v; k -= 1) some[k + 1] = some[k];
+        some[k + 1] = v;
+      }
+      to[c] = some.length > r / 2 ? some[some.length >> 1] : from[c];
     }
   };
   // Las filas, también las que quedan a menos de `r` de la sombra: las usan las columnas.
@@ -418,7 +487,7 @@ function mostly(mask, w, h, r, part) {
  * aire, y las que tienen a la mayoría de su alrededor así. Da el nivel del suelo en cada una, en celdas (NaN en las demás). `roofs`: lo
  * de `roofsOf`; un techo debajo de una hoja es suelo, y no otra hoja, si nadie vio aire debajo de él.
  */
-export function floorsOf(field, blocks, { top, w, h }, voxel, roofs = null) {
+export function floorsOf(field, blocks, { top, w, h }, voxel, roofs = null, rows = blocks.map(rowsOf)) {
   const [nx, ny, nz] = field.size;
   const cells = (m) => Math.max(1, Math.round(m / voxel));
   const least = cells(0.3);
@@ -428,12 +497,17 @@ export function floorsOf(field, blocks, { top, w, h }, voxel, roofs = null) {
   const below = new Uint16Array(w * h);
   const [begin, roof, last] = [new Int32Array(N * N), new Float32Array(N * N), new Float32Array(N * N)];
   const [air, inside] = [new Uint16Array(N * N), new Uint16Array(N * N)];
-  const above = new Int8Array(N * N);
+  const [above, over] = [new Int8Array(N * N), new Uint8Array(N)];
+  /** Desde dónde hay algo que mirar en cada fila. */
+  const most = new Int32Array(N);
   for (let j = 0; j < ny; j += 1) {
     for (let i = 0; i < nx; i += 1) {
+      most.fill(-1);
+      over.fill(BLIND);
       for (let y = 0, c = 0; y < N; y += 1) {
         for (let x = 0, cell = (j * N + y) * w + i * N; x < N; x += 1, c += 1, cell += 1) {
           begin[c] = Number.isNaN(top[cell]) ? -1 : Math.floor(top[cell]) - 3;
+          if (begin[c] > most[y]) most[y] = begin[c];
           roof[c] = roofs ? roofs[cell] - 3 : NaN;
         }
       }
@@ -445,18 +519,24 @@ export function floorsOf(field, blocks, { top, w, h }, voxel, roofs = null) {
         const b = field.at[i + nx * (j + ny * k)];
         if (b < 0) {
           above.fill(UNSEEN);
+          over.fill(BLIND);
           continue;
         }
-        const block = blocks[b];
-        for (let z = k * N + N - 1, e = N * N * (N - 1); e >= 0; z -= 1, e -= N * N) {
-          for (let c = 0; c < N * N; c += 1) {
-            if (z > begin[c]) continue;
-            const v = block[e + c];
-            if (v > 0) {
-              air[c] += 1;
-              if (z < roof[c]) inside[c] += 1;
-            } else if (v !== UNSEEN && above[c] > 0) last[c] = z + v / (v - above[c]);
-            above[c] = v;
+        const [block, kinds] = [blocks[b], rows[b]];
+        for (let z = k * N + N - 1; z >= k * N; z -= 1) {
+          for (let y = 0, r = (z - k * N) * N; y < N; y += 1, r += 1) {
+            if (z > most[y] || (kinds[r] === BLIND && over[y] === BLIND)) continue;
+            // Lo que queda más arriba de `begin` sigue sin ver: con la fila sin ver, toda `above` lo está.
+            over[y] = kinds[r] === BLIND ? BLIND : MIXED;
+            for (let c = y * N, e = r * N; c < y * N + N; c += 1, e += 1) {
+              if (z > begin[c]) continue;
+              const v = block[e];
+              if (v > 0) {
+                air[c] += 1;
+                if (z < roof[c]) inside[c] += 1;
+              } else if (v !== UNSEEN && above[c] > 0) last[c] = z + v / (v - above[c]);
+              above[c] = v;
+            }
           }
         }
       }
@@ -472,7 +552,7 @@ export function floorsOf(field, blocks, { top, w, h }, voxel, roofs = null) {
   }
   const under = mostly(open, w, h, cells(0.4), 0.4);
   // El suelo: lo más bajo que se vio cerca. Lo que está mucho más arriba es otra hoja, y debajo de ella también hay aire.
-  const known = Uint8Array.from(floor, (v, c) => (under[c] && !Number.isNaN(v) ? 1 : 0));
+  const known = marks(floor, (v, c) => under[c] && !Number.isNaN(v));
   const from = nearest(known, w, h, under);
   const spread = floor.map((v, c) => (known[c] ? v : from[c] >= 0 ? floor[from[c]] : Infinity));
   const low = minimumDisk(spread, w, h, cells(0.5));
@@ -483,7 +563,7 @@ export function floorsOf(field, blocks, { top, w, h }, voxel, roofs = null) {
   const wide = maximumDisk(minimumDisk(beneath, w, h, cells(0.2)), w, h, cells(0.2));
   const through = minimumDisk(floor.map((v, c) => (beneath[c] && wide[c] ? v : Infinity)), w, h, cells(0.5));
   // Un pretil no llega a ser un techo, pero está pegado a uno: debajo es macizo.
-  const tops = Uint8Array.from(roofs, (v) => (Number.isNaN(v) ? 0 : 1));
+  const tops = marks(roofs, (v) => !Number.isNaN(v));
   // Rodeado de techo también hay techo, aunque ahí no se haya visto.
   const amid = mostly(tops, w, h, cells(0.2), 0.6);
   const closest = nearest(tops, w, h);
@@ -509,7 +589,7 @@ export function floorsOf(field, blocks, { top, w, h }, voxel, roofs = null) {
   }
   // Una franja sin ver entre el techo y su pretil es de la casa, no del patio que hay al otro lado.
   const shut = minimumDisk(maximumDisk(solid, w, h, cells(0.3)), w, h, cells(0.3));
-  const house = nearest(Uint8Array.from(solid, (v) => (v > -Infinity ? 1 : 0)), w, h);
+  const house = nearest(marks(solid, (v) => v > -Infinity), w, h);
   return floor.map((v, c) => {
     if (!under[c] || low[c] === Infinity) return NaN;
     if (!known[c] && !tops[c] && through[c] === Infinity && shut[c] > low[c] + 0.6 * leaf) {
@@ -529,26 +609,42 @@ export function floorsOf(field, blocks, { top, w, h }, voxel, roofs = null) {
  * Pone en las celdas que nadie vio lo que dice el relleno: sólido debajo, aire encima. Donde se puede pasar por debajo (`floors`),
  * sólido solo un poco más abajo de lo más alto y del techo (`roofs`), y otra vez desde el suelo. Fuera de `site` no deja nada.
  */
-export function closeBlocks(field, blocks, { fill, holes }, site, w, floors = null, roofs = null) {
+export function closeBlocks(field, blocks, { fill, holes }, site, w, floors = null, roofs = null, rows = blocks.map(rowsOf)) {
   const { list, at, size: [nx, ny] } = field;
   const soft = 1.5;
+  const [top, floor, roof] = [new Float64Array(N), new Float64Array(N), new Float64Array(N)];
   list.forEach(([i, j, k], b) => {
-    const block = blocks[b];
+    const [block, kinds] = [blocks[b], rows[b]];
     const slab = 0.2 / field.voxel;
     for (let y = 0; y < N; y += 1) {
-      for (let x = 0; x < N; x += 1) {
-        const cell = (j * N + y) * w + i * N + x;
-        const top = fill[cell] - k * N;
-        const floor = floors ? floors[cell] - k * N : NaN;
-        const roof = roofs ? roofs[cell] - k * N : NaN;
-        if (!site[cell]) for (let c = x + N * y; c < block.length; c += N * N) block[c] = UNSEEN;
-        else for (let z = 0, c = x + N * y; z < N; z += 1, c += N * N) if (block[c] === UNSEEN) {
-          const over = z - top;
+      // Entre qué alturas va lo más alto de la fila. Más arriba es todo aire y, sin suelo aparte, más abajo es todo macizo.
+      let [low, high, all, plain] = [Infinity, -Infinity, 0, true];
+      for (let x = 0, cell = (j * N + y) * w + i * N; x < N; x += 1, cell += 1) {
+        top[x] = fill[cell] - k * N;
+        floor[x] = floors ? floors[cell] - k * N : NaN;
+        roof[x] = roofs ? roofs[cell] - k * N : NaN;
+        if (site[cell]) all += 1;
+        if (floor[x] === floor[x]) plain = false;
+        low = Math.min(low, top[x]);
+        high = Math.max(high, top[x]);
+      }
+      // Una altura que no se sabe (NaN) deja `low` y `high` sin saber, y no se salta nada.
+      for (let z = 0, r = y; z < N; z += 1, r += N) {
+        const begin = r * N;
+        if (all < N) for (let x = 0, cell = (j * N + y) * w + i * N; x < N; x += 1, cell += 1) if (!site[cell]) block[begin + x] = UNSEEN;
+        if (kinds[r] === CLEAR) continue;
+        if (all === N && kinds[r] === BLIND && (z - high >= soft || (plain && z - low <= -soft))) {
+          block.fill(z > high ? 127 : -127, begin, begin + N);
+          continue;
+        }
+        for (let x = 0, cell = (j * N + y) * w + i * N; x < N; x += 1, cell += 1) {
+          if (block[begin + x] !== UNSEEN || !site[cell]) continue;
+          const over = z - top[x];
           // La distancia a la superficie más cercana: la de arriba, la de abajo de la losa o la del suelo.
-          let away = Number.isNaN(floor) ? over : Math.max(over, Math.min(-slab - over, z - floor));
+          let away = floor[x] === floor[x] ? Math.max(over, Math.min(-slab - over, z - floor[x])) : over;
           // Un techo visto debajo de una hoja también lleva su losa.
-          if (away > 0 && roof < top) away = Math.min(away, Math.max(z - roof, roof - slab - z));
-          block[c] = Math.max(-127, Math.min(127, (away / soft) * 127));
+          if (away > 0 && roof[x] < top[x]) away = Math.min(away, Math.max(z - roof[x], roof[x] - slab - z));
+          block[begin + x] = Math.max(-127, Math.min(127, (away / soft) * 127));
         }
       }
     }
@@ -590,12 +686,13 @@ export function padded(field, blocks, b) {
         const [x0, x1, px] = span(a);
         const [y0, y1, py] = span(b);
         const [z0, z1, pz] = span(c);
+        const block = blocks[n];
+        const long = x1 - x0;
         for (let z = z0; z < z1; z += 1) {
           for (let y = y0; y < y1; y += 1) {
-            const from = N * (y + N * z);
+            const from = x0 + N * (y + N * z);
             const to = px + Q * (py + y - y0 + Q * (pz + z - z0));
-            if (a) for (let x = x0; x < x1; x += 1) out[to + x - x0] = blocks[n][from + x];
-            else out.set(blocks[n].subarray(from, from + N), to);
+            for (let x = 0; x < long; x += 1) out[to + x] = block[from + x];
           }
         }
       }

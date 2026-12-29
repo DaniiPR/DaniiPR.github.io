@@ -634,7 +634,9 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
     back.destroy();
     return out;
   }
-  const metres = (v) => Math.fround(1 / (((v - 1) / 65533) * (1 / lo - 1 / hi) + 1 / hi));
+  /** A cuántos metros queda cada número de los que guarda la tarjeta. */
+  const table = Float32Array.from({ length: 65536 }, (_, v) => 1 / (((v - 1) / 65533) * (1 / lo - 1 / hi) + 1 / hi));
+  const metres = (v) => table[v];
 
   /** Las distancias de una foto en metros (0 donde no se sabe). */
   async function read(id, from = checked) {
@@ -647,16 +649,19 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
   /** Los puntos medidos de una foto, uno de cada `step` píxeles, en metros: [x, y, z, x, y, z…]. */
   async function points(id, { R, C }, step) {
     const d = await raw(id);
-    const out = [];
+    const out = new Float32Array(Math.ceil(width / step) * Math.ceil(height / step) * 3);
+    let n = 0;
     for (let y = step >> 1; y < height; y += step) {
       for (let x = step >> 1; x < width; x += step) {
-        if (!d[y * stride + x]) continue;
-        const z = metres(d[y * stride + x]);
-        const [a, b] = [((x + 0.5 - width / 2) / focal) * z, ((y + 0.5 - height / 2) / focal) * z];
-        for (let c = 0; c < 3; c += 1) out.push(R[c] * a + R[3 + c] * b + R[6 + c] * z + C[c]);
+        const v = d[y * stride + x];
+        if (!v) continue;
+        const z = metres(v);
+        const a = ((x + 0.5 - width / 2) / focal) * z;
+        const b = ((y + 0.5 - height / 2) / focal) * z;
+        for (let c = 0; c < 3; c += 1, n += 1) out[n] = R[c] * a + R[3 + c] * b + R[6 + c] * z + C[c];
       }
     }
-    return Float32Array.from(out);
+    return out.slice(0, n);
   }
 
   /** Suelta las texturas de una de las listas. */

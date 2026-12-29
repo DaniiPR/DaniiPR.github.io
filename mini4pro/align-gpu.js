@@ -308,11 +308,30 @@ struct Pair { best: i32, first: u32, second: u32, none: u32 }
 }
 `;
 
+/** De a cuántos puntos seguidos se descartan juntos al comparar dos fotos. */
+const BUNCH = 16;
+/**
+ * Dónde queda cada montón de BUNCH puntos seguidos: su centro, lo que hay hasta el más lejano (con un poco de más, por el redondeo) y el
+ * tamaño del menor y del mayor. De a 8 números, como los lee la tarjeta.
+ */
+export function bunchesOf({ count, x, y, size }) {
+  const out = new Float32Array(Math.ceil(count / BUNCH) * 8);
+  for (let from = 0, at = 0; from < count; from += BUNCH, at += 8) {
+    const [xs, ys, sizes] = [x, y, size].map((list) => list.subarray(from, Math.min(count, from + BUNCH)));
+    const middle = (list) => (Math.min(...list) + Math.max(...list)) / 2;
+    const [u, v] = [middle(xs), middle(ys)];
+    const reach = xs.reduce((most, px, i) => Math.max(most, Math.hypot(px - u, ys[i] - v)), 0);
+    out.set([u, v, reach * 1.001 + 0.5, Math.min(...sizes), Math.max(...sizes)], at);
+  }
+  return out;
+}
+
 /** El mejor parecido de cada punto cerca de donde debería salir según las poses, como `best` de align.js. */
 const PAIR = LENS + /* wgsl */ `
 struct Side { place: vec4f, lens: array<vec4f, 2>, rows: array<vec4f, 3> }
 struct Pair { a: Side, b: Side, band: f32, low: f32, high: f32, turn: f32, ratio: f32, turned: u32, every: u32, count: u32, others: u32, goal: u32, none0: u32, none1: u32 }
 struct Point { x: f32, y: f32, size: f32, angle: f32 }
+struct Bunch { x: f32, y: f32, reach: f32, small: f32, large: f32, none0: f32, none1: f32, none2: f32 }
 @group(0) @binding(0) var<uniform> job: Pair;
 @group(0) @binding(1) var<storage, read> a: array<Point>;
 @group(0) @binding(2) var<storage, read> aCode: array<vec4u>;
@@ -320,6 +339,7 @@ struct Point { x: f32, y: f32, size: f32, angle: f32 }
 @group(0) @binding(4) var<storage, read> bCode: array<vec4u>;
 @group(0) @binding(5) var<storage, read_write> chosen: array<i32>;
 @group(0) @binding(6) var<storage, read_write> only: array<atomic<u32>>;
+@group(0) @binding(7) var<storage, read> bunches: array<Bunch>;
 const TURN = 6.283185307179586;
 fn ray(u: f32, v: f32, lens: array<vec4f, 2>) -> vec2f {
   let k1 = lens[0].w; let k2 = lens[1].x; let p1 = lens[1].y; let p2 = lens[1].z;
@@ -397,20 +417,28 @@ fn search(i: u32) -> i32 {
   second = 0u;
   who = -1;
   queued = 0u;
-  for (var j = 0u; j < job.others; j++) {
-    let o = b[j];
-    if (o.size > large || o.size < small) { continue; }
-    if (job.turned == 1u) {
-      let e = o.angle - mine.angle - job.turn;
-      if (abs(e - round(e / TURN) * TURN) > 0.6) { continue; }
+  for (var head = 0u; head < job.others; head += ${BUNCH}u) {
+    // Los puntos vienen por zonas de la foto: si el montón entero queda lejos, no hay que mirarlos uno a uno.
+    let g = bunches[head / ${BUNCH}u];
+    if (g.small > large || g.large < small) { continue; }
+    let m = vec2f(g.x, g.y) - p.xy;
+    let near = m - select(0.0, clamp(dot(m, s) / (long * long), 0.0, 1.0), long > 1.0) * s;
+    if (dot(near, near) > (job.band + g.reach) * (job.band + g.reach)) { continue; }
+    for (var j = head; j < min(head + ${BUNCH}u, job.others); j++) {
+      let o = b[j];
+      if (o.size > large || o.size < small) { continue; }
+      if (job.turned == 1u) {
+        let e = o.angle - mine.angle - job.turn;
+        if (abs(e - round(e / TURN) * TURN) > 0.6) { continue; }
+      }
+      let e = vec2f(o.x, o.y) - p.xy;
+      let t = select(0.0, clamp(dot(e, s) / (long * long), 0.0, 1.0), long > 1.0);
+      let off = e - t * s;
+      if (dot(off, off) > job.band * job.band) { continue; }
+      queue[queued] = j;
+      queued++;
+      if (queued == QUEUE) { weigh(i); }
     }
-    let e = vec2f(o.x, o.y) - p.xy;
-    let t = select(0.0, clamp(dot(e, s) / (long * long), 0.0, 1.0), long > 1.0);
-    let off = e - t * s;
-    if (dot(off, off) > job.band * job.band) { continue; }
-    queue[queued] = j;
-    queued++;
-    if (queued == QUEUE) { weigh(i); }
   }
   weigh(i);
   let away = 262144.0 - f32(min(first, 262144u));
@@ -681,7 +709,8 @@ export async function openFinder(gpu = globalThis.navigator?.gpu) {
   }
 
   const held = new Map();
-  function keep(key, { count, x, y, size, angle, code }) {
+  function keep(key, features) {
+    const { count, x, y, size, angle, code } = features;
     const flat = new Float32Array(count * 4);
     for (let i = 0; i < count; i += 1) {
       flat[i * 4] = x[i];
@@ -689,11 +718,13 @@ export async function openFinder(gpu = globalThis.navigator?.gpu) {
       flat[i * 4 + 2] = size[i];
       flat[i * 4 + 3] = angle[i];
     }
-    const [spots, codes] = [block(count * 16, STORAGE | COPY_DST), block(count * 128, STORAGE | COPY_DST)];
+    const groups = bunchesOf(features);
+    const [spots, codes, bunches] = [count * 16, count * 128, groups.byteLength].map((size) => block(size, STORAGE | COPY_DST));
     device.queue.writeBuffer(spots, 0, flat);
     device.queue.writeBuffer(codes, 0, code, 0, count * 128);
+    device.queue.writeBuffer(bunches, 0, groups);
     for (const old of held.get(key)?.list ?? []) old.destroy();
-    held.set(key, { count, list: [spots, codes] });
+    held.set(key, { count, list: [spots, codes, bunches] });
   }
 
   async function pair({ buffer, read }, one, two, { a, b, band, low, high, turn: angle, ratio = 0.85 }) {
@@ -723,7 +754,7 @@ export async function openFinder(gpu = globalThis.navigator?.gpu) {
     const pass = encoder.beginComputePass();
     pass.setPipeline(choose);
     [[p, q, n], [q, p, m]].forEach(([mine, other, count], i) => {
-      pass.setBindGroup(0, group(choose, { buffer: jobs, offset: i * 512, size: 256 }, ...mine.list, ...other.list, chosen, only));
+      pass.setBindGroup(0, group(choose, { buffer: jobs, offset: i * 512, size: 256 }, ...mine.list.slice(0, 2), ...other.list.slice(0, 2), chosen, only, other.list[2]));
       pass.dispatchWorkgroups(Math.ceil(count / 16));
     });
     pass.end();

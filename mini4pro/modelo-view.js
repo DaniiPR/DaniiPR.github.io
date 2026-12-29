@@ -1,8 +1,9 @@
 // El modelo en 3D: se gira con el ratón o el dedo, se marcan los techos encima y se tiñe cada objeto que da sombra.
 import {
   WebGLRenderer, Scene, PerspectiveCamera, Group, Mesh, BufferGeometry, BufferAttribute, ShaderMaterial, CanvasTexture, Color,
-  Vector2, Vector3, LinearMipmapLinearFilter, DoubleSide, OrbitControls, LineSegments2, LineSegmentsGeometry, LineMaterial,
-} from "./vendor/three-lite.js?v=188";
+  Vector2, Vector3, LinearMipmapLinearFilter, DoubleSide, OrbitControls, LineSegments2, LineSegmentsGeometry, LineMaterial, Sprite, SpriteMaterial,
+  WebGLRenderTarget,
+} from "./vendor/three-lite.js?v=20261229d";
 
 const VERTEX = `
 varying vec2 at;
@@ -28,6 +29,37 @@ uniform sampler2D cap;
 uniform vec4 capBox;
 uniform vec3 capScale;
 uniform vec2 span;
+// 0: con las fotos; 1: la forma sola; 2: por alturas. heights: desde, hasta, cada cuánto va una curva (m).
+uniform float look;
+uniform vec3 heights;
+// Hacia dónde queda el sol (en cero, sin sol) y lo que él ve: a qué distancia está lo primero que toca.
+uniform vec3 sun;
+uniform mat4 sunView;
+uniform sampler2D seen;
+uniform float grain;
+
+vec3 ramp(float t) {
+  vec3 c = mix(vec3(0.267, 0.005, 0.329), vec3(0.231, 0.322, 0.545), smoothstep(0.0, 0.25, t));
+  c = mix(c, vec3(0.129, 0.569, 0.549), smoothstep(0.25, 0.5, t));
+  c = mix(c, vec3(0.369, 0.789, 0.384), smoothstep(0.5, 0.75, t));
+  return mix(c, vec3(0.993, 0.906, 0.144), smoothstep(0.75, 1.0, t));
+}
+
+// La parte del sol que llega ahí, de 0 a 1.
+float lit(vec3 n) {
+  float face = dot(n, sun);
+  if (face <= 0.0) return 0.0;
+  vec4 p = sunView * vec4(spot + n * 0.03 + sun * 0.02, 1.0);
+  vec3 q = p.xyz * 0.5 + 0.5;
+  if (q.x <= 0.0 || q.y <= 0.0 || q.x >= 1.0 || q.y >= 1.0) return 1.0;
+  float sum = 0.0;
+  for (int i = -1; i <= 1; i += 1) for (int j = -1; j <= 1; j += 1) {
+    vec4 d = textureLod(seen, q.xy + vec2(float(i), float(j)) * grain * 1.3, 0.0);
+    sum += step(q.z, dot(d, vec4(1.0, 1.0 / 255.0, 1.0 / 65025.0, 1.0 / 16581375.0)) + 0.0004);
+  }
+  return sum / 9.0 * smoothstep(0.0, 0.12, face);
+}
+
 void main() {
   if (capScale.x > 0.0) {
     vec2 q = (spot.xy - capBox.xy) / capBox.zw;
@@ -35,11 +67,35 @@ void main() {
     if (q.x > 0.0 && q.y > 0.0 && q.x < 1.0 && q.y < 1.0 && spot.z > (h.r * 65280.0 + h.g * 255.0) * capScale.x + capScale.y) discard;
   }
   vec3 c = textured > 0.5 ? texture2D(map, vec2(at.x, at.y)).rgb : vec3(0.72);
+  // La cara del triángulo, siempre hacia quien mira.
+  vec3 n = normalize(cross(dFdx(spot), dFdy(spot)));
+  if (look > 1.5) {
+    c = ramp(clamp((spot.z - heights.x) / max(0.01, heights.y - heights.x), 0.0, 1.0));
+    float f = spot.z / heights.z;
+    float w = fwidth(f);
+    c *= 1.0 - 0.45 * (1.0 - smoothstep(0.6, 1.6, abs(fract(f - 0.5) - 0.5) / max(w, 1e-5))) * step(w, 0.35);
+  } else if (look > 0.5) c = vec3(0.86, 0.87, 0.89);
+  if (look > 0.5 && dot(sun, sun) < 0.5) c *= 0.42 + 0.58 * max(0.0, dot(n, normalize(vec3(-0.5, 0.45, 0.8))));
   vec4 o = texture2D(over, where);
   c = mix(c, o.rgb, o.a * step(span.x, spot.z) * step(spot.z, span.y));
   c = mix(c, tint.rgb, tint.a);
+  if (dot(sun, sun) > 0.5) {
+    float warm = smoothstep(0.55, 0.05, sun.z);
+    vec3 bright = mix(vec3(1.0), vec3(1.06, 0.93, 0.76), warm) * (look > 0.5 ? 0.8 + 0.3 * max(0.0, dot(n, sun)) : 1.0);
+    c *= mix(vec3(0.36, 0.41, 0.52), bright, lit(n));
+  }
   gl_FragColor = vec4(c, 1.0);
 }`;
+
+/** Lo que ve el sol: la distancia, repartida en los cuatro colores. */
+const DEEP = {
+  vertexShader: "void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
+  fragmentShader: `
+void main() {
+  vec4 d = fract(gl_FragCoord.z * vec4(1.0, 255.0, 65025.0, 16581375.0));
+  gl_FragColor = d - d.yzww * vec4(1.0 / 255.0, 1.0 / 255.0, 1.0 / 255.0, 0.0);
+}`,
+};
 
 /** Lo más que mide de lado un pedazo de la ortofoto, y la cuadrícula con que se dibuja encima del modelo. */
 const TILE = 2048;
@@ -60,7 +116,6 @@ export function createModelView(box, { onPick, onMove }) {
   controls.zoomToCursor = true;
   const world = new Group();
   const lines = new Group();
-  scene.add(world, lines);
   const overlay = document.createElement("canvas");
   let overTexture = null;
   let model = null;
@@ -72,11 +127,17 @@ export function createModelView(box, { onPick, onMove }) {
   const span = new Vector2(-1e6, 1e6);
   /** Cuántos píxeles del dibujo de encima lleva cada celda del modelo. */
   let fine = 1;
+  /** Cómo se ve el modelo y dónde está el sol: lo mismo para todas las mallas. */
+  const looks = { look: { value: 0 }, heights: { value: new Vector3(0, 1, 1) }, sun: { value: new Vector3() }, sunView: { value: camera.projectionMatrix.clone() }, seen: { value: null }, grain: { value: 1 } };
+  const heaven = new Group();
+  let [shade, deep, stale, disc] = [null, null, false, null];
+  scene.add(world, lines, heaven);
 
   const draw = () => {
     if (!frame) {
       frame = requestAnimationFrame(() => {
         frame = 0;
+        if (stale) lookFromSun();
         renderer.render(scene, camera);
         onMove();
       });
@@ -89,7 +150,7 @@ export function createModelView(box, { onPick, onMove }) {
     renderer.setSize(w, h);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
-    for (const l of lines.children) l.material.resolution = new Vector2(w, h);
+    for (const l of [...lines.children, ...heaven.children]) if (l.material.resolution) l.material.resolution = new Vector2(w, h);
     draw();
   };
   new ResizeObserver(resize).observe(box);
@@ -103,13 +164,40 @@ export function createModelView(box, { onPick, onMove }) {
     if (at) onPick(at, () => touch(e.clientX, e.clientY));
   });
 
+  let touched = 0;
   /** El punto exacto del modelo que se ve ahí, [x, y, z], o null: mira todos los triángulos, que en una computadora son milésimas. */
   function touch(x, y) {
     const r = canvas.getBoundingClientRect();
     const { x: dx, y: dy, z: dz } = new Vector3(((x - r.left) / r.width) * 2 - 1, 1 - ((y - r.top) / r.height) * 2, 0.5).unproject(camera).sub(camera.position).normalize();
     const { x: ox, y: oy, z: oz } = camera.position;
+    const { d, t } = hit([ox, oy, oz], [dx, dy, dz]);
+    if (t < 0) return null;
+    touched = t;
+    return [ox + dx * d, oy + dy * d, oz + dz * d];
+  }
+
+  /** Hacia dónde mira lo último que se tocó, [x, y, z] de largo 1, del lado de quien mira. */
+  function facing() {
     const { position: P, index } = model;
-    let best = Infinity;
+    const [a, b, c] = [0, 1, 2].map((k) => new Vector3(...P.subarray(index[touched * 3 + k] * 3, index[touched * 3 + k] * 3 + 3)));
+    const n = b.clone().sub(a).cross(c.clone().sub(a)).normalize();
+    if (n.dot(camera.position.clone().sub(a)) < 0) n.multiplyScalar(-1);
+    return [n.x, n.y, n.z];
+  }
+
+  /** ¿Se ve `point` desde `from`, sin nada en medio? */
+  function clear3d(from, point) {
+    const way = new Vector3(...point).sub(new Vector3(...from));
+    const far = way.length();
+    way.multiplyScalar(1 / far);
+    return hit(from, [way.x, way.y, way.z], far - Math.max(0.08, far * 0.004)).t < 0;
+  }
+
+  /** Lo primero que toca un rayo antes de `limit` metros: {d (a qué distancia), t (el triángulo, o -1)}. */
+  function hit([ox, oy, oz], [dx, dy, dz], limit = Infinity) {
+    const { position: P, index } = model;
+    let best = limit;
+    let found = -1;
     for (let t = 0; t < index.length; t += 3) {
       const [a, b, c] = [index[t] * 3, index[t + 1] * 3, index[t + 2] * 3];
       const [ax, ay, az] = [P[a], P[a + 1], P[a + 2]];
@@ -124,9 +212,9 @@ export function createModelView(box, { onPick, onMove }) {
       const v = (dx * qx + dy * qy + dz * qz) / det;
       if (v < 0 || u + v > 1) continue;
       const d = (vx * qx + vy * qy + vz * qz) / det;
-      if (d > 0 && d < best) best = d;
+      if (d > 0 && d < best) [best, found] = [d, t / 3];
     }
-    return best < Infinity ? [ox + dx * best, oy + dy * best, oz + dz * best] : null;
+    return { d: best, t: found };
   }
 
   /** La celda del modelo que se ve en ese punto de la pantalla. */
@@ -231,7 +319,7 @@ export function createModelView(box, { onPick, onMove }) {
           uniforms: {
             map: { value: textures[part.image] ?? null }, over: { value: overTexture }, textured: { value: part.textured ? 1 : 0 },
             tint: { value: { x: r, y: g, z: b, w: 0, isVector4: true } }, box: { value: { x: box4[0], y: box4[1], z: box4[2], w: box4[3], isVector4: true } },
-            span: { value: span }, cap: { value: null }, capBox: { value: { x: 0, y: 0, z: 1, w: 1, isVector4: true } }, capScale: { value: new Vector3() },
+            span: { value: span }, cap: { value: null }, capBox: { value: { x: 0, y: 0, z: 1, w: 1, isVector4: true } }, capScale: { value: new Vector3() }, ...looks,
           },
         });
         material.userData = { color: c };
@@ -242,7 +330,83 @@ export function createModelView(box, { onPick, onMove }) {
         world.add(mesh);
       }
     }
+    stale = Boolean(shade);
     tint(true);
+  }
+
+  /** Cómo se ve: "photo", "shape" o "heights", con las alturas de los colores y cada cuánto va una curva (m). */
+  function setLook(name, { low = 0, high = 1, every = 1 } = {}) {
+    looks.look.value = { photo: 0, shape: 1, heights: 2 }[name];
+    looks.heights.value.set(low, high, every);
+    draw();
+  }
+
+  /** Pone el sol en `at` ({x, y, z}), con su sombra, y dibuja por dónde pasa ese día ([{x, y, z}, ...]). Con null lo quita. */
+  function setSun(at, path = []) {
+    heaven.clear();
+    looks.sun.value.set(at?.x ?? 0, at?.y ?? 0, at?.z ?? 0);
+    stale = Boolean(at);
+    if (at) {
+      const far = 0.46 * Math.hypot(model.size[0], model.size[1]);
+      const place = (s) => [s.x * far, s.y * far, s.z * far + model.size[2] * 0.3];
+      const list = path.flatMap((s, i) => (i ? [...place(path[i - 1]), ...place(s)] : []));
+      const geometry = new LineSegmentsGeometry();
+      geometry.setPositions(list);
+      const material = new LineMaterial({ color: "#ffb020", linewidth: 2.5, transparent: true, opacity: 0.8 });
+      material.resolution = new Vector2(box.clientWidth, box.clientHeight);
+      const line = new LineSegments2(geometry, material);
+      line.frustumCulled = false;
+      disc ??= new Sprite(new SpriteMaterial({ map: glow(), transparent: true, depthWrite: false }));
+      disc.position.set(...place(at));
+      disc.scale.set(far * 0.16, far * 0.16, 1);
+      heaven.add(line, disc);
+    }
+    draw();
+  }
+
+  function glow() {
+    const picture = document.createElement("canvas");
+    picture.width = picture.height = 128;
+    const to = picture.getContext("2d");
+    const light = to.createRadialGradient(64, 64, 0, 64, 64, 64);
+    for (const [at, color] of [[0, "#fff7d6"], [0.3, "#ffd45e"], [0.36, "rgba(255, 196, 64, 0.55)"], [1, "rgba(255, 176, 32, 0)"]]) light.addColorStop(at, color);
+    to.fillStyle = light;
+    to.fillRect(0, 0, 128, 128);
+    return new CanvasTexture(picture);
+  }
+
+  /** Dibuja el modelo como lo ve el sol, para saber qué queda en sombra. */
+  function lookFromSun() {
+    stale = false;
+    const side = Math.min(renderer.capabilities.maxTextureSize, matchMedia("(max-width: 760px)").matches ? 2048 : 4096);
+    shade ??= new WebGLRenderTarget(side, side, { minFilter: NEAREST, magFilter: NEAREST });
+    deep ??= new ShaderMaterial({ ...DEEP, side: DoubleSide });
+    const [w, h, tall] = model.size;
+    const to = looks.sun.value;
+    const reach = Math.hypot(w, h, tall);
+    const eye = new PerspectiveCamera();
+    eye.up.set(0, Math.abs(to.z) > 0.99 ? 1 : 0, Math.abs(to.z) > 0.99 ? 0 : 1);
+    eye.position.set(to.x * reach, to.y * reach, tall / 2 + to.z * reach);
+    eye.lookAt(new Vector3(0, 0, tall / 2));
+    eye.updateMatrixWorld();
+    const seen = [-1, 1].flatMap((i) => [-1, 1].flatMap((j) => [0, 1].map((k) => new Vector3((i * w) / 2, (j * h) / 2, k * tall).applyMatrix4(eye.matrixWorldInverse))));
+    const ends = (pick) => [Math.min(...seen.map(pick)) - 0.2, Math.max(...seen.map(pick)) + 0.2];
+    const [[x0, x1], [y0, y1], [z0, z1]] = [ends((q) => q.x), ends((q) => q.y), ends((q) => q.z)];
+    eye.projectionMatrix.makeOrthographic(x0, x1, y1, y0, -z1, -z0);
+    eye.projectionMatrixInverse.copy(eye.projectionMatrix).invert();
+    looks.sunView.value = eye.projectionMatrix.clone().multiply(eye.matrixWorldInverse);
+    looks.seen.value = null;
+    looks.grain.value = 1 / side;
+    lines.visible = heaven.visible = false;
+    scene.overrideMaterial = deep;
+    renderer.setClearColor(0xffffff, 1);
+    renderer.setRenderTarget(shade);
+    renderer.render(scene, eye);
+    renderer.setRenderTarget(null);
+    renderer.setClearColor(0x000000, 0);
+    scene.overrideMaterial = null;
+    lines.visible = heaven.visible = true;
+    looks.seen.value = shade.texture;
   }
 
   function tint(on, only = null) {
@@ -309,7 +473,11 @@ export function createModelView(box, { onPick, onMove }) {
         u.capScale.value.set(cap.step, cap.low, 0);
       }
     }
-    lines.visible = false;
+    // En la ortofoto van las fotos, sin el sol ni las alturas.
+    const [was, sun] = [looks.look.value, looks.sun.value.clone()];
+    looks.look.value = 0;
+    looks.sun.value.set(0, 0, 0);
+    lines.visible = heaven.visible = false;
     const ratio = renderer.getPixelRatio();
     renderer.setPixelRatio(1);
     try {
@@ -332,7 +500,9 @@ export function createModelView(box, { onPick, onMove }) {
         u.capScale.value.set(0, 0, 0);
       }
       cap?.texture.dispose();
-      lines.visible = true;
+      looks.look.value = was;
+      looks.sun.value.copy(sun);
+      lines.visible = heaven.visible = true;
       renderer.setPixelRatio(ratio);
       resize();
     }
@@ -440,6 +610,7 @@ export function createModelView(box, { onPick, onMove }) {
 
   /** Lo que se ve ahora, como imagen. */
   function snapshot() {
+    if (stale) lookFromSun();
     renderer.render(scene, camera);
     const copy = document.createElement("canvas");
     copy.width = canvas.width;
@@ -448,5 +619,5 @@ export function createModelView(box, { onPick, onMove }) {
     return copy;
   }
 
-  return { show, paint, tint, drape, lay, ortho, ring, loop, strokes, clearLines: () => (lines.clear(), draw()), fromAbove, fromSide, project, heightAt, snapshot, resize };
+  return { show, paint, tint, setLook, setSun, facing, clear: clear3d, drape, lay, ortho, ring, loop, strokes, clearLines: () => (lines.clear(), draw()), fromAbove, fromSide, project, heightAt, snapshot, resize };
 }

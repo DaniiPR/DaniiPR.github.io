@@ -1,5 +1,5 @@
 // La nube ligera de las fotos alineadas: los puntos con su color, dónde estaba el dron en cada foto y los blancos.
-import { BufferAttribute, BufferGeometry, Color, LineBasicMaterial, LineSegments, OrbitControls, PerspectiveCamera, Points, PointsMaterial, Scene, Vector3, WebGLRenderer } from "./vendor/three-lite.js?v=188";
+import { BufferAttribute, BufferGeometry, Color, LineBasicMaterial, LineSegments, OrbitControls, PerspectiveCamera, Points, PointsMaterial, Scene, Vector3, WebGLRenderer } from "./vendor/three-lite.js?v=20261229d";
 
 const DRONE = "#4da3ff";
 /** Las cámaras que no decían dónde estaban. */

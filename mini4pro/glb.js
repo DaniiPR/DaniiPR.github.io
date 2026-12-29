@@ -62,9 +62,12 @@ function nodeMatrix(node) {
   ];
 }
 
+/** El objeto con los tubos del techo, que va aparte de la malla: así el techo queda plano, y no se toman por una loma. */
+export const TUBES = "Tubos";
+
 /**
  * Todos los triángulos en un solo marco: x al este, y al norte, z hacia arriba, en metros desde `origin`.
- * En el GLB de Metashape el norte es -Z y arriba es +Y.
+ * En el GLB de Metashape el norte es -Z y arriba es +Y. `pipes`: los tubos del techo, si el modelo los trae (ver `writeGlb`).
  */
 export function readModel(buffer) {
   const glb = readGlb(buffer);
@@ -83,12 +86,14 @@ export function readModel(buffer) {
         const material = json.materials?.[p.material];
         const texture = material?.pbrMetallicRoughness?.baseColorTexture ?? material?.emissiveTexture;
         const image = texture ? (json.textures[texture.index].source ?? null) : null;
-        parts.push({ local, m, index, uv: uv instanceof Float32Array ? uv : null, material: p.material ?? null, image });
+        const tube = json.meshes[node.mesh].name === TUBES;
+        parts.push({ local, m, index, uv: uv instanceof Float32Array ? uv : null, material: p.material ?? null, image, tube });
       }
     }
     for (const c of node.children || []) walk(c, m);
   };
   for (const i of json.scenes?.[json.scene || 0]?.nodes ?? json.nodes.map((_, k) => k)) walk(i, IDENTITY);
+  parts.sort((a, b) => a.tube - b.tube);
   const vertices = parts.reduce((s, p) => s + p.local.length / 3, 0);
   const triangles = parts.reduce((s, p) => s + Math.floor(p.index.length / 3), 0);
   if (!triangles) throw new Error("El GLB no tiene triángulos: es una nube de puntos o está vacío. Hace falta una malla.");
@@ -125,7 +130,26 @@ export function readModel(buffer) {
     delete p.index;
   }
   const size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
-  return { glb, parts: parts.map(({ uv: u, m, ...p }) => ({ ...p, textured: Boolean(u) && p.image !== null })), position, index, uv, origin, size, vertices, triangles };
+  const listed = json.scenes?.[json.scene || 0]?.extras?.pipes ?? [];
+  const pipes = listed.map((pipe) => ({ ...pipe, points: pipe.points.map((q) => q.map((c, k) => c - origin[k])) }));
+  return { glb, parts: parts.map(({ uv: u, m, ...p }) => ({ ...p, textured: Boolean(u) && p.image !== null })), position, index, uv, origin, size, vertices, triangles, pipes };
+}
+
+/** El modelo sin los tubos (sus vértices se quedan, pero ningún triángulo los usa), y los tubos aparte, para `rejoined`. */
+export function withoutTubes(model) {
+  const { parts, index } = model;
+  const k = parts.findIndex((p) => p.tube);
+  if (k < 0) return { bare: model, tubes: null };
+  const triangles = parts[k].firstTriangle;
+  const corners = ({ firstTriangle, triangles: n }) => index.subarray(firstTriangle * 3, (firstTriangle + n) * 3);
+  return { bare: { ...model, parts: parts.slice(0, k), index: index.subarray(0, triangles * 3), triangles }, tubes: parts.slice(k).map((part) => ({ part, corners: corners(part) })) };
+}
+
+/** El modelo de `withoutTubes`, aunque ya haya cambiado, con sus tubos de vuelta: {model, groups}, lo que se le añade a los de `writeGlb`. */
+export function rejoined(model, tubes) {
+  if (!tubes) return { model, groups: [] };
+  const n = model.parts.length;
+  return { model: { ...model, parts: [...model.parts, ...tubes.map((t) => t.part)] }, groups: [{ name: TUBES, corners: tubes.map((t, i) => [n + i, t.corners]) }] };
 }
 
 /** Los bytes de una imagen del GLB, para abrirla con createImageBitmap. */
@@ -140,6 +164,9 @@ export function imageBlob({ json, bin }, i) {
  * Escribe un GLB con una malla por objeto. Cada una lleva sus propios vértices: Solar Designer mide la caja de cada malla
  * con todos los suyos. `groups`: [{ name, triangles: Uint32Array de números de triángulo }]. `extra` cambia los índices de un
  * grupo ya reducido: { index: Uint32Array de vértices, part }.
+ *
+ * Los tubos del techo (`model.pipes`) van en `extras.pipes` de la escena: [{points: [[este, norte, alto], ...], diameter, clearance, length}],
+ * en metros y en las coordenadas del modelo. Los puntos son del techo justo debajo del eje; `clearance`, lo que queda libre debajo del tubo.
  */
 export function writeGlb(model, groups) {
   const { glb, parts, position, index, uv, origin } = model;
@@ -212,10 +239,11 @@ export function writeGlb(model, groups) {
     meshes.push({ name: g.name, primitives });
     nodes.push({ name: g.name, mesh: meshes.length - 1, translation: [origin[0], origin[2], -origin[1]] });
   }
+  const pipes = (model.pipes ?? []).map((pipe) => ({ ...pipe, points: pipe.points.map((q) => q.map((c, k) => Number((c + origin[k]).toFixed(4)))) }));
   const json = {
     asset: { version: "2.0", generator: "Mini 4 Pro · Modelo 3D" },
     scene: 0,
-    scenes: [{ nodes: nodes.map((_, i) => i) }],
+    scenes: [{ nodes: nodes.map((_, i) => i), ...(pipes.length ? { extras: { pipes } } : {}) }],
     nodes,
     meshes,
     materials,

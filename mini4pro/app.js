@@ -136,7 +136,7 @@ import { createFaaSource } from "./faa-source.js?v=20261226a";
 import { createFaaLayer } from "./faa-layer.js?v=20261226a";
 import { createControlPoints } from "./control-points.js?v=20261227g";
 import { createRoofJob } from "./roof-ui.js?v=20261228d";
-import { keepOffline } from "./keep.js?v=20261228d";
+import { keepOffline } from "./keep.js?v=20261229d";
 
 const $ = (id) => document.getElementById(id);
 const STATE_KEY = "mini4pro.state.v1";
@@ -5754,7 +5754,7 @@ async function setPreviewView(view) {
   }
   if (preview.view3d) return preview.view3d.setMode(view);
   try {
-    const [{ createView3d }, { nearby }] = await Promise.all([import("./view3d.js?v=20261228c"), import("./lidar-source.js?v=20261228d")]);
+    const [{ createView3d }, { nearby }] = await Promise.all([import("./view3d.js?v=20261229d"), import("./lidar-source.js?v=20261228d")]);
     // Mientras cargaba se pudo cerrar la vista previa o volver al mapa.
     if (!preview.timeline || preview.view === "map" || preview.view3d) return;
     const layer = map.hasLayer(baseLayers.esri) ? baseLayers.esri : baseLayers.bing;

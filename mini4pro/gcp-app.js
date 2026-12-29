@@ -31,8 +31,9 @@ import {
 } from "./gcp-photos.js?v=20261227g";
 import { CoordinateFile } from "./coordinate-file.js?v=20261227g";
 import { setupPrint } from "./gcp-print.js?v=20261227g";
+import { stepText } from "./model-steps.js?v=20261229d";
 import { createViewer } from "./gcp-viewer.js?v=20261227g";
-import { alignable, alignPhotos, camerasOf, isHidden, lookFor, missingTargets, placeTargets, possibleTargets, showSpots, toCamerasCsv, unplaced, whereIn } from "./gcp-align.js?v=20261227g";
+import { alignable, alignPhotos, camerasOf, isHidden, lookFor, missingTargets, placeTargets, possibleTargets, showSpots, toCamerasCsv, unplaced, whereIn } from "./gcp-align.js?v=20261229d";
 
 const LOCALE = "es-PR";
 const $ = (id) => document.getElementById(id);
@@ -952,8 +953,8 @@ $("align-button").addEventListener("click", async () => {
     setStep("step-align", `${text}…`);
   };
   try {
-    show("Buscando detalles en las fotos", 0);
-    state.aligning = alignPhotos(usable, { loose, onProgress: show });
+    show(stepText("detail"), 0);
+    state.aligning = alignPhotos(usable, { loose, onProgress: (step, part) => show(stepText(step), part) });
     update();
     const aligned = await state.aligning.promise;
     if (!aligned) return;
@@ -1004,7 +1005,7 @@ $("cloud-button").addEventListener("click", async () => {
   const { cloud, photos } = state.aligned;
   $("cloud-dialog").showModal();
   try {
-    const { createCloudView } = await import("./align-view.js?v=20261227e");
+    const { createCloudView } = await import("./align-view.js?v=20261229d");
     cloudView ??= createCloudView($("cloud-box"), $("cloud-labels"));
     const marks = [...judge().placed].map(([target, { place }]) => ({ name: `${target}`, at: place }));
     const cameras = [...photos.values()];
@@ -1021,7 +1022,7 @@ $("cloud-button").addEventListener("click", async () => {
 $("cloud-top").addEventListener("click", () => cloudView?.fromAbove());
 $("cloud-side").addEventListener("click", () => cloudView?.fromSide());
 $("cloud-save").addEventListener("click", async () => {
-  const { toPly } = await import("./align-view.js?v=20261227e");
+  const { toPly } = await import("./align-view.js?v=20261229d");
   download(toPly(state.aligned.cloud), "nube_ligera.ply", "application/octet-stream");
 });
 $("cameras-save").addEventListener("click", () => download(toCamerasCsv(camerasOf(state.aligned, state.photos)), "camaras.csv", "text/csv"));

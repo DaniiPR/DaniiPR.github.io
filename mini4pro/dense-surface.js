@@ -1,5 +1,5 @@
 // Un hilo que saca la superficie de un bloque del volumen y la aligera (lo usa dense-worker.js).
-import { evened, surfaceOf } from "./dense-mesh.js?v=20261229b";
+import { evened, surfaceOf } from "./dense-mesh.js?v=20261229d";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
 
 const work = new Int32Array(66 ** 3);

@@ -1,6 +1,6 @@
 // Aplica un retoque (mesh-tools.js) a un GLB, en otro hilo, y entrega el GLB completo, la copia ligera para el diseño y lo que tiene.
-import { readModel, writeGlb } from "./glb.js?v=20261227f";
-import { byPart, closeHoles, facts, imageBytes, imageSize, smoothed, withImages, withoutPieces } from "./mesh-tools.js?v=20261229b";
+import { readModel, rejoined, withoutTubes, writeGlb } from "./glb.js?v=20261229d";
+import { byPart, closeHoles, facts, imageBytes, imageSize, smoothed, withImages, withoutPieces } from "./mesh-tools.js?v=20261229d";
 import { buildBvh } from "./bvh.js?v=20261225a";
 import { openGpu } from "./bvh-gpu.js?v=20261227f";
 import { charts, colorsOf, daylight, matches, openness, scatter, skies } from "./unshade.js?v=20261227h";
@@ -190,15 +190,17 @@ const TOOLS = {
   },
 };
 
-/** Los GLB, el completo y el ligero. Cada malla se queda en las coordenadas que traía. */
-function write(model) {
+/** Los GLB, el completo y el ligero. Cada malla se queda en las coordenadas que traía, y los tubos del techo, como estaban. */
+function write(model, tubes) {
   const { origin } = model;
   if (Math.hypot(...origin) < 2000) {
     const position = Float32Array.from(model.position, (v, i) => v + origin[i % 3]);
-    model = { ...model, position, origin: [0, 0, 0] };
+    const pipes = model.pipes.map((pipe) => ({ ...pipe, points: pipe.points.map((q) => q.map((v, k) => v + origin[k])) }));
+    model = { ...model, position, pipes, origin: [0, 0, 0] };
   }
   const { parts, index, position } = model;
-  const blob = writeGlb(model, [{ name: "Modelo", corners: byPart(parts, index) }]);
+  const { model: whole, groups } = rejoined(model, tubes);
+  const blob = writeGlb(whole, [{ name: "Modelo", corners: byPart(parts, index) }, ...groups]);
   let liteBlob = blob;
   let liteTriangles = index.length / 3;
   if (liteTriangles > 300000) {
@@ -206,7 +208,7 @@ function write(model) {
     if (less.length > 1050000) less = lighter(index, position, 900000, 0.06);
     if (less.length && less.length < index.length) {
       liteTriangles = less.length / 3;
-      liteBlob = writeGlb(model, [{ name: "Modelo", corners: byPart(parts, less) }]);
+      liteBlob = writeGlb(whole, [{ name: "Modelo", corners: byPart(parts, less) }, ...groups]);
     }
   }
   return { blob, liteBlob, liteTriangles };
@@ -215,7 +217,8 @@ function write(model) {
 self.addEventListener("message", async ({ data: { file, tool, amount } }) => {
   try {
     await MeshoptSimplifier.ready;
-    const model = readModel(await file.arrayBuffer());
+    // Los retoques son para la malla: un tubo suelto se iría con los pedazos sueltos.
+    const { bare: model, tubes } = withoutTubes(readModel(await file.arrayBuffer()));
     if (!tool) return self.postMessage({ type: "done", facts: facts(model) });
     self.postMessage({ type: "progress", part: 0.2 });
     const { model: next, said, why } = await TOOLS[tool](model, amount, (part) => self.postMessage({ type: "progress", part: 0.1 + 0.6 * part }));
@@ -227,7 +230,7 @@ self.addEventListener("message", async ({ data: { file, tool, amount } }) => {
     const listed = sorted.map(([p, corners]) => ({ ...parts[p], firstTriangle: (at += corners.length / 3) - corners.length / 3, triangles: corners.length / 3 }));
     const all = new Uint32Array(index.length);
     sorted.reduce((to, [, corners]) => (all.set(corners, to), to + corners.length), 0);
-    self.postMessage({ type: "done", said, ...write(next), facts: facts({ glb, parts: listed, position, index: all, uv }) });
+    self.postMessage({ type: "done", said, ...write(next, tubes), facts: facts({ glb, parts: listed, position, index: all, uv }) });
   } catch (error) {
     console.error(error);
     self.postMessage({ type: "error", message: error instanceof RangeError ? "No alcanza la memoria para retocar esta malla." : error?.message || String(error) });

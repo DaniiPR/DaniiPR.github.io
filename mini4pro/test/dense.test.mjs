@@ -643,7 +643,7 @@ test("de la alineación pasan solo las fotos alineadas, cada una con su lente, y
   const aligned = { photos: new Map([[7, { pose, by: 2, lens: [1, 2, 3] }], [9, { pose, by: 2, lens: [4, 5, 6], loose: true }]]), cloud: { points: Float32Array.of(0, 0, 0, 1, 1, 1), start: [0, 2, 5], seenBy: [7, 9, 9, 8, 7] } };
   const job = denseJob(photos, aligned);
   assert.deepEqual(job.files, ["f7", "f9"]);
-  assert.deepEqual(job.cameras, [{ lens: [1, 2, 3], size: [2016, 1512], loose: false }, { lens: [4, 5, 6], size: [1920, 1080], loose: true }]);
+  assert.deepEqual(job.cameras, [{ lens: [1, 2, 3], size: [2016, 1512], by: 2, loose: false }, { lens: [4, 5, 6], size: [1920, 1080], by: 2, loose: true }]);
   assert.deepEqual([job.cloud.start, job.cloud.photo], [[0, 2, 4], [0, 1, 1, 0]]);
 });
 

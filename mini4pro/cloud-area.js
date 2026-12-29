@@ -1,6 +1,6 @@
 // La parte del vuelo que se vuelve modelo, escogida sobre la nube de puntos de la alineación: todo, una caja que se puede girar o un
 // contorno marcado esquina por esquina. En metros: x al este, y al norte, z hacia arriba. Sin DOM ni Three, para poder probarla.
-import { within } from "./dense.js?v=20261227f";
+import { within } from "./dense.js?v=20261229d";
 
 export const EVERYTHING = Object.freeze({ kind: "all" });
 /** El lado más chico de una caja (m). */

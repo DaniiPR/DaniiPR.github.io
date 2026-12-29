@@ -19,49 +19,94 @@ export function neighbours(index) {
 }
 
 /**
- * Parte los lados que `long(a, b)` diga ([x, y, z] de cada punta) hasta que no quede ninguno, sin abrir rendijas: el de al lado se parte
- * igual. En un techo liso los triángulos son grandes, y cada uno lleva una sola foto: debajo de una palma no hay foto que lo vea
- * entero sin hojas.
+ * Parte los lados de más de `over` metros que `long(a, b)` diga ([x, y, z] de cada punta) hasta que no quede ninguno, sin abrir
+ * rendijas: el de al lado se parte igual. En un techo liso los triángulos son grandes, y cada uno lleva una sola foto: debajo de una
+ * palma no hay foto que lo vea entero sin hojas.
  */
-export function finer({ position, index }, long, rounds = 5) {
-  const place = Array.from(position);
+export function finer({ position, index }, long, { over = 0, rounds = 5 } = {}) {
+  let place = Float64Array.from(position);
+  let count = position.length / 3;
   let now = index;
+  // Los que salieron de partir otro. A los demás ya se les miraron los tres lados: no cambian más.
+  let fresh = null;
   const at = (v) => [place[v * 3], place[v * 3 + 1], place[v * 3 + 2]];
   for (let r = 0; r < rounds; r += 1) {
     const cut = new Map();
-    const middle = (a, b) => {
-      const key = a < b ? a * 4294967296 + b : b * 4294967296 + a;
-      let v = cut.get(key);
-      if (v === undefined) {
-        const [p, q] = a < b ? [at(a), at(b)] : [at(b), at(a)];
-        v = -1;
-        if (long(p, q)) {
-          v = place.length / 3;
-          place.push((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2);
-        }
-        cut.set(key, v);
+    const middle = (from, to) => {
+      const [a, b] = [Math.min(from, to), Math.max(from, to)];
+      const x = place[a * 3] - place[b * 3];
+      const y = place[a * 3 + 1] - place[b * 3 + 1];
+      const z = place[a * 3 + 2] - place[b * 3 + 2];
+      if (x * x + y * y + z * z < 0.99 * over * over || Math.hypot(x, y, z) <= over) return -1;
+      const key = a * 4294967296 + b;
+      const known = cut.get(key);
+      if (known !== undefined) return known;
+      const [p, q] = [at(a), at(b)];
+      const v = long(p, q) ? count : -1;
+      cut.set(key, v);
+      if (v < 0) return v;
+      if (count * 3 + 3 > place.length) {
+        const more = new Float64Array(place.length * 2);
+        more.set(place);
+        place = more;
       }
+      for (let k = 0; k < 3; k += 1) place[count * 3 + k] = (p[k] + q[k]) / 2;
+      count += 1;
       return v;
     };
-    const next = [];
-    const before = place.length;
+    const before = count;
+    let next = new Uint32Array(Math.ceil(now.length / 3) * 4 + 12);
+    let made = new Uint8Array(next.length / 3);
+    let n = 0;
+    const add = (a, b, c, isNew) => {
+      made[n / 3] = isNew;
+      next[n] = a;
+      next[n + 1] = b;
+      next[n + 2] = c;
+      n += 3;
+    };
     for (let e = 0; e < now.length; e += 3) {
-      let [a, b, c] = [now[e], now[e + 1], now[e + 2]];
-      let [ab, bc, ca] = [middle(a, b), middle(b, c), middle(c, a)];
+      if (n + 12 > next.length) {
+        const [more, also] = [new Uint32Array(next.length * 2), new Uint8Array((next.length * 2) / 3)];
+        more.set(next);
+        also.set(made);
+        [next, made] = [more, also];
+      }
+      let a = now[e];
+      let b = now[e + 1];
+      let c = now[e + 2];
+      if (fresh && !fresh[e / 3]) {
+        add(a, b, c, 0);
+        continue;
+      }
+      let ab = middle(a, b);
+      let bc = middle(b, c);
+      let ca = middle(c, a);
       const cuts = (ab >= 0) + (bc >= 0) + (ca >= 0);
-      if (!cuts) next.push(a, b, c);
-      else if (cuts === 3) next.push(a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca);
-      else {
+      if (!cuts) add(a, b, c, 0);
+      else if (cuts === 3) {
+        add(a, ab, ca, 1);
+        add(ab, b, bc, 1);
+        add(ca, bc, c, 1);
+        add(ab, bc, ca, 1);
+      } else {
         // Se gira hasta que el lado partido (o el entero, si son dos) quede entre a y b.
         while (cuts === 1 ? ab < 0 : ab >= 0) [a, b, c, ab, bc, ca] = [b, c, a, bc, ca, ab];
-        if (cuts === 1) next.push(a, ab, c, ab, b, c);
-        else next.push(a, b, bc, a, bc, ca, ca, bc, c);
+        if (cuts === 1) {
+          add(a, ab, c, 1);
+          add(ab, b, c, 1);
+        } else {
+          add(a, b, bc, 1);
+          add(a, bc, ca, 1);
+          add(ca, bc, c, 1);
+        }
       }
     }
-    now = next;
-    if (place.length === before) break;
+    now = next.subarray(0, n);
+    fresh = made;
+    if (count === before) break;
   }
-  return { position: Float32Array.from(place), index: Uint32Array.from(now) };
+  return { position: Float32Array.from(place.subarray(0, count * 3)), index: Uint32Array.from(now) };
 }
 
 /** La dirección de cada triángulo sin los bultitos (promedio de sus vecinos), para escoger la foto. xyz_, de a 4. */
@@ -304,15 +349,18 @@ export function hiddenColors(colors, index, label, rounds = 80) {
   });
   const n = used.size;
   let now = new Float32Array(n * 4);
+  let next = new Float32Array(n * 4);
   const fixed = new Uint8Array(n);
   for (const [v, i] of used) if (colors[v * 4 + 3] > 1e-9) {
     for (let k = 0; k < 3; k += 1) now[i * 4 + k] = colors[v * 4 + k] / colors[v * 4 + 3];
     now[i * 4 + 3] = fixed[i] = 1;
   }
   for (let r = 0; r < rounds; r += 1) {
-    const next = new Float32Array(n * 4);
+    next.fill(0);
     for (let c = 0; c < corner.length; c += 3) {
-      const [a, b, d] = [corner[c] * 4, corner[c + 1] * 4, corner[c + 2] * 4];
+      const a = corner[c] * 4;
+      const b = corner[c + 1] * 4;
+      const d = corner[c + 2] * 4;
       for (let k = 0; k < 4; k += 1) {
         next[a + k] += now[b + k] + now[d + k];
         next[b + k] += now[a + k] + now[d + k];
@@ -321,10 +369,10 @@ export function hiddenColors(colors, index, label, rounds = 80) {
     }
     for (let i = 0; i < n; i += 1) {
       const w = next[i * 4 + 3];
-      if (fixed[i]) next.set(now.subarray(i * 4, i * 4 + 4), i * 4);
-      else if (w > 0) for (let k = 0; k < 4; k += 1) next[i * 4 + k] /= w;
+      if (fixed[i]) for (let k = i * 4; k < i * 4 + 4; k += 1) next[k] = now[k];
+      else if (w > 0) for (let k = i * 4; k < i * 4 + 4; k += 1) next[k] /= w;
     }
-    now = next;
+    [now, next] = [next, now];
   }
   hidden.forEach((t, i) => {
     let word = 0;
@@ -419,25 +467,32 @@ export function layout({ index, near, label, project, colors = null }, side, mos
   const spot = [];
   const lists = new Map();
   const out = new Uint32Array(index.length);
-  let made = new Map();
-  const put = (v, a, b, key, from = 0, x = 0, y = 0) => {
-    let i = made.get(key);
-    if (i === undefined) {
+  // Las copias de cada vértice, una por pedazo: `latest` es la última y `before`, la anterior a cada una.
+  let count = 0;
+  for (let e = 0; e < index.length; e += 1) count = Math.max(count, index[e] + 1);
+  const latest = new Int32Array(count).fill(-1);
+  const before = [];
+  const owner = [];
+  const put = (v, a, b, piece, from = 0, x = 0, y = 0) => {
+    let i = latest[v];
+    while (i >= 0 && owner[i] !== piece) i = before[i];
+    if (i < 0) {
       i = vertex.length;
       vertex.push(v);
       uv.push(a, b);
       photo.push(from);
       spot.push(a * side, b * tall, x, y);
-      made.set(key, i);
+      owner.push(piece);
+      before.push(latest[v]);
+      latest[v] = i;
     }
     return i;
   };
-  const total = Math.max(1, boxes.length);
   for (let e = 0; e < index.length; e += 1) {
     const c = chart[Math.floor(e / 3)];
     if (c < 0) continue;
     const b = boxes[c];
-    out[e] = put(index[e], (spots[c][0] + PAD + (at[e * 2] - b.x0) * scale) / side, (spots[c][1] + PAD + (at[e * 2 + 1] - b.y0) * scale) / tall, index[e] * total + c, b.photo + 1, at[e * 2], at[e * 2 + 1]);
+    out[e] = put(index[e], (spots[c][0] + PAD + (at[e * 2] - b.x0) * scale) / side, (spots[c][1] + PAD + (at[e * 2 + 1] - b.y0) * scale) / tall, c, b.photo + 1, at[e * 2], at[e * 2 + 1]);
     if (!lists.has(b.photo)) lists.set(b.photo, []);
     lists.get(b.photo).push(out[e]);
   }
@@ -450,12 +505,11 @@ export function layout({ index, near, label, project, colors = null }, side, mos
       palette.data.set([(color >> 16) & 255, (color >> 8) & 255, color & 255], at);
     }
   }
-  made = new Map();
   for (let t = 0; t < n; t += 1) {
     if (chart[t] >= 0) continue;
     const i = shades.get(colors ? colors[t] : 0x808080);
     const [a, b] = [(px + ((i % across) + 0.5) * DAB) / side, (py + (Math.floor(i / across) + 0.5) * DAB) / tall];
-    for (let e = t * 3; e < t * 3 + 3; e += 1) out[e] = put(index[e], a, b, index[e] * shades.size + i);
+    for (let e = t * 3; e < t * 3 + 3; e += 1) out[e] = put(index[e], a, b, boxes.length + i);
   }
   return { vertex: Uint32Array.from(vertex), uv: Float32Array.from(uv), index: out, photo: Uint32Array.from(photo), spots: Float32Array.from(spot), lists, palette, scale, size: [side, tall], charts: boxes.length };
 }

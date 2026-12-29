@@ -11,7 +11,7 @@ const WORK_WIDTH = 1700;
 
 /** Abre la tarjeta gráfica en un hilo suyo, para que la usen todos: {ready (si hay tarjeta), plug() (un puerto más), stop()}. */
 function openCard() {
-  const server = new Worker(new URL("./align-card.js?v=20261227e", import.meta.url), { type: "module" });
+  const server = new Worker(new URL("./align-card.js?v=20261229d", import.meta.url), { type: "module" });
   const broken = new Promise((ok) => {
     server.onerror = (event) => {
       event.preventDefault();
@@ -120,7 +120,7 @@ export function unplaced(photos) {
 export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, threads = null } = {}) {
   // Ubicar las que no traen GPS se lleva como la mitad del tiempo.
   const share = loose.length ? photos.length / (photos.length + 1.5 * loose.length) : 1;
-  const onProgress = (text, part) => tell(text, part * share);
+  const onProgress = (step, part, what) => tell(step, part * share, what);
   const largest = Math.max(...photos.map((p) => (p.camera.width * p.camera.height) / 1e6));
   const memory = ((navigator.deviceMemory || 4) * 1000) / 2;
   const crew = createCrew(threads ?? Math.max(1, Math.min((navigator.hardwareConcurrency || 4) - 1, Math.floor(memory / (largest * 9.5 + 150)))), openCard());
@@ -157,7 +157,7 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
       (result, i) => {
         seen[i] = result;
         done += 1;
-        onProgress("Buscando detalles en las fotos", 0.4 * (done / list.length));
+        onProgress("detail", 0.4 * (done / list.length), { read: i });
       },
     );
     if (crew.stopped) return null;
@@ -204,11 +204,11 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
     const matches = [];
     await compare(found, pairsOf(some, places, { ground: reach.ground }), reach, (r, part) => {
       if (trusted(r)) matches.push({ a: r.a, b: r.b, list: r.list });
-      onProgress("Comparando unas fotos con otras", 0.4 + 0.35 * part);
+      onProgress("match", 0.4 + 0.35 * part, trusted(r) ? { pair: [good[r.a], good[r.b]] } : undefined);
     });
     if (crew.stopped) return null;
     if (matches.length < good.length / 2) throw new Error("Las fotos casi no se repiten entre sí: hace falta que una cubra buena parte de la otra.");
-    const out = await crew.one({ task: "arrange", threads: helping, photos: some, seen: found.map(({ count, x, y }) => ({ count, x, y })), pairs: matches, model }, (part) => onProgress("Ajustando todas a la vez", 0.75 + 0.25 * part));
+    const out = await crew.one({ task: "arrange", threads: helping, photos: some, seen: found.map(({ count, x, y }) => ({ count, x, y })), pairs: matches, model }, (part) => onProgress("adjust", 0.75 + 0.25 * part));
     if (crew.stopped) return null;
     const alone = { out, seen: found, owners: good.map((i) => ({ id: photos[i].id, by: list[i].by })) };
     const { out: made, seen: all, owners } = (loose.length && (await addLoose(alone, { some, matches, model, compare }))) || alone;
@@ -236,7 +236,7 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
 
   /** Ubica las fotos sin GPS y ajusta todas juntas otra vez. Da null si ninguna se pudo ubicar. */
   async function addLoose({ out, seen, owners }, { some, matches, model, compare }) {
-    const say = (text, part) => tell(text, share + (1 - share) * part);
+    const say = (step, part) => tell(step, share + (1 - share) * part);
     const [width, height] = [loose[0].info.width, loose[0].info.height];
     const by = Math.max(1, Math.floor(width / WORK_WIDTH));
     const [w, h] = [Math.floor(width / by), Math.floor(height / by)];
@@ -250,7 +250,7 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
         (result, k) => {
           spots[which[k]] = result;
           done += 1;
-          say("Ubicando las capturas sin GPS", 0.55 * (done / loose.length));
+          say("locate", 0.55 * (done / loose.length));
         },
       );
     // Unas pocas primero, con todas las inclinaciones. En un video la cámara casi no cambia: a las demás les basta la de la más cercana.
@@ -276,11 +276,11 @@ export function alignPhotos(photos, { loose = [], onProgress: tell = () => {}, t
     const more = [];
     await compare(all, pairs, reach, (r, part) => {
       if (trusted(r)) more.push({ a: r.a, b: r.b, list: r.list });
-      say("Comparando las capturas con las fotos", 0.55 + 0.25 * part);
+      say("relate", 0.55 + 0.25 * part);
     });
     if (crew.stopped) return null;
     const job = { task: "arrange", threads: helping, photos: photosNow, seen: all.map(({ count, x, y }) => ({ count, x, y })), pairs: [...matches, ...more], model, lenses: [out.lenses[0], lens] };
-    const end = await crew.one(job, (part) => say("Ajustando todas a la vez", 0.8 + 0.2 * part));
+    const end = await crew.one(job, (part) => say("again", 0.8 + 0.2 * part));
     if (crew.stopped) return null;
     // Las capturas no pueden dañar lo que ya estaba bien.
     const joined = (o) => o.joined.subarray(0, seen.length).reduce((s, v) => s + v, 0);

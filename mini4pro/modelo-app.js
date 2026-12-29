@@ -1,16 +1,21 @@
 // La página de la sombra del techo: abre un GLB o lo hace con las fotos (photos-model.js), entero o solo la casa; deja escoger los techos, calcula qué les da sombra en el año y da el modelo
 // partido en objetos. El trabajo pesado está en modelo-worker.js y el dibujo en modelo-view.js.
-import { EVERYTHING, firstBox, outlineOf, squareMetres } from "./cloud-area.js?v=20261227f";
+import { EVERYTHING, firstBox, outlineOf, squareMetres } from "./cloud-area.js?v=20261229d";
 import { metresPerDegree } from "./geodesy.js?v=20261227g";
-import { MOST, lengthFrom, sizedAgain, sizedGlb, sizedTops } from "./model-size.js?v=20261229a";
+import { drawSteps, stepClock, stepText, stepsLeft, timeText } from "./model-steps.js?v=20261229d";
+import { MOST, lengthFrom, sizedAgain, sizedGlb, sizedTops } from "./model-size.js?v=20261229d";
 import { areaOf3d, crossed, lineOf } from "./roof-measure.js?v=20261227g";
-import { areaText, depthText, lengthText, noDrain, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261227k";
-import { fallOf, spans } from "./roof-relief.js?v=20261227k";
-import { createModelView } from "./modelo-view.js?v=20261227h";
+import { areaText, depthText, lengthText, noDrain, pipeTags, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261229d";
+import { fallOf, spans } from "./roof-relief.js?v=20261229d";
+import { createMakingView } from "./making-view.js?v=20261229d";
+import { createPointPanel } from "./point-panel.js?v=20261229d";
+import { placeFor } from "./sun-clock.js?v=20261229d";
+import { createSunPanel, hoursColors } from "./sun-panel.js?v=20261229d";
+import { createModelView } from "./modelo-view.js?v=20261229d";
 import { droppedFiles } from "./dropped.js?v=20261226j";
 import { folderOf, foldersOf, inOrder } from "./photo-folders.js?v=20261226j";
-import { TOOLS, factsText, retouch } from "./retouch.js?v=20261229b";
-import { MONTHS } from "./shade.js?v=20261227f";
+import { TOOLS, factsText, retouch } from "./retouch.js?v=20261229d";
+import { MONTHS } from "./shade.js?v=20261229d";
 
 const $ = (id) => document.getElementById(id);
 const COLORS = ["#ff7a3c", "#35c46a", "#a06bff", "#e552e5", "#27c9c9", "#ff5a6e", "#b98a3a", "#8fbf3f"];
@@ -22,6 +27,8 @@ const EDGE = "#ff3b30";
 const HIDDEN = "#ffb3ae";
 const AREA = "#7fd4ff";
 const GEAR = "#ffb020";
+const SPOT = "#ffcd44";
+const PIPE = "#d08bff";
 const CURVE = "#ffd9a0";
 const SHORE = "#0a4fd0";
 const DRAIN = "#00e5ff";
@@ -38,7 +45,7 @@ let view = null;
 let opened = null;
 let chosen = new Set();
 let result = null;
-/** Los contornos de los techos marcados, con su relieve y su agua: {areas, buildings, relief, contours, water, shores, under, dxf}. */
+/** Los contornos de los techos marcados, con su relieve, su agua y sus tubos: {areas, buildings, relief, contours, water, shores, pipes, under, dxf}. */
 let outlines = null;
 /** Lo que se ve de ellos: "edges", "relief" o "water". */
 let mode = "edges";
@@ -63,6 +70,15 @@ let saidBefore = "";
 let zone = null;
 /** El dibujo de esa nube. */
 let picker = null;
+/** Cómo se ve el modelo: "photo", "shape" o "heights". El sol a cualquier hora, y las fotos de un punto. */
+let look = "photo";
+let sunny = null;
+let shots = null;
+/** Se están viendo las fotos de un punto: {at ([x, y, z] o null), normal}. */
+let spot = null;
+/** Mientras se hace un modelo: su reloj (de model-steps.js), el paso en que acaba, y el dibujo de lo que va saliendo. */
+let clock = null;
+let [until, ticking, scene] = ["open", 0, null];
 /** El modelo que se abre es el mismo retocado, o el de antes: se mira desde el mismo sitio, para comparar. */
 let stay = false;
 /** Triángulos de la casa sola: los que deja Metashape en alta. */
@@ -97,6 +113,9 @@ function refresh() {
   $("folder-button").classList.toggle("outline", basket.length > 0);
   $("folder-button").hidden = away || !("webkitdirectory" in $("folder-file"));
   $("make-cancel").hidden = $("make-bar").hidden = !making;
+  $("steps").hidden = !clock;
+  $("making").hidden = !making;
+  $("how").hidden = !file?.steps || !opened || away;
   $("made").hidden = !file?.made || !opened || away;
   $("zone").hidden = $("cloud").hidden = !zone || Boolean(making);
   $("model-status").hidden = Boolean(zone);
@@ -111,7 +130,12 @@ function refresh() {
   $("retouch-undo").hidden = $("retouch-save").hidden = !file?.before;
   $("ortho-save").disabled = $("heights-save").disabled = $("outline-save").disabled = $("sheet-save").disabled = Boolean(busy);
   $("roof-tools").hidden = !outlines;
-  $("measure-button").hidden = Boolean(measuring);
+  $("actions").hidden = Boolean(measuring);
+  $("sun-box").hidden = !sunny?.open;
+  $("spot-box").hidden = !spot;
+  $("spot-button").hidden = !file?.again?.job?.files;
+  $("sun-button").setAttribute("aria-pressed", String(Boolean(sunny?.open)));
+  $("spot-button").setAttribute("aria-pressed", String(Boolean(spot)));
   $("measure").hidden = !measuring;
   $("measure-undo").disabled = $("measure-clear").disabled = !measuring?.points.length;
   $("save-model").disabled = Boolean(busy) || !result;
@@ -124,7 +148,7 @@ function refresh() {
 }
 
 function start() {
-  worker = new Worker("modelo-worker.js?v=20261227k", { type: "module" });
+  worker = new Worker("modelo-worker.js?v=20261229d", { type: "module" });
   worker.addEventListener("message", ({ data }) => handlers[data.type](data));
   worker.addEventListener("error", (e) => handlers.error({ during: busy, message: e.message || "La página no pudo cargar su cálculo. Recárgala." }));
 }
@@ -139,6 +163,16 @@ function open(next) {
   $("step-model").classList.remove("error");
   setBusy("open", "Abriendo " + file.name);
   worker.postMessage({ type: "open", file, tops: file.tops });
+}
+
+const tookOf = ({ steps }) => steps.reduce((s, q) => s + q.seconds, 0);
+
+/** Lo que tardó cada paso de este modelo, si salió de las fotos. */
+function showHow() {
+  if (!file.steps) return;
+  $("how-title").textContent = "Cómo se hizo, en " + timeText(tookOf(file));
+  $("how-about").textContent = file.about;
+  drawSteps($("how-steps"), file.steps);
 }
 
 // ---------- Los retoques de la malla ----------
@@ -180,8 +214,8 @@ async function applyTool() {
     const done = await retouch(from, tool, Number($("retouch-amount").value), (part) => setBusy("retouch", TOOLS[tool].name + " (" + Math.round(part * 100) + " %)"));
     setBusy(null);
     if (!done.blob) return toast(done.why || "No hay nada que cambiar con esa medida.");
-    const { made, sized, again, origin, tops, whole } = from;
-    reopen(Object.assign(new File([done.blob], from.name, { type: "model/gltf-binary" }), { made, sized, again, origin, tops, whole, facts: done.facts, before: from }), done.said);
+    const { made, only, about, steps, sized, again, origin, tops, whole } = from;
+    reopen(Object.assign(new File([done.blob], from.name, { type: "model/gltf-binary" }), { made, only, about, steps, sized, again, origin, tops, whole, facts: done.facts, before: from }), done.said);
   } catch (error) {
     console.error(error);
     handlers.error({ during: "retouch", message: error.message });
@@ -195,21 +229,33 @@ const handlers = {
   async opened(data) {
     opened = data;
     const [w, h] = data.size;
-    $("model-status").textContent = file.name + ": " + data.triangles.toLocaleString("en-US") + " triángulos, " + number(w, 0) + " × " + number(h, 0) + " m." + (file.made ? " " + file.made : "") + (sizeText() && " " + sizeText()) + (data.textured ? "" : " Sin textura: los árboles se reconocen peor.");
+    const about = () => ($("model-status").textContent = file.name + ": " + data.triangles.toLocaleString("en-US") + " triángulos, " + number(w, 0) + " × " + number(h, 0) + " m." + (file.made ? " " + file.made + (file.steps ? " en " + timeText(tookOf(file)) : "") + "." + file.only : "") + (sizeText() && " " + sizeText()) + (data.pipes.length ? " Trae aparte " + (data.pipes.length === 1 ? "un tubo" : data.pipes.length + " tubos") + " del techo." : "") + (data.textured ? "" : " Sin textura: los árboles se reconocen peor."));
+    about();
     $("drop").hidden = true;
     $("stage").hidden = false;
     $("model-button").textContent = "Otro GLB";
     $("tint-box").hidden = true;
     try {
       view ??= createModelView($("stage"), { onPick: pick, onMove: placeLabels });
+      sunny ??= createSunPanel({ $, view, place, roof: sunnyRoof, repaint: paintOver, changed: refresh });
+      shots ??= createPointPanel({ $, long, far: (m) => (feet ? Math.round(m / 0.3048) + " pies" : Math.round(m) + " m") });
+      if (spot) closeSpot();
       view.resize();
       await view.show(data, stay);
       if (!stay) setView("top");
       stay = false;
+      setLook(look);
     } catch (error) {
       console.error(error);
       return handlers.error({ during: "open", message: "Este navegador no pudo dibujar el modelo en 3D." });
     }
+    if (clock) {
+      clock.end();
+      file.steps = clock.list();
+      stopClock();
+      about();
+    }
+    showHow();
     chosen = new Set(data.suggested);
     setBusy(null);
     showRoofs();
@@ -254,6 +300,7 @@ const handlers = {
     toast("Listo: " + Math.round(triangles).toLocaleString("en-US") + " triángulos, " + number(blob.size / 1e6, 0) + " MB." + (several ? " Como el modelo trae varias texturas, cada objeto sale en varias mallas." : ""));
   },
   error({ during, message }) {
+    if (clock) stopClock();
     setBusy(null);
     if (during === "open") {
       $("step-model").classList.add("error");
@@ -302,43 +349,72 @@ function setBasket(items) {
 const enough = (photos, least) => photos.length >= least || toast("Escoge todas las fotos del vuelo: con menos de " + least + " no sale un modelo.");
 const nameFor = (photos) => "modelo-" + photos[0].name.replace(/\.[^.]*$/, "");
 
-/** Espera por `start(onProgress)`, que da {promise, stop}, enseñando cómo va. Da lo que salga, o null si se canceló o falló. */
-async function making3d(start) {
+/** Los segundos de cada paso, que siguen corriendo entre un aviso y otro. */
+function tick() {
+  const list = clock.list();
+  drawSteps($("steps"), list, stepsLeft(list, until));
+  $("making-time").textContent = timeText(clock.total());
+}
+
+function stopClock() {
+  clearInterval(ticking);
+  clock = null;
+  refresh();
+}
+
+/**
+ * Espera por `start(onProgress)`, que da {promise, stop}, enseñando cómo va y lo que lleva cada paso. Da lo que salga, o null si se canceló
+ * o falló. `last`: el último paso; si es "open", el reloj sigue hasta que el modelo se vea.
+ */
+async function making3d(start, last = "open") {
   const before = $("model-status").textContent;
   $("step-model").classList.remove("error");
-  making = start((text, part) => {
+  clock = stepClock();
+  until = last;
+  scene = createMakingView($("making"));
+  const mine = scene;
+  making = start((step, part, what) => {
     if (!making) return;
-    $("model-status").textContent = text + "…";
-    $("make-bar").firstElementChild.style.width = Math.round(100 * part) + "%";
+    clock.at(step);
+    if (what) mine.tell(what);
+    const left = part > 0.12 ? (clock.total() * (1 - part)) / part : 0;
+    $("model-status").textContent = $("making-step").textContent = stepText(step) + "…";
+    $("making-left").textContent = left > 3 ? "Faltan unos " + (left < 20 ? Math.ceil(left) + " s" : timeText(5 * Math.ceil(left / 5))) : "";
+    $("make-bar").firstElementChild.style.width = $("making-bar").firstElementChild.style.width = (100 * part).toFixed(1) + "%";
+    tick();
   });
   busy = "make";
+  ticking = setInterval(tick, 100);
   refresh();
+  let out = null;
   try {
-    const out = await making.promise;
+    out = await making.promise;
     making = busy = null;
     $("model-status").textContent = before;
-    refresh();
-    return out;
   } catch (error) {
     console.error(error);
     making = null;
     handlers.error({ during: "open", message: error.message || "No se pudo hacer el modelo." });
-    return null;
   }
+  mine.dispose();
+  if (out && last === "open") clock.at("open");
+  else stopClock();
+  refresh();
+  return out;
 }
 
 /** Hace el modelo con `photos` o, si ya están alineadas, con `again`. `area` y `faces`: ver modelFromPhotos. Dice si salió. */
 async function make3d({ photos = null, again = null, area, faces, name, whole = null }) {
   if (busy) return false;
-  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261229b");
+  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261229d");
   if (photos && !enough(photos, LEAST_PHOTOS)) return false;
-  const started = performance.now();
   const out = await making3d((onProgress) => modelFromPhotos(photos, { onProgress, again, area, faces }));
   if (!out) return false;
-  const time = (performance.now() - started) / 1000;
   const next = new File([out.blob], name + ".glb", { type: "model/gltf-binary" });
-  next.made = "Hecho con " + out.used + " de " + out.total + " fotos en " + (time < 90 ? number(time, 0) + " s." : number(time / 60) + " min.") + (area ? " Solo el área escogida: para la sombra de lo que hay alrededor hace falta el modelo entero." : "");
+  next.made = "Hecho con " + out.used + " de " + out.total + " fotos";
+  next.only = area ? " Solo el área escogida: para la sombra de lo que hay alrededor hace falta el modelo entero." : "";
   next.again = out.again;
+  next.about = "Guarda detalles de " + number(100 * out.info.voxel) + " cm o más" + (out.info.gpu ? ", con la tarjeta " + out.info.gpu : "") + ".";
   next.sized = out.again.sized;
   next.origin = out.origin;
   next.tops = out.tops;
@@ -390,7 +466,7 @@ function showZone() {
 
 async function openZone(next) {
   try {
-    const { createCloudPicker } = await import("./cloud-pick.js?v=20261227f");
+    const { createCloudPicker } = await import("./cloud-pick.js?v=20261229d");
     if (busy || zone) return;
     zone = next;
     // Primero se enseña, para que tenga tamaño.
@@ -424,8 +500,8 @@ function showRoofs() {
   $("results").hidden = true;
   $("tint-box").hidden = true;
   drawLines();
-  const label = opened.roofLabel;
-  view.drape((c) => (label[c] ? (chosen.has(label[c]) ? [...ROOF, 120] : [255, 255, 255, 46]) : null));
+  paintOver();
+  sunny.refresh();
   const area = opened.roofs.filter((r) => chosen.has(r.id)).reduce((s, r) => s + r.area, 0);
   $("roof-status").textContent = !opened.roofs.length
     ? "No encontré ningún techo parejo en este modelo."
@@ -435,8 +511,22 @@ function showRoofs() {
   refresh();
 }
 
+/** Lo que va pintado encima del modelo ahora mismo. */
+function paintOver() {
+  if (!opened) return;
+  const hours = sunny.color();
+  if (hours) return view.drape(hours);
+  if (outlines && mode !== "edges") return paintRelief();
+  if (sunny.open || look === "heights") return view.drape(() => null);
+  if (result) return paintResult();
+  const label = opened.roofLabel;
+  const faint = outlines || look === "shape";
+  view.drape((c) => (chosen.has(label[c]) ? [...ROOF, faint ? 45 : 120] : label[c] && !faint ? [255, 255, 255, 46] : null));
+}
+
 function pick(cell, touch) {
   if (busy || !opened) return;
+  if (spot) return spotAt(touch());
   if (measuring) return measureAt(touch());
   if (outlines && mode === "water") return drainAt(touch());
   if (outlines && mode === "relief") return;
@@ -451,6 +541,79 @@ function pick(cell, touch) {
   showRoofs();
 }
 
+// ---------- Cómo se ve: la foto, la forma, las alturas y el sol ----------
+
+/** Las alturas de los colores, sin contar el 1 % más bajo ni el más alto, y una curva cada tanto que salgan de 8 a 20. */
+function heightsShown() {
+  const known = Float32Array.from(opened.z.filter((v) => Number.isFinite(v))).sort();
+  const [low, high] = [0.01, 0.99].map((q) => known[Math.floor(q * (known.length - 1))] ?? 0);
+  const unit = feet ? 0.3048 : 1;
+  const every = [0.1, 0.25, 0.5, 1, 2, 5, 10].map((v) => v * unit).find((v) => (high - low) / v <= 20) ?? 20 * unit;
+  return { low, high: Math.max(high, low + 0.1), every };
+}
+
+function showLegend() {
+  if (look !== "heights" || !opened) return;
+  const { low, high, every } = heightsShown();
+  $("legend-low").textContent = long(low);
+  $("legend-high").textContent = long(high);
+  $("legend-note").textContent = "Una curva cada " + (feet ? number(every / 0.3048, 2) + " pies" : number(every, 2) + " m");
+  view.setLook(look, { low, high, every });
+}
+
+function setLook(name) {
+  look = name;
+  for (const b of $("looks").children) {
+    b.classList.toggle("selected", b.dataset.look === name);
+    b.setAttribute("aria-pressed", String(b.dataset.look === name));
+  }
+  $("legend").hidden = name !== "heights";
+  $("sun-photo").hidden = name !== "photo";
+  $("stage").classList.toggle("with-legend", name === "heights");
+  view.setLook(name);
+  showLegend();
+  paintOver();
+}
+
+const place = () => placeFor(Number.parseFloat($("latitude").value) || 18.2, file.origin?.[1] ?? null);
+
+/** Los techos marcados, para contarles el sol. */
+function sunnyRoof() {
+  const cells = [];
+  opened.roofLabel.forEach((id, c) => chosen.has(id) && Number.isFinite(opened.z[c]) && cells.push(c));
+  return { grid: opened.grid, z: opened.z, cells };
+}
+
+// ---------- Las fotos de un punto ----------
+
+/** Un círculo de `r` metros pegado a la superficie. */
+function around([x, y, z], [a, b, c], r) {
+  const side = Math.abs(c) > 0.9 ? [1, 0, 0] : [-b / Math.hypot(a, b), a / Math.hypot(a, b), 0];
+  const cross = (p, q) => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+  const v = cross([a, b, c], side);
+  const u = cross(v, [a, b, c]);
+  return Array.from({ length: 24 }, (_, i) => {
+    const [p, q] = [r * Math.cos((i * Math.PI) / 12), r * Math.sin((i * Math.PI) / 12)];
+    return [x, y, z].map((w, k) => w + p * u[k] + q * v[k] + 0.02 * [a, b, c][k]);
+  });
+}
+
+function spotAt(point) {
+  if (!point) return;
+  spot = { at: point, normal: view.facing() };
+  drawLines();
+  const { origin } = opened;
+  const inPhotos = point.map((v, k) => v + origin[k]);
+  shots.show(file.again.job, inPhotos, spot.normal, (from) => view.clear(from.map((v, k) => v - origin[k]), point));
+}
+
+function closeSpot() {
+  spot = null;
+  shots.clear();
+  drawLines();
+  refresh();
+}
+
 // ---------- Los contornos ----------
 
 const seen = (side) => side.seen >= 0.6;
@@ -463,6 +626,8 @@ function drawOutlines() {
     view.loop(a.outline.map(on(a.plane)), AREA, 2);
     for (const q of a.holes) view.loop(q.outline.map(on(a.plane)), GEAR, 2);
   }
+  // Por encima del tubo, para que se vea la línea entera.
+  view.strokes(outlines.pipes.map((p) => ({ points: p.points.map(([x, y, z]) => [x, y, z + p.clearance + p.diameter + 0.01]), closed: false })), PIPE, 3);
   for (const b of outlines.buildings) {
     const path = b.outline.map(([x, y], i) => [x, y, b.up[i] + over]);
     view.loop(path, HIDDEN, 3, (i) => !seen(b.sides[i]));
@@ -526,6 +691,7 @@ function drawLines() {
   if (outlines && mode === "edges") drawOutlines();
   else if (outlines) drawRelief();
   if (measuring) drawMeasure();
+  if (spot?.at) view.loop(around(spot.at, spot.normal, 0.16), SPOT, 4);
   buildLabels();
 }
 
@@ -557,6 +723,15 @@ function edgeRows() {
     row.append(make("small", "", text[0].toUpperCase() + text.slice(1) + "."));
     rows.push(row);
   });
+  const { pipes } = outlines;
+  if (pipes.length) {
+    const row = outlineRow(PIPE, "Tubería, " + (pipes.length === 1 ? "un tramo" : pipes.length + " tramos"), long(pipes.reduce((s, p) => s + p.length, 0)));
+    const list = make("small", "");
+    pipes.forEach((p, i) => list.append(make("div", "", `T${i + 1}: ${long(p.length)}, ${deep(p.diameter)} de grueso` + (p.clearance > 0.015 ? `, con ${deep(p.clearance)} libres debajo` : "") + ".")));
+    list.append(make("div", "", "El grueso sale de las fotos: puede fallar 1 cm."));
+    row.append(list);
+    rows.push(row);
+  }
   return rows;
 }
 
@@ -580,7 +755,7 @@ function waterRows() {
 
 function roofNote() {
   const { contours, water } = outlines;
-  if (mode === "edges") return "En rojo el borde exterior, en celeste las áreas planas y en anaranjado lo que tienen encima.";
+  if (mode === "edges") return "En rojo el borde exterior, en celeste las áreas planas y en anaranjado lo que tienen encima." + (outlines.pipes.length ? " En violeta, la tubería." : "");
   if (mode === "relief") return "Más oscuro es más bajo, en cada área por separado. Una curva cada " + deep(contours.step) + ". Los desniveles de menos de 1 cm pueden ser del modelo.";
   const supposed = water.drains.filter((d) => d.supposed).length;
   const found = water.ponds.length ? "Se quedan unos " + waterText(water.litres) + " en " + size(water.size) + ". " : "No se queda agua de más de 1 cm de hondo. ";
@@ -588,9 +763,7 @@ function roofNote() {
 }
 
 function showOutlines() {
-  if (result && mode === "edges") paintResult();
-  else if (mode === "edges") view.drape((c) => (chosen.has(opened.roofLabel[c]) ? [...ROOF, 45] : null));
-  else paintRelief();
+  paintOver();
   drawLines();
   for (const b of $("roof-modes").children) b.classList.toggle("selected", b.dataset.mode === mode);
   $("roof-note").textContent = roofNote();
@@ -632,7 +805,7 @@ function showResult() {
   mode = "edges";
   if (outlines) showOutlines();
   else {
-    paintResult();
+    paintOver();
     drawLines();
   }
   $("tint-box").hidden = !objects.length;
@@ -650,6 +823,7 @@ function showResult() {
       return box;
     }),
   );
+  drawMonths(total);
   $("own-note").textContent = "Por lo que hay alrededor. Las paredes y equipos del propio edificio tapan aparte un " + percent(result.own) + ".";
   $("none-note").hidden = objects.length > 0;
   $("objects").replaceChildren(...objects.map(objectRow));
@@ -658,6 +832,32 @@ function showResult() {
   $("sun-status").textContent = result.rays.toLocaleString("en-US") + " rayos de sol en " + seconds + ", con " + (result.engine === "gpu" ? "la tarjeta gráfica." : "el procesador.");
   refresh();
   $("results").scrollIntoView({ block: "start", behavior: "smooth" });
+}
+
+/** Lo que se pierde cada mes, en barras. Al tocar un mes se ve su sol sobre el modelo. */
+function drawMonths({ months, worst }) {
+  const most = Math.max(5, ...months);
+  const usual = "Toca un mes para ver su sol sobre el modelo.";
+  $("months-note").textContent = usual;
+  $("months").replaceChildren(
+    ...months.map((v, i) => {
+      const b = make("button", i === worst && v > 0 ? "worst" : "");
+      b.type = "button";
+      const bar = make("i");
+      bar.style.height = Math.max(1, (70 * v) / most) + "px";
+      b.append(make("b", "", i === worst && v > 0 ? short(v) : ""), bar, make("span", "", MONTHS[i][0].toUpperCase()));
+      const text = MONTHS[i][0].toUpperCase() + MONTHS[i].slice(1) + ": pierde el " + short(v) + " del sol directo.";
+      b.setAttribute("aria-label", text);
+      for (const type of ["pointerenter", "focus"]) b.addEventListener(type, () => ($("months-note").textContent = text));
+      for (const type of ["pointerleave", "blur"]) b.addEventListener(type, () => ($("months-note").textContent = usual));
+      b.addEventListener("click", () => {
+        if (spot) closeSpot();
+        if (measuring) measure(null);
+        sunny.show(i);
+      });
+      return b;
+    }),
+  );
 }
 
 /** El techo de la propiedad, con su orilla. */
@@ -728,6 +928,7 @@ function buildLabels() {
     ...(measuring ? measureTags() : []),
     ...(result?.objects ?? []).map((o) => ({ text: o.name + ": " + percent(o.year), color: colorOf(o), at: [...middle(o), view.heightAt(...middle(o))] })),
     ...(outlines && mode === "edges" && !result && !measuring ? sideTags() : []),
+    ...(outlines && mode === "edges" && !measuring ? pipeTags(outlines.pipes).map((at, i) => ({ text: "T" + (i + 1), color: PIPE, at, quiet: true })) : []),
     ...(outlines && mode === "water" ? outlines.water.ponds.map((p, i) => ({ text: String(i + 1), color: SHORE, at: [...p.at, view.heightAt(...p.at)] })) : []),
   ];
   $("labels").replaceChildren(
@@ -857,9 +1058,9 @@ const sizeText = () => (file.sized ? "Tamaño corregido con una medida real de "
 async function resized(from, k, real) {
   const again = sizedAgain(from.again, k);
   if (again) again.sized = real;
-  const { made, origin, whole } = from;
+  const { made, only, about, steps, origin, whole } = from;
   const next = new File([await sizedGlb(from, k)], from.name, { type: "model/gltf-binary" });
-  return Object.assign(next, { made, origin, again, sized: real, tops: sizedTops(from.tops, k), whole: whole && (await resized(whole, k, real)) });
+  return Object.assign(next, { made, only, about, steps, origin, again, sized: real, tops: sizedTops(from.tops, k), whole: whole && (await resized(whole, k, real)) });
 }
 
 /** Pone el modelo del tamaño que diga una medida tomada en el sitio, entre los dos puntos tocados. */
@@ -1051,9 +1252,9 @@ $("make-button").addEventListener("click", () => {
 });
 $("area-first").addEventListener("click", async () => {
   const photos = basket.map((p) => p.file);
-  const { ALIGNING, LEAST_PHOTOS, placePhotos } = await import("./photos-model.js?v=20261229b");
+  const { ALIGNING, LEAST_PHOTOS, placePhotos } = await import("./photos-model.js?v=20261229d");
   if (busy || !enough(photos, LEAST_PHOTOS)) return;
-  const placed = await making3d((onProgress) => placePhotos(photos, { onProgress: (text, part) => onProgress(text, part / ALIGNING) }));
+  const placed = await making3d((onProgress) => placePhotos(photos, { onProgress: (step, part, what) => onProgress(step, part / ALIGNING, what) }), "adjust");
   if (placed) openZone({ placed, area: houseIn(placed), name: nameFor(photos), whole: null });
 });
 $("basket-clear").addEventListener("click", () => setBasket([]));
@@ -1120,6 +1321,10 @@ $("outline-button").addEventListener("click", () => {
 $("roof-modes").addEventListener("click", ({ target: { dataset } }) => {
   if (!dataset.mode || dataset.mode === mode) return;
   mode = dataset.mode;
+  if (mode !== "edges" && $("sun-hours").checked) {
+    $("sun-hours").checked = false;
+    sunny.refresh();
+  }
   showOutlines();
 });
 $("units").addEventListener("change", (e) => {
@@ -1128,12 +1333,32 @@ $("units").addEventListener("change", (e) => {
     localStorage.setItem("mini4pro.feet", feet ? "1" : "");
   } catch {}
   showOutlines();
+  showLegend();
   if (measuring) showMeasure();
 });
 $("ortho-save").addEventListener("click", saveOrtho);
 $("heights-save").addEventListener("click", saveHeights);
 $("sheet-save").addEventListener("click", saveSheet);
-$("measure-button").addEventListener("click", () => measure("line"));
+$("measure-button").addEventListener("click", () => {
+  if (spot) closeSpot();
+  measure("line");
+});
+$("looks").addEventListener("click", ({ target: { dataset } }) => dataset.look && setLook(dataset.look));
+$("sun-button").addEventListener("click", () => {
+  if (spot) closeSpot();
+  sunny.toggle();
+});
+$("sun-close").addEventListener("click", () => sunny.toggle(false));
+$("sun-colors").style.background = "linear-gradient(90deg, " + hoursColors() + ")";
+$("latitude").addEventListener("change", () => sunny?.refresh());
+$("spot-button").addEventListener("click", () => {
+  if (spot) return closeSpot();
+  if (sunny.open) sunny.toggle(false);
+  spot = { at: null, normal: null };
+  shots.clear();
+  refresh();
+});
+$("spot-close").addEventListener("click", closeSpot);
 $("measure-kinds").addEventListener("click", ({ target: { dataset } }) => dataset.kind && dataset.kind !== measuring.kind && measure(dataset.kind));
 $("measure-undo").addEventListener("click", () => {
   measuring.points.pop();
