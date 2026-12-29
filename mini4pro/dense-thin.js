@@ -42,8 +42,9 @@ export function addThin(field, blocks, seen, voxel, under = null, shade = null) 
   const key = (x, y, z) => x + X * (y + Y * z);
   const cellOf = (q) => [q % X, Math.floor(q / X) % Y, Math.floor(q / X / Y)];
   const outside = (x, y, z) => x < 0 || y < 0 || z < 0 || x >= X || y >= Y || z >= Z;
-  const brickOf = (x, y, z) => field.at[Math.floor(x / N) + nx * (Math.floor(y / N) + ny * Math.floor(z / N))];
-  const placeOf = (x, y, z) => (x % N) + N * ((y % N) + N * (z % N));
+  // Con corrimientos en vez de divisiones: se pregunta millones de veces. BRICK es 64.
+  const brickOf = (x, y, z) => field.at[(x >> 6) + nx * ((y >> 6) + ny * (z >> 6))];
+  const placeOf = (x, y, z) => (x & 63) | ((y & 63) << 6) | ((z & 63) << 12);
   const solid = (x, y, z) => {
     if (outside(x, y, z)) return false;
     const b = brickOf(x, y, z);
@@ -51,12 +52,32 @@ export function addThin(field, blocks, seen, voxel, under = null, shade = null) 
     const v = blocks[b][placeOf(x, y, z)];
     return v !== -128 && v <= 0;
   };
-  /** Si hay una superficie a menos de `to` celdas, mirando en las 26 direcciones. */
-  const near = (x, y, z, to) => {
-    for (let w = -1; w <= 1; w += 1) for (let v = -1; v <= 1; v += 1) for (let u = -1; u <= 1; u += 1) {
-      const s = 1 / (Math.hypot(u, v, w) || 1);
-      for (let r = 1; r <= to; r += 1) if (solid(Math.round(x + u * s * r), Math.round(y + v * s * r), Math.round(z + w * s * r))) return true;
+  /** Las celdas que quedan a menos de `to` de otra en las 26 direcciones, y ella misma: [x, y, z] de cada una, de cerca a lejos. */
+  const rays = (to) => {
+    const all = new Map([["0,0,0", [0, 0, 0]]]);
+    for (let r = 1; r <= to; r += 1) for (let w = -1; w <= 1; w += 1) for (let v = -1; v <= 1; v += 1) for (let u = -1; u <= 1; u += 1) {
+      const s = r / (Math.hypot(u, v, w) || 1);
+      const cell = [u, v, w].map((k) => Math.round(k * s) + 0);
+      all.set(cell.join(), cell);
     }
+    return { to, cells: Int32Array.from([...all.values()].flat()), steps: Int32Array.from(all.values(), ([u, v, w]) => u + N * (v + N * w)) };
+  };
+  /** Si hay una superficie en alguna de esas celdas alrededor de esta. */
+  const near = (x, y, z, { to, cells, steps }) => {
+    const [i, j, k] = [x & 63, y & 63, z & 63];
+    if (i >= to && j >= to && k >= to && i + to < N && j + to < N && k + to < N) {
+      // Todas caen en el mismo bloque.
+      const b = brickOf(x, y, z);
+      if (b < 0) return false;
+      const block = blocks[b];
+      const at = placeOf(x, y, z);
+      for (let n = 0; n < steps.length; n += 1) {
+        const v = block[at + steps[n]];
+        if (v <= 0 && v !== -128) return true;
+      }
+      return false;
+    }
+    for (let n = 0; n < cells.length; n += 3) if (solid(x + cells[n], y + cells[n + 1], z + cells[n + 2])) return true;
     return false;
   };
   /** Si está en el rincón entre lo de abajo y algo igual de alto al lado: el doble de una orilla, que además no da más sombra. */
@@ -73,31 +94,52 @@ export function addThin(field, blocks, seen, voxel, under = null, shade = null) 
     }
     return false;
   };
-  const [touching, apart] = [Math.max(2, Math.ceil(TOUCHING / voxel)), Math.round(APART / voxel)];
+  const [touching, apart] = [rays(Math.max(2, Math.ceil(TOUCHING / voxel))), rays(Math.round(APART / voxel))];
 
   // Se queda el centro de cada cosa: las celdas que llegan a la mitad de los votos de la mejor de su alrededor.
-  const votes = new Map();
+  let [where, votes, count] = [new Float64Array(65536), new Uint8Array(65536), 0];
   const peaks = new Map();
   const [cx, cy] = [Math.ceil(X / PEAK) + 2, Math.ceil(Y / PEAK) + 2];
   const square = (x, y, z) => Math.floor(x / PEAK) + 1 + cx * (Math.floor(y / PEAK) + 1 + cy * (Math.floor(z / PEAK) + 1));
-  for (let b = 0; b < seen.length && votes.size < MOST; b += 1) {
+  for (let b = 0; b < seen.length && count < MOST; b += 1) {
     const [i, j, k] = field.list[b];
     for (const word of seen[b]) {
       const at = word >>> 8;
-      const [x, y, z] = [i * N + (at % N), j * N + (Math.floor(at / N) % N), k * N + Math.floor(at / N / N)];
+      const [x, y, z] = [i * N + (at & 63), j * N + ((at >> 6) & 63), k * N + (at >> 12)];
       // Lo que quedó sin medir está fuera de lo que se modela.
       if (blocks[b][at] === -128 || near(x, y, z, touching)) continue;
-      votes.set(key(x, y, z), word & 255);
+      if (count === votes.length) {
+        const [more, also] = [new Float64Array(count * 2), new Uint8Array(count * 2)];
+        more.set(where);
+        also.set(votes);
+        [where, votes] = [more, also];
+      }
+      where[count] = key(x, y, z);
+      votes[count] = word & 255;
+      count += 1;
       const c = square(x, y, z);
       if ((peaks.get(c) || 0) < (word & 127)) peaks.set(c, word & 127);
     }
   }
   const part = new Map();
-  if (votes.size < MOST) for (const [q, vote] of votes) {
-    const c = square(...cellOf(q));
-    let most = 0;
-    for (let w = -1; w <= 1; w += 1) for (let v = -1; v <= 1; v += 1) for (let u = -1; u <= 1; u += 1) most = Math.max(most, peaks.get(c + u + cx * (v + cy * w)) || 0);
-    if ((vote & 127) / most >= 0.35 && !cornered(...cellOf(q))) part.set(q, (vote & 127) / most);
+  /** Las celdas de `part` que bastan para empezar un pedazo. */
+  const strong = [];
+  /** Lo mejor de alrededor de cada cuadro. */
+  const best = new Map();
+  if (count < MOST) for (let n = 0; n < count; n += 1) {
+    const [q, vote] = [where[n], votes[n]];
+    const [x, y, z] = cellOf(q);
+    const c = square(x, y, z);
+    let most = best.get(c);
+    if (most === undefined) {
+      most = 0;
+      for (let w = -1; w <= 1; w += 1) for (let v = -1; v <= 1; v += 1) for (let u = -1; u <= 1; u += 1) most = Math.max(most, peaks.get(c + u + cx * (v + cy * w)) || 0);
+      best.set(c, most);
+    }
+    const share = (vote & 127) / most;
+    if (!(share >= 0.35) || cornered(x, y, z)) continue;
+    part.set(q, share);
+    if (share >= 0.5 && vote & 128) strong.push(q);
   }
 
   /** Si cuelga de una copa a menos de `CLEAR` del techo o del suelo. */
@@ -118,8 +160,8 @@ export function addThin(field, blocks, seen, voxel, under = null, shade = null) 
 
   const done = new Set();
   const pieces = [];
-  for (const [first, r] of part) {
-    if (r < 0.5 || !(votes.get(first) & 128) || done.has(first)) continue;
+  for (const first of strong) {
+    if (done.has(first)) continue;
     const cells = [first];
     done.add(first);
     for (let i = 0; i < cells.length; i += 1) {
