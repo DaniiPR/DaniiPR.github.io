@@ -5,7 +5,7 @@ import { droppedFiles } from "./dropped.js?v=20261226j";
 import { isPhoto, withoutCopies } from "./gcp-photos.js?v=20261227g";
 import { folderOf, inOrder } from "./photo-folders.js?v=20261226j";
 import { stepText } from "./model-steps.js?v=20261229d";
-import { ALIGNING, placePhotos } from "./photos-model.js?v=20261229d";
+import { ALIGNING, placePhotos } from "./photos-model.js?v=20261229e";
 import { screenCamera } from "./splat-job.js?v=20261226g";
 
 const $ = (id) => document.getElementById(id);

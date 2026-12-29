@@ -1,7 +1,7 @@
 // La pantalla de la página de blancos: escoger las fotos y las coordenadas, buscar los blancos en otros hilos,
 // revisar lo leído y descargarlo. La lectura está en cct.js, los cálculos en gcp-photos.js, la ventana de
 // la foto en gcp-viewer.js y las hojas para imprimir en gcp-print.js.
-import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261226a";
+import { MINI_4_PRO, PhotoCoverage } from "./planner.js?v=20261229e";
 import { codeOf, mirrorTarget } from "./cct.js?v=20261226a";
 import {
   DROPPED,
@@ -30,7 +30,7 @@ import {
   withoutCopies,
 } from "./gcp-photos.js?v=20261227g";
 import { CoordinateFile } from "./coordinate-file.js?v=20261227g";
-import { setupPrint } from "./gcp-print.js?v=20261227g";
+import { setupPrint } from "./gcp-print.js?v=20261229e";
 import { stepText } from "./model-steps.js?v=20261229d";
 import { createViewer } from "./gcp-viewer.js?v=20261227g";
 import { alignable, alignPhotos, camerasOf, isHidden, lookFor, missingTargets, placeTargets, possibleTargets, showSpots, toCamerasCsv, unplaced, whereIn } from "./gcp-align.js?v=20261229d";

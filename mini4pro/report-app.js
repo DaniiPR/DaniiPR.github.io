@@ -1,9 +1,9 @@
 // El informe de la misión en la web: junta lo que la página sabe (terreno, FAA, pronóstico y el vuelo
 // comparado), enseña la vista previa de report-view.js encima de todo y la manda a imprimir o a
 // guardar como PDF con el navegador. Se carga al usarlo (app.js, «Informe en PDF»).
-import { FlightPreview, planPoints } from "./planner.js?v=20261226a";
-import { FaaTiles } from "./faa.js?v=20261226a";
-import { MissionReport } from "./report.js?v=20261226a";
+import { FlightPreview, planPoints } from "./planner.js?v=20261229e";
+import { FaaTiles } from "./faa.js?v=20261229e";
+import { MissionReport } from "./report.js?v=20261229e";
 import { createReportView } from "./report-view.js?v=20261226a";
 
 /** «Preparado por» se recuerda en este navegador. */

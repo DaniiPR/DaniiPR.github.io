@@ -2,7 +2,7 @@
 // qué altura está el techo, el suelo, dónde se puede despegar, qué le puede dar sombra y hasta dónde
 // llegan los árboles y las casas que el dron tiene que pasar por encima. Solo cuentas, sin pantalla ni
 // red. Las mismas que RoofSite.kt de la app.
-import { contains } from "./buildings.js?v=20261228a";
+import { contains } from "./buildings.js?v=20261229e";
 import { fromPlane, toPlane } from "./lidar-source.js?v=20261228d";
 
 const RAD = Math.PI / 180;
@@ -44,6 +44,31 @@ export function lowestSun(latitude) {
   return lowest;
 }
 
+/** Lo que se aparta de un plano la ventana de 3 × 3 alrededor de una celda, y su inclinación. */
+function plane({ top, width }, i, j) {
+  const z0 = top[j * width + i];
+  let [s, sx, sy, ss] = [0, 0, 0, 0];
+  for (let b = -1; b <= 1; b++) {
+    for (let a = -1; a <= 1; a++) {
+      const z = top[(j + b) * width + i + a] - z0;
+      s += z;
+      sx += a * z;
+      sy += b * z;
+      ss += z * z;
+    }
+  }
+  const [gx, gy] = [sx / 6, sy / 6];
+  return { error: Math.sqrt(Math.max(0, (ss - (s * s) / 9 - (gx * gx + gy * gy) * 6) / 9)), slope: Math.hypot(gx, gy) };
+}
+
+/** Si una celda (que no sea del borde) está alta y plana, como un techo. */
+export function flatRoof(grid, i, j) {
+  const k = j * grid.width + i;
+  if (grid.top[k] - grid.floor[k] <= LOWEST) return false;
+  const { error, slope } = plane(grid, i, j);
+  return error < FLAT && slope < STEEP;
+}
+
 /**
  * Lo que hay en `grid` (las alturas de loadHeights, en celdas de 1 m) alrededor de `roofs`, los
  * contornos de los techos. Null si ahí no se ve ningún techo. Las alturas son sobre el mar.
@@ -66,23 +91,6 @@ export function roofSite(grid, roofs) {
     return i >= 0 && j >= 0 && i < width && j < height ? j * width + i : -1;
   };
 
-  /** Lo que se aparta de un plano la ventana de 3 × 3 alrededor de una celda, y su inclinación. */
-  const plane = (i, j) => {
-    const z0 = top[j * width + i];
-    let [s, sx, sy, ss] = [0, 0, 0, 0];
-    for (let b = -1; b <= 1; b++) {
-      for (let a = -1; a <= 1; a++) {
-        const z = top[(j + b) * width + i + a] - z0;
-        s += z;
-        sx += a * z;
-        sy += b * z;
-        ss += z * z;
-      }
-    }
-    const [gx, gy] = [sx / 6, sy / 6];
-    return { error: Math.sqrt(Math.max(0, (ss - (s * s) / 9 - (gx * gx + gy * gy) * 6) / 9)), slope: Math.hypot(gx, gy) };
-  };
-
   const [flat, any, ground, spots] = [[], [], [], []];
   for (let j = 1; j < height - 1; j++) {
     for (let i = 1; i < width - 1; i++) {
@@ -91,7 +99,7 @@ export function roofSite(grid, roofs) {
       ground.push(floor[k]);
       if (top[k] - floor[k] <= LOWEST) continue;
       any.push(top[k]);
-      const { error, slope } = plane(i, j);
+      const { error, slope } = plane(grid, i, j);
       if (error >= FLAT || slope >= STEEP) continue;
       flat.push(top[k]);
       if (slope < 0.2) spots.push(k);

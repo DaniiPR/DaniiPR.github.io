@@ -1,8 +1,8 @@
 // «Levantar un techo»: de los edificios escogidos en el mapa a una misión completa, con un mapa bajo
 // mirando al suelo y dos órbitas para el modelo 3D: una a la casa y otra a la propiedad entera. Solo
 // cuentas, sin pantalla ni red. Los mismos números que RoofJob.kt de la app.
-import { contains } from "./buildings.js?v=20261228a";
-import { DEFAULT_DRONE, Geo, cameraFor, droneOf, minPhotoInterval, newMapComponent, newOrbitComponent, projection } from "./planner.js?v=20261226a";
+import { contains } from "./buildings.js?v=20261229e";
+import { DEFAULT_DRONE, Geo, cameraFor, droneOf, minPhotoInterval, newMapComponent, newOrbitComponent, projection } from "./planner.js?v=20261229e";
 
 const rad = (d) => (d * Math.PI) / 180;
 const deg = (r) => (r * 180) / Math.PI;
@@ -206,6 +206,8 @@ export const RoofJob = {
         ...newMapComponent(frame.corners),
         name: "Techo desde arriba",
         altitude: round(base + above, 1),
+        // Se muestra contada desde el techo.
+        roofAltitude: round(base, 1),
         targetDistance: round(above, 1),
         frontOverlap: RoofJob.FRONT_OVERLAP,
         sideOverlap: RoofJob.SIDE_OVERLAP,
@@ -249,6 +251,7 @@ export const RoofJob = {
         name,
         radius: ring.distance,
         altitude: round(base + ringAbove, 1),
+        roofAltitude: round(base, 1),
         speed,
         heading: "center",
         // Apunta a la altura con la que cabe todo, que casi siempre queda bajo el techo.

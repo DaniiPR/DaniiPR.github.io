@@ -7,6 +7,7 @@ import {
   DEFAULT_DRONE,
   Hyperlapse,
   PANO_TYPES,
+  RoofAltitude,
   TerrainFollow,
   droneOf,
   isKnown,
@@ -16,7 +17,7 @@ import {
   serializePlan,
   switchedInterval,
   uuid,
-} from "./planner.js?v=20261226a";
+} from "./planner.js?v=20261229e";
 
 export const VERSION = 1;
 /** Lo que dura la marca de una plantilla borrada, para que el otro aparato también la borre. */
@@ -38,7 +39,7 @@ const GEOMETRY = {
   commands: ["position", "captureMode"],
 };
 /** Lo que nunca es un ajuste, sea del tipo que sea. */
-const OWN = ["id", "name", "enabled", "type", "drone", "exclusions", "poi", "curve", "zoom"];
+const OWN = ["id", "name", "enabled", "type", "drone", "exclusions", "poi", "curve", "zoom", "roofAltitude", "roofFrom"];
 
 /** Si ese componente puede tener plantillas (las zonas y los tipos desconocidos no). */
 export const hasTemplates = (component) => Object.hasOwn(GEOMETRY, component.type);
@@ -46,9 +47,9 @@ export const hasTemplates = (component) => Object.hasOwn(GEOMETRY, component.typ
 const isOwn = (type, key) => OWN.includes(key) || (GEOMETRY[type] ?? []).includes(key);
 const withoutOwn = (type, fields) => Object.fromEntries(Object.entries(fields).filter(([key]) => !isOwn(type, key)));
 
-/** Los ajustes del componente tal como se guardan en la misión, sin lo que es propio del sitio. */
+/** Los ajustes del componente tal como se guardan en la misión, sin lo que es propio del sitio. Contando desde un techo, la altura es la que se ve: 15 m. */
 export function settingsOf(component) {
-  return withoutOwn(component.type, JSON.parse(serializePlan({ components: [component] })).components[0]);
+  return withoutOwn(component.type, JSON.parse(serializePlan({ components: [RoofAltitude.bare(component)] })).components[0]);
 }
 
 /**
@@ -62,7 +63,15 @@ export function applyTemplate(component, template, drone = component.drone ?? DE
   const settings = withoutOwn(type, template.settings);
   // Un campo que esta versión no conoce puede ser del sitio: se queda.
   const kept = Object.fromEntries(Object.entries(component).filter(([key]) => isOwn(type, key) || !(key in base || key in settings)));
-  const next = normalizeComponent(structuredClone({ ...settings, ...kept }));
+  const next = normalizeComponent(structuredClone({ ...settings, ...kept, roofAltitude: null }));
+  // Las alturas de la plantilla se cuentan desde el techo de este sitio, salvo que siga el terreno.
+  const roof = RoofAltitude.of(component);
+  if (roof !== null && !TerrainFollow.follows(next)) {
+    const aim = next.poiAltitude;
+    RoofAltitude.set(next, roof);
+    if (Number.isFinite(aim)) RoofAltitude.write(next, "poiAltitude", aim);
+    next.roofFrom = component.roofFrom ?? null;
+  }
   const interval = type === "map" || type === "corridor" ? "minPhotoInterval" : type === "orbit" || type === "waypoints" ? "photoInterval" : null;
   if (interval) next[interval] = switchedInterval(next[interval], next.photoSize, next.photoSize, template.drone ?? DEFAULT_DRONE, drone);
   // La velocidad de un hyperlapse sale del tamaño de este componente, no del de la plantilla.

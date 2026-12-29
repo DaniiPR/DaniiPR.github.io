@@ -5,8 +5,9 @@ import { fromPlane, toPlane } from "../lidar-source.js";
 /**
  * - `center`: [latitud, longitud] · `half`: metros a cada lado · `floor` y `slope`: el suelo en el centro y lo que sube por metro hacia [este, sur]
  * - `boxes`: [x, y, ancho, largo, giro, arriba] · `trees`: [x, y, radio, arriba], en metros hacia el este y el sur del centro
+ * - `rough`: lo que sube y baja la copa de los árboles de una celda a otra, como las de verdad
  */
-export function gridOf({ center, half, floor: level, slope, boxes = [], trees = [] }) {
+export function gridOf({ center, half, floor: level, slope, boxes = [], trees = [], rough = 0 }) {
   const [e, n] = toPlane(...center).map(Math.round);
   const size = 2 * half;
   const [top, floor] = [new Float32Array(size * size), new Float32Array(size * size)];
@@ -22,7 +23,7 @@ export function gridOf({ center, half, floor: level, slope, boxes = [], trees = 
       }
       for (const [tx, ty, r, up] of trees) {
         const d = Math.hypot(x - tx, y - ty);
-        if (d < r) z = Math.max(z, up - 0.1 * d * d);
+        if (d < r) z = Math.max(z, up - 0.1 * d * d - rough * ((i * 7 + j * 13) % 5));
       }
       floor[j * size + i] = ground;
       top[j * size + i] = z;
