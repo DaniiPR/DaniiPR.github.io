@@ -7284,15 +7284,19 @@ export const MissionSplit = {
 
   /**
    * Una misión nueva con los componentes de `first` y luego los de `others` (en `joinOrder`).
-   * Despega donde `first`, con sus ajustes; las alturas sobre el despegue no cambian.
+   * Despega donde `first`, con sus ajustes; las alturas sobre el despegue no cambian. Las que se
+   * cuentan desde un techo quedan apuntadas para medirlas desde el despegue nuevo (ver RoofAltitude.moved).
    */
   join(first, others, at = Date.now()) {
     const ordered = MissionSplit.joinOrder(first, others);
     const used = new Set();
     const components = [first, ...ordered]
-      .flatMap((p) => p.components)
-      .map((c) => {
-        const copy = structuredClone(c);
+      .flatMap((p) => {
+        const plan = { ...p, takeoff: takeoffOf(first), components: structuredClone(p.components) };
+        RoofAltitude.moved(plan, takeoffOf(p));
+        return plan.components;
+      })
+      .map((copy) => {
         if (used.has(copy.id)) copy.id = componentId();
         used.add(copy.id);
         return copy;

@@ -4,7 +4,7 @@
 // son los mismos que ya enseña el planificador.
 import {
   COMMAND_TYPES, CorridorPlanner, Exclusions, FACADE_PATTERNS, FlightCompare, FlightPreview, Geo, MAP_PATTERNS, MapPlanner,
-  ORBIT_HEADINGS, PANO_TYPES, PHOTO_FORMATS, PHOTO_TYPES, PlanPlanner, RouteCheck, Scene3d, Sun, TerrainFollow, TerrainMissingError,
+  ORBIT_HEADINGS, PANO_TYPES, PHOTO_FORMATS, PHOTO_TYPES, PlanPlanner, RoofAltitude, RouteCheck, Scene3d, Sun, TerrainFollow, TerrainMissingError,
   VIDEO_RESOLUTIONS, WaypointRuns, Weather, ZonePlanner, cameraFor, captureInterval, compass, componentName, droneOf, formatDuration,
   highestAltitude, isKnown, lowestAltitude, neverFlies, num, photoSizeLabel, projection, targetOf, transitPath, typeName, zoneHeights,
 } from "./planner.js?v=20261229e";
@@ -229,7 +229,12 @@ function cameraText(pitch) {
   return `${num(Math.abs(pitch))}° hacia ${pitch < 0 ? "abajo" : "arriba"}`;
 }
 
-const heightText = (c, from, to) => `${from === to ? num(from) : `${num(from)} a ${num(to)}`} m sobre el ${TerrainFollow.follows(c) ? "suelo" : "despegue"}`;
+function heightText(c, from, to) {
+  const meters = (less) => `${from === to ? num(from - less) : `${num(from - less)} a ${num(to - less)}`} m sobre el`;
+  if (TerrainFollow.follows(c)) return `${meters(0)} suelo`;
+  const roof = RoofAltitude.of(c);
+  return `${roof === null ? "" : `${meters(roof)} techo, `}${meters(0)} despegue`;
+}
 const routeText = (route) => (route.lengthMeters >= 1 ? `${formatDuration(route.durationSeconds)}, ${lengthText(route.lengthMeters)}` : formatDuration(route.durationSeconds));
 
 /** Si el componente graba video en algún momento. */

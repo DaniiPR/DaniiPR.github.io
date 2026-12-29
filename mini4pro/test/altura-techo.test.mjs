@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import {
-  FlightPreview, Geo, MapPlanner, PlanPlanner, PlanTransform, RoofAltitude, captureDistance, componentSummary, highestAltitude, newMapComponent, newOrbitComponent, newPlan, normalizeComponent, normalizePlan, projection, serializePlan,
+  FlightPreview, Geo, MapPlanner, MissionSplit, PlanPlanner, PlanTransform, RoofAltitude, captureDistance, componentSummary, highestAltitude, newMapComponent, newOrbitComponent, newPlan, normalizeComponent, normalizePlan, projection, serializePlan,
 } from "../planner.js";
 import { RoofLevel, createRoofLevel } from "../roof-level.js";
 import { applyTemplate, settingsOf } from "../templates.js";
@@ -131,6 +131,17 @@ test("altura sobre el techo: al mover la H queda apuntado hasta que se mida", ()
   assert.deepEqual(applyTemplate(map, { type: "map", settings: { altitude: 20 } }).roofFrom, street);
   assert.equal(normalizeComponent({ type: "map", altitude: 30, roofFrom: street }).roofFrom, null);
   assert.equal(normalizeComponent({ type: "map", altitude: 30, roofAltitude: 4, roofFrom: "x" }).roofFrom, null);
+});
+
+test("altura sobre el techo: al unir misiones, lo que se midió desde otra H queda por medir", () => {
+  const map = RoofAltitude.set({ ...newMapComponent(area), altitude: 15 }, 11);
+  const street = pr.toGeo({ x: 0, y: -20 });
+  const first = { ...newPlan("A", [structuredClone(map)]), takeoff: street };
+  const other = { ...newPlan("B", [{ ...structuredClone(map), id: "b" }, newOrbitComponent(area[0])]), takeoff: area[0] };
+  const waiting = (plan) => plan.components.map((c) => c.roofFrom);
+  assert.deepEqual(waiting(MissionSplit.join(first, [other])), [null, area[0], null]);
+  assert.deepEqual(waiting(MissionSplit.join(first, [{ ...other, takeoff: street }])), [null, null, null]);
+  assert.deepEqual(waiting(other), [null, null]);
 });
 
 test("altura sobre el techo: una plantilla lleva los metros sobre el techo, no los del sitio", () => {
