@@ -244,7 +244,7 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   await send();
   check();
   lap("measure");
-  const [measured, step] = [[], 4];
+  const [measured, step] = [[], 8];
   // De a ocho: mientras unas llegan de la tarjeta, se sacan los puntos de otras.
   for (let k = 0; k < use.length; k += 8) {
     say("fuse", 0.32 + (0.05 * k) / use.length);
@@ -254,7 +254,7 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
   const inside = measuredArea(measured, area ? within(area) : areaOf(cloud, cameras.map((c) => !c.loose)), (0.7 * SURE * 0.25 * focal ** 2) / (100 * step ** 2));
   const field = bricksOf((add) => {
     for (const p of measured) for (let k = 0; k < p.length; k += 3) if (inside(p[k], p[k + 1])) add(p[k], p[k + 1], p[k + 2]);
-  }, voxel);
+  }, voxel, 960 / step ** 2);
   if (!field) throw new Error("No se pudo medir la altura con estas fotos.");
   if (field.list.length > 9000) throw new Error("El terreno es muy grande para hacerlo de una vez. Escoge las fotos de una parte.");
   measured.length = 0;

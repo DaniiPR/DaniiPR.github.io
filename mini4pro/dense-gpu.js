@@ -344,6 +344,20 @@ fn trim(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
+/** Una distancia de cada tantas, para no traer la foto entera. */
+const PICK = /* wgsl */ `
+@group(0) @binding(0) var<uniform> job: vec4i;
+@group(0) @binding(1) var depths: texture_2d<u32>;
+@group(0) @binding(2) var<storage, read_write> out: array<u32>;
+
+@compute @workgroup_size(8, 8)
+fn pick(@builtin(global_invocation_id) id: vec3u) {
+  let p = vec2i(id.xy);
+  if (any(p >= job.xy)) { return; }
+  out[p.y * job.x + p.x] = textureLoad(depths, p * job.z + job.z / 2, 0).r;
+}
+`;
+
 /** Lado de un bloque del volumen, en celdas. */
 export const BRICK = 64;
 /** Bloques que se llenan a la vez: dos arreglos de 64 MB. Cualquier tarjeta acepta hasta 128 MB en uno solo. */
@@ -524,7 +538,7 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
   const [stereo, packing, checking] = [compute(STEREO), compute(PACK), compute(CHECK)];
   const flattening = device.createShaderModule({ code: FLATTEN });
   const draw = (entryPoint, format = GRAY) => device.createRenderPipelineAsync({ layout: "auto", vertex: { module: flattening, entryPoint: "whole" }, fragment: { module: flattening, entryPoint, targets: [{ format }] }, primitive: { topology: "triangle-list" } });
-  const [start, enlarge, improve, pack, check, trimming, fusing, squeezing, flatten, halve, shrink, quarter] = await Promise.all([stereo("start"), stereo("enlarge"), stereo("improve"), packing("pack"), checking("check"), compute(TRIM)("trim"), compute(FUSE)("fuse"), compute(SQUEEZE)("squeeze"), draw("flatten"), draw("halve"), draw("shrink", "rgba8unorm"), draw("quarter", "rgba8unorm")]);
+  const [start, enlarge, improve, pack, check, trimming, picking, fusing, squeezing, flatten, halve, shrink, quarter] = await Promise.all([stereo("start"), stereo("enlarge"), stereo("improve"), packing("pack"), checking("check"), compute(TRIM)("trim"), compute(PICK)("pick"), compute(FUSE)("fuse"), compute(SQUEEZE)("squeeze"), draw("flatten"), draw("halve"), draw("shrink", "rgba8unorm"), draw("quarter", "rgba8unorm")]);
 
   const stack = device.createTexture({ size: [width, height, VIEWS + 1], mipLevelCount: LEVELS, format: GRAY, usage: T.TEXTURE_BINDING | T.COPY_DST });
   const deep = device.createTexture({ size: [width, height, VIEWS + 1], format: "r16uint", usage: T.TEXTURE_BINDING | T.COPY_DST });
@@ -690,19 +704,28 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
 
   /** Los puntos medidos de una foto, uno de cada `step` píxeles, en metros: [x, y, z, x, y, z…]. */
   async function points(id, { R, C }, step) {
-    const d = await raw(id);
-    const out = new Float32Array(Math.ceil(width / step) * Math.ceil(height / step) * 3);
+    const [w, h] = [width, height].map((v) => Math.floor((v - (step >> 1) - 1) / step) + 1);
+    const [job, some, back] = [[16, B.UNIFORM | B.COPY_DST], [w * h * 4, B.STORAGE | B.COPY_SRC], [w * h * 4, B.MAP_READ | B.COPY_DST]].map(([size, usage]) => device.createBuffer({ size, usage }));
+    device.queue.writeBuffer(job, 0, new Int32Array([w, h, step, 0]));
+    const encoder = device.createCommandEncoder();
+    run(encoder, picking, [[0, { buffer: job }], [1, checked.get(id).createView()], [2, { buffer: some }]], w, h);
+    encoder.copyBufferToBuffer(some, 0, back, 0, w * h * 4);
+    device.queue.submit([encoder.finish()]);
+    await back.mapAsync(GPUMapMode.READ);
+    const d = new Uint32Array(back.getMappedRange());
+    const out = new Float32Array(w * h * 3);
     let n = 0;
-    for (let y = step >> 1; y < height; y += step) {
-      for (let x = step >> 1; x < width; x += step) {
-        const v = d[y * stride + x];
-        if (!v) continue;
-        const z = metres(v);
-        const a = ((x + 0.5 - width / 2) / focal) * z;
+    for (let v = 0, i = 0; v < h; v += 1) {
+      const y = v * step + (step >> 1);
+      for (let u = 0; u < w; u += 1, i += 1) {
+        if (!d[i]) continue;
+        const z = metres(d[i]);
+        const a = ((u * step + (step >> 1) + 0.5 - width / 2) / focal) * z;
         const b = ((y + 0.5 - height / 2) / focal) * z;
         for (let c = 0; c < 3; c += 1, n += 1) out[n] = R[c] * a + R[3 + c] * b + R[6 + c] * z + C[c];
       }
     }
+    for (const buffer of [job, some, back]) buffer.destroy();
     return out.slice(0, n);
   }
 
@@ -726,7 +749,8 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
     const cells = device.createBuffer({ size: BATCH * BRICK ** 3 * 4, usage: B.STORAGE | B.COPY_DST });
     const votes = device.createBuffer({ size: BATCH * BRICK ** 3 * 4, usage: B.STORAGE | B.COPY_DST });
     const [small, fine] = [0, 1].map(() => device.createBuffer({ size: BATCH * BRICK ** 3, usage: B.STORAGE | B.COPY_SRC }));
-    const [back, fineBack] = [0, 1].map(() => device.createBuffer({ size: BATCH * BRICK ** 3, usage: B.MAP_READ | B.COPY_DST }));
+    // Dos juegos de lo que se trae: mientras se guarda una tanda, la tarjeta ya va llenando la que sigue.
+    const backs = [0, 1].map(() => [0, 1].map(() => device.createBuffer({ size: BATCH * BRICK ** 3, usage: B.MAP_READ | B.COPY_DST })));
     const where = device.createBuffer({ size: BATCH * 16, usage: B.STORAGE | B.COPY_DST });
     const limit = device.createBuffer({ size: 16, usage: B.UNIFORM | B.COPY_DST });
     device.queue.writeBuffer(limit, 0, new Float32Array([least, least * 0.4, thin.hits, thin.share]));
@@ -734,8 +758,10 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
     const radius = half * Math.sqrt(3);
     const slope = Math.hypot(1, width / 2 / focal);
     const rise = Math.hypot(1, height / 2 / focal);
+    let before = Promise.resolve();
     try {
       for (let first = 0; first < bricks.length && !stop(); first += BATCH) {
+        const [back, fineBack] = backs[(first / BATCH) % 2];
         const mine = bricks.slice(first, first + BATCH);
         device.queue.writeBuffer(where, 0, new Float32Array(mine.flatMap(([x, y, z]) => [x, y, z, 0])));
         let encoder = device.createCommandEncoder();
@@ -775,16 +801,24 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
         encoder.copyBufferToBuffer(small, 0, back, 0, long);
         encoder.copyBufferToBuffer(fine, 0, fineBack, 0, long);
         device.queue.submit([encoder.finish()]);
-        await Promise.all([back, fineBack].map((buffer) => buffer.mapAsync(GPUMapMode.READ, 0, long)));
-        const all = new Int8Array(back.getMappedRange(0, long));
-        const marks = fineBack.getMappedRange(0, long);
-        mine.forEach((_, i) => done(first + i, all.slice(i * BRICK ** 3, (i + 1) * BRICK ** 3), marked(new Uint32Array(marks, i * BRICK ** 3, BRICK ** 3 / 4))));
-        back.unmap();
-        fineBack.unmap();
-        clean();
+        const mapped = Promise.all([back, fineBack].map((buffer) => buffer.mapAsync(GPUMapMode.READ, 0, long)));
+        const old = spare.splice(0);
+        const mineDone = before.then(() => mapped).then(() => {
+          const all = new Int8Array(back.getMappedRange(0, long));
+          const marks = fineBack.getMappedRange(0, long);
+          mine.forEach((_, i) => done(first + i, all.slice(i * BRICK ** 3, (i + 1) * BRICK ** 3), marked(new Uint32Array(marks, i * BRICK ** 3, BRICK ** 3 / 4))));
+          back.unmap();
+          fineBack.unmap();
+          for (const buffer of old) buffer.destroy();
+        });
+        const last = before;
+        before = mineDone;
+        await last;
       }
+      await before;
     } finally {
-      for (const b of [cells, votes, small, fine, back, fineBack, where, limit]) b.destroy();
+      await before.catch(() => {});
+      for (const b of [cells, votes, small, fine, ...backs.flat(), where, limit]) b.destroy();
     }
   }
 
