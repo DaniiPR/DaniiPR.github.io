@@ -366,10 +366,10 @@ export function agreed(a, b, go, back) {
  * Los puntos de la foto tal como está y, si es inclinada, también los de su vista desde arriba: {count, x, y, plain, down}. `find`:
  * findFeatures o la de align-gpu.js.
  */
-export async function readFeatures(gray, width, height, pose, lens, find) {
-  const plain = await find(gray, width, height);
-  const view = lookDown(gray, width, height, pose, lens);
-  const down = view && (await (find.warped ? find.warped(gray, width, height, view.warp, { limit: 3000 }) : find(view.gray, view.width, view.height, { limit: 3000 })));
+export async function readFeatures(gray, width, height, pose, lens, find, { plain: first = null, down: known = null } = {}) {
+  const plain = await (first ?? find(gray, width, height));
+  const view = known ?? lookDown(gray, width, height, pose, lens);
+  const down = known?.seen ?? (view && (await (find.warped ? find.warped(gray, width, height, view.warp, { limit: 3000 }) : find(view.gray, view.width, view.height, { limit: 3000 }))));
   const count = plain.count + (down?.count ?? 0);
   const x = new Float32Array(count);
   const y = new Float32Array(count);

@@ -411,13 +411,29 @@ test("con los parecidos de la tarjeta gráfica quedan los mismos pares", async (
 
 test("los hilos le piden cosas a la tarjeta por su puerto, y lo que falla no detiene lo demás", async () => {
   const [far, near] = [new MessageChannel(), new MessageChannel()];
-  const card = { find: async (n) => ({ count: n }), match: async () => { throw new Error("no cabe"); } };
+  // Tres puntos: el segundo con dos giros y el tercero con ninguno.
+  const raw = (n) => {
+    const signs = new ArrayBuffer(3 * 16 + 3 * 256);
+    [[1, 0.5, 0], [2, 1, 2], [0, 0, 0]].forEach(([count, a, b], i) => {
+      new Uint32Array(signs, i * 16, 1)[0] = count;
+      new Float32Array(signs, i * 16 + 4, 2).set([a, b]);
+      new Uint8Array(signs, 48 + i * 256, 256).fill(i * 2 + 1, 0, 128).fill(i * 2 + 2, 128);
+    });
+    return { x: Float32Array.of(n, 2, 3), y: Float32Array.of(4, 5, 6), size: Float32Array.of(7, 8, 9), signs };
+  };
+  let kept = null;
+  const card = { find: async (n) => raw(n), keep: async (key, what) => void (kept = { key, ...what }), match: async () => { throw new Error("no cabe"); } };
   serve(far.port1, Promise.resolve(card));
   serve(near.port1, Promise.resolve(null));
   const one = cardOver(far.port2);
   const none = cardOver(near.port2);
   assert.equal(await one.open(), true);
-  assert.deepEqual(await Promise.all([one.find(3), one.match().catch((e) => e.message), one.find(5)]), [{ count: 3 }, "no cabe", { count: 5 }]);
+  const [three, wrong, five] = await Promise.all([one.find(3), one.match().catch((e) => e.message), one.find(5)]);
+  assert.equal(wrong, "no cabe");
+  assert.deepEqual([three.count, [...three.x], [...three.y], [...three.size], [...three.angle]], [3, [3, 2, 2], [4, 5, 5], [7, 8, 8], [0.5, 1, 2]]);
+  assert.deepEqual([three.code[0], three.code[128], three.code[256], three.code.length, five.x[0]], [1, 3, 4, 384, 5]);
+  await one.keep("a", three);
+  assert.deepEqual([kept.key, kept.count, [...kept.spots.subarray(4, 8)], kept.code.length, kept.bunches.length], ["a", 3, [2, 5, 8, 1], 384, 8]);
   await assert.rejects(none.open(), /No hay tarjeta/);
   for (const { port1, port2 } of [far, near]) for (const port of [port1, port2]) port.close();
   assert.equal(await openFinder(null), null);

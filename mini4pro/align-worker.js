@@ -25,11 +25,16 @@ function shrink(gray, width, height, by) {
 }
 
 /** El color de cada punto, para la nube. */
-function colorsAt(source, width, height, seen) {
+async function colorsAt(photo, width, height, seen) {
+  if (photo.colors) {
+    const spots = new Float32Array(seen.count * 2);
+    for (let i = 0; i < seen.count; i += 1) spots.set([seen.x[i] * seen.shrunk, seen.y[i] * seen.shrunk], i * 2);
+    return photo.colors(spots);
+  }
   const [w, h] = [Math.round(width / 4), Math.round(height / 4)];
   const canvas = new OffscreenCanvas(w, h);
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  ctx.drawImage(source, 0, 0, w, h);
+  ctx.drawImage(photo.source, 0, 0, w, h);
   const { data } = ctx.getImageData(0, 0, w, h);
   const out = new Uint8Array(seen.count * 3);
   for (let i = 0; i < seen.count; i += 1) {
@@ -52,20 +57,19 @@ const first = (fast, slow) => async (...given) => {
   }
   return slow(...given);
 };
-const find = first((...given) => card.find(...given), findFeatures);
 const alike = first((...given) => card.lookAlikes(...given), lookAlikes);
 
 /** Los puntos de una foto. Con `key` se quedan también en la tarjeta, para compararla allá con las demás. */
-async function features(gray, width, height, pose, lens, key) {
+async function features(gray, width, height, pose, lens, key, ready) {
   let seen = null;
   if (card) {
     try {
-      seen = await readFeatures(gray, width, height, pose, lens, Object.assign((...given) => card.find(...given), { warped: card.warped }));
+      seen = await readFeatures(gray, width, height, pose, lens, Object.assign((...given) => card.find(...given), { warped: card.warped }), ready);
     } catch (error) {
       console.warn(error);
     }
   }
-  seen ??= await readFeatures(gray, width, height, pose, lens, findFeatures);
+  seen ??= await readFeatures(gray, width, height, pose, lens, findFeatures, { down: ready?.down });
   for (const name of ["plain", "down"]) if (seen[name]) seen[name].key = `${key} ${name}`;
   if (card) await Promise.all([seen.plain, seen.down].map((f) => f && card.keep(f.key, f))).catch((error) => console.warn(error));
   return seen;
@@ -94,7 +98,7 @@ const jobs = {
       if (photo.width !== width || photo.height !== height) throw new Error("la foto no mide lo que dice");
       const gray = shrink(await photo.gray(), width, height, by);
       const seen = await features(gray, Math.floor(width / by), Math.floor(height / by), pose, lens, key);
-      seen.color = colorsAt(photo.source, width, height, { ...seen, shrunk: by });
+      seen.color = await colorsAt(photo, width, height, { ...seen, shrunk: by });
       return seen;
     } finally {
       photo.close();
@@ -137,10 +141,15 @@ const jobs = {
       if (photo.width !== width || photo.height !== height) throw new Error("la foto no mide lo que dice");
       const [w, h] = [Math.floor(width / by), Math.floor(height / by)];
       const gray = shrink(await photo.gray(), width, height, by);
-      const found = await locate(gray, w, h, landmarks, find, { pitches, alike });
-      if (!found) return null;
-      const seen = await features(gray, w, h, found.pose, found.lens, key);
-      seen.color = colorsAt(photo.source, width, height, { ...seen, shrunk: by });
+      // Los puntos de la foto derecha no dependen de dónde estaba: se van buscando.
+      const plain = card?.find(gray, w, h);
+      plain?.catch(() => {});
+      const place = (find) => locate(gray, w, h, landmarks, find, { pitches, alike });
+      const spot = await (card ? place(Object.assign((...given) => card.find(...given), { warped: card.warped })).catch(() => place(findFeatures)) : place(findFeatures));
+      if (!spot) return null;
+      const { down, ...found } = spot;
+      const seen = await features(gray, w, h, found.pose, found.lens, key, { plain, down });
+      seen.color = await colorsAt(photo, width, height, { ...seen, shrunk: by });
       return { ...found, seen };
     } finally {
       photo.close();

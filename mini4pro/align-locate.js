@@ -13,6 +13,23 @@ const FITS = 6;
 
 export const videoLens = (width, height) => Float64Array.of(VIDEO_FOCAL * width, width / 2, height / 2, 0, 0, 0, 0);
 
+/**
+ * La vista desde arriba con que se ubicó la foto, contada desde donde de verdad estaba, para no hacerla y buscarle los puntos otra
+ * vez. null si no sirve: la inclinación supuesta quedó lejos, o la foto ya miraba casi derecho.
+ */
+function viewFrom(view, seen, tilted, { R, C }) {
+  const T = tilted.R;
+  if (!view.warp || R[8] < -0.94 || R[8] > -0.3) return null;
+  const V = view.pose.R;
+  const turn = new Float64Array(9);
+  for (let i = 0; i < 3; i += 1) for (let j = 0; j < 3; j += 1) turn[i * 3 + j] = V[i * 3] * T[j * 3] + V[i * 3 + 1] * T[j * 3 + 1] + V[i * 3 + 2] * T[j * 3 + 2];
+  const Q = new Float64Array(9);
+  for (let i = 0; i < 3; i += 1) for (let j = 0; j < 3; j += 1) Q[i * 3 + j] = turn[i * 3] * R[j] + turn[i * 3 + 1] * R[3 + j] + turn[i * 3 + 2] * R[6 + j];
+  // Tres grados.
+  if (Q[8] > -0.9986) return null;
+  return { seen, width: view.width, height: view.height, pose: { R: Q, C }, lens: view.lens, back: view.back };
+}
+
 /** Los puntos de la alineación (lo de arrange) que más fotos ven, cada uno con su firma: {count, code, at, ground}. */
 export function landmarksOf({ points, start, photo, feature }, seen, most = 10000) {
   const size = (p) => start[p + 1] - start[p];
@@ -179,7 +196,7 @@ export async function locate(gray, width, height, landmarks, find, { pitches = P
       if (at) spots.push({ at: landmarks.at.subarray(j * 3, j * 3 + 3), u: at[0], v: at[1] });
     }
     const found = resect(start, lens, spots);
-    if (found && found.inside > (best?.inside ?? ENOUGH - 1)) best = { ...found, pitch };
+    if (found && found.inside > (best?.inside ?? ENOUGH - 1)) best = { ...found, pitch, down: viewFrom(view, seen, tilted, found.pose) };
     // Con muchos en su sitio no hace falta probar otra.
     if (best?.inside >= ENOUGH * 2) break;
   }
