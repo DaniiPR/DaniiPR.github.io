@@ -570,15 +570,16 @@ export function closeBlocks(field, blocks, { fill, holes }, site, w, floors = nu
 
 /** Una celda más en cada dirección. */
 const P = N + 2;
-/** Dos más: una se gasta al emparejar. */
-const Q = N + 4;
+/** Cuántas de más trae `padded`: una se gasta al emparejar y con las otras dos se mira si algo es fino. */
+const W = 3;
+const Q = N + 2 * W;
 
-/** Copia el bloque `b` con dos celdas de sus vecinos alrededor (-128 donde no hay). Da null si por él no pasa la superficie. */
+/** Copia el bloque `b` con tres celdas de sus vecinos alrededor (-128 donde no hay). Da null si por él no pasa la superficie. */
 export function padded(field, blocks, b) {
   const [i, j, k] = field.list[b];
   const [nx, ny, nz] = field.size;
   const out = new Int8Array(Q ** 3).fill(UNSEEN);
-  const span = (s) => (s < 0 ? [N - 2, N, 0] : s ? [0, 2, N + 2] : [0, N, 2]);
+  const span = (s) => (s < 0 ? [N - W, N, 0] : s ? [0, W, N + W] : [0, N, W]);
   for (let c = -1; c <= 1; c += 1) {
     for (let b = -1; b <= 1; b += 1) {
       for (let a = -1; a <= 1; a += 1) {
@@ -607,10 +608,84 @@ export function padded(field, blocks, b) {
 }
 
 /**
- * Empareja lo medido: cada celda con sus 26 vecinas, las de al lado más que las de las esquinas. Se van los granitos de una sola
- * celda, que en la malla serían miles de triángulos sueltos. Recibe lo de `padded` y da una celda menos por cada lado.
+ * Si la celda sólida `c` es de un tubo, una tabla o una hoja de una o dos celdas: no es un granito suelto y no tiene nada macizo a dos
+ * celdas. La aspereza de una pared o del techo no cuenta.
  */
-export function evened(pad) {
+function slim(pad, c) {
+  const solid = (at) => pad[at] <= 0 && pad[at] !== UNSEEN;
+  let all = 0;
+  for (let z = -1; z <= 1; z += 1) for (let y = -1; y <= 1; y += 1) for (let x = -1; x <= 1; x += 1) if (solid(c + x + Q * (y + Q * z))) all += 1;
+  if (all < 5) return false;
+  for (const [s, a, b] of [[1, Q, Q * Q], [Q, 1, Q * Q], [Q * Q, 1, Q]]) {
+    for (const [far, wide, most] of [[-1, 1, 7], [1, 1, 7], [-2, 2, 15], [2, 2, 15]]) {
+      let here = 0;
+      for (let v = -wide; v <= wide; v += 1) for (let u = -wide; u <= wide; u += 1) if (solid(c + far * s + u * a + v * b)) here += 1;
+      if (here >= most) return false;
+    }
+  }
+  return true;
+}
+
+/** Hojas: lo que está debajo de lo alto de una copa a más de esto del techo o del suelo (m). */
+const LEAF = 0.4;
+/** Cuánto se engorda lo fino (de 127): algo menos de una celda por lado, lo que se pierde al emparejar. */
+const MORE = 36;
+
+/** Si el punto [x, y, z] (en celdas del campo) es de una copa. `crown`: lo de `shaded`, en `w` por `h` columnas. */
+export function inCrown(crown, w, h, voxel, x, y, z) {
+  const [u, v] = [Math.floor(x), Math.floor(y)];
+  return u >= 0 && v >= 0 && u < w && v < h && z > crown[v * w + u] + LEAF / voxel;
+}
+
+/**
+ * Lo más alto del techo o del suelo (`roofs`, lo de `roofsOf`) a menos de medio metro de cada columna; -Infinity donde no hay. Un tubo
+ * de verja queda por encima; lo que queda por debajo, junto a una pared o debajo de un alero, casi siempre es una pared mal vista.
+ */
+export function eavesOf(roofs, w, h, voxel) {
+  const k = Math.max(1, Math.round(0.25 / voxel));
+  const [W2, H2] = [Math.ceil(w / k), Math.ceil(h / k)];
+  const most = new Float32Array(W2 * H2).fill(-Infinity);
+  for (let v = 0, c = 0; v < h; v += 1) {
+    for (let u = 0; u < w; u += 1, c += 1) {
+      const at = Math.floor(v / k) * W2 + Math.floor(u / k);
+      if (roofs[c] > most[at]) most[at] = roofs[c];
+    }
+  }
+  const wide = new Float32Array(W2 * H2).fill(-Infinity);
+  for (let v = 0; v < H2; v += 1) {
+    for (let u = 0; u < W2; u += 1) {
+      for (let y = Math.max(0, v - 1); y <= Math.min(H2 - 1, v + 1); y += 1) {
+        for (let x = Math.max(0, u - 1); x <= Math.min(W2 - 1, u + 1); x += 1) wide[v * W2 + u] = Math.max(wide[v * W2 + u], most[y * W2 + x]);
+      }
+    }
+  }
+  return Float32Array.from(roofs, (_, c) => wide[Math.floor(Math.floor(c / w) / k) * W2 + Math.floor((c % w) / k)]);
+}
+
+/**
+ * Desde qué celda hacia arriba empieza en cada columna del bloque [i, j, k] lo que está a más de `over` m de `ground` (celdas desde el
+ * fondo), como lo quiere `evened`. Con lo de `shaded` y LEAF son las hojas; con lo de `eavesOf` y 0, lo que no tapa un techo.
+ */
+export function leavesOf(ground, w, h, voxel, [i, j, k], over = LEAF) {
+  const out = new Float32Array(P * P).fill(Infinity);
+  for (let y = 0; y < P; y += 1) {
+    for (let x = 0; x < P; x += 1) {
+      const [u, v] = [i * N - 1 + x, j * N - 1 + y];
+      if (u < 0 || v < 0 || u >= w || v >= h) continue;
+      const from = ground[v * w + u] + over / voxel - (k * N - 1);
+      if (from < P) out[y * P + x] = from;
+    }
+  }
+  return out;
+}
+
+/**
+ * Empareja lo medido: cada celda con sus 26 vecinas, las de al lado más que las de las esquinas. Se van los granitos de una sola
+ * celda, que en la malla serían miles de triángulos sueltos. Un tubo o una hoja se irían también, porque casi todas sus vecinas son
+ * aire: se engordan, si están desde `open` hacia arriba. En las copas (desde `leaves`) todo, porque con el viento cada foto vio la hoja en
+ * otro sitio. `leaves` y `open`: lo de `leavesOf`. Recibe lo de `padded` y da dos celdas menos por cada lado.
+ */
+export function evened(pad, leaves = null, open = null) {
   let now = new Float32Array(Q ** 3);
   let sure = new Float32Array(Q ** 3);
   for (let c = 0; c < pad.length; c += 1) if (pad[c] !== UNSEEN) [now[c], sure[c]] = [pad[c], 1];
@@ -626,7 +701,12 @@ export function evened(pad) {
   const out = new Int8Array(P ** 3);
   for (let z = 0, to = 0; z < P; z += 1) {
     for (let y = 0; y < P; y += 1) {
-      for (let x = 0, c = 1 + Q * (y + 1 + Q * (z + 1)); x < P; x += 1, c += 1, to += 1) out[to] = pad[c] === UNSEEN ? UNSEEN : Math.round(now[c] / sure[c]);
+      for (let x = 0, c = W - 1 + Q * (y + W - 1 + Q * (z + W - 1)); x < P; x += 1, c += 1, to += 1) {
+        out[to] = pad[c] === UNSEEN ? UNSEEN : Math.round(now[c] / sure[c]);
+        if (out[to] === UNSEEN) continue;
+        if (leaves && z >= leaves[y * P + x]) out[to] = Math.max(-127, out[to] - MORE);
+        else if (out[to] > 0 && out[to] < MORE && pad[c] <= 0 && !(open && z < open[y * P + x]) && slim(pad, c)) out[to] -= MORE;
+      }
     }
   }
   return out;

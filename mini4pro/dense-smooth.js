@@ -1,5 +1,6 @@
 // Arregla la malla antes de pegarle las fotos: le quita los pedacitos que quedaron en el aire y alisa la aspereza de lo medido
 // sin redondear las orillas del techo.
+import { straight } from "./dense-thin.js?v=20261229b";
 
 /**
  * Los triángulos que quedan sin los pedacitos sueltos: los que no llegan a `least` m² (ni a `long` m de punta a punta, para no
@@ -44,21 +45,26 @@ export function withoutCrumbs(position, index, { least = 0.4, long = 2.5, keep =
     if (kept > 0.3 * many) return true;
     return area >= least && (area >= 4 * least || hi[2] - lo[2] >= long || Math.hypot(hi[0] - lo[0], hi[1] - lo[1]) < 4 * area);
   };
-  for (const part of parts.values()) part.stays = stays(part);
+  // Un tramo de tubo o de cable pesa poco, pero es largo y derecho.
+  const lines = new Map();
+  for (const [id, part] of parts) {
+    part.stays = stays(part);
+    if (!part.stays && part.volume > 0 && Math.hypot(...part.hi.map((v, d) => v - part.lo[d])) > 0.8) lines.set(id, []);
+  }
+  if (lines.size) for (let t = 0; t < index.length; t += 3) lines.get(find(index[t]))?.push([0, 1, 2].map((d) => position[index[t] * 3 + d]));
+  for (const [id, points] of lines) parts.get(id).stays = straight(points, 1);
   const out = [];
   for (let t = 0; t < index.length; t += 3) if (parts.get(find(index[t])).stays) out.push(index[t], index[t + 1], index[t + 2]);
   return Uint32Array.from(out);
 }
 
-/**
- * Alisa la malla en dos pasos: primero las direcciones de los triángulos, cada una con las vecinas que apuntan casi igual (así la
- * pared y el techo no se mezclan), y después mueve los vértices para que cuadren con ellas. Ninguno se aleja más de `most` m de
- * donde se midió. Cambia `position`.
- */
-export function smoothMesh(position, index, near, { passes = [[10, 0.33], [14, 0.25], [14, 0.2]], moves = 12, most = 0.04 } = {}) {
+/** Vueltas para alisar las direcciones: [cuántas, cuánto pueden diferir dos vecinas para mezclarse]. */
+export const PASSES = [[10, 0.33], [14, 0.25], [14, 0.2]];
+
+/** Hacia dónde mira cada triángulo y cuánto pesa: {normal (tres por triángulo), area}. */
+export function facing(position, index) {
   const n = index.length / 3;
-  const count = position.length / 3;
-  let normal = new Float32Array(n * 3);
+  const normal = new Float32Array(n * 3);
   const area = new Float32Array(n);
   for (let t = 0; t < n; t += 1) {
     const [a, b, c] = [index[t * 3] * 3, index[t * 3 + 1] * 3, index[t * 3 + 2] * 3];
@@ -71,6 +77,15 @@ export function smoothMesh(position, index, near, { passes = [[10, 0.33], [14, 0
     normal[t * 3 + 1] = y / long;
     normal[t * 3 + 2] = z / long;
   }
+  return { normal, area };
+}
+
+/**
+ * Las direcciones ya alisadas: cada una con las vecinas que apuntan casi igual, así la pared y el techo no se mezclan. smooth-gpu.js hace
+ * lo mismo en la tarjeta.
+ */
+export function guided({ normal, area }, near, passes = PASSES) {
+  const n = area.length;
   // `guide`: las mismas direcciones ya promediadas, para comparar sin que confunda la aspereza.
   const blend = (from, guide, wide) => {
     const out = new Float32Array(n * 3);
@@ -106,7 +121,16 @@ export function smoothMesh(position, index, near, { passes = [[10, 0.33], [14, 0
     for (let r = 0; r < turns; r += 1) now = blend(now, guide, 1 / (2 * sharp * sharp));
     guide = now;
   }
-  normal = guide;
+  return guide;
+}
+
+/**
+ * Mueve los vértices para que los triángulos cuadren con `normal`, las direcciones de `guided`. Ninguno se aleja más de `most` m de donde
+ * se midió; `limit`: lo mismo para cada vértice, donde se quiera menos. Cambia `position`.
+ */
+export function smoothMesh(position, index, near, { moves = 12, most = 0.04, limit = null, normal = guided(facing(position, index), near) } = {}) {
+  const n = index.length / 3;
+  const count = position.length / 3;
   /** Los vértices de triángulos que quedaron virados se ponen en medio de sus vecinos. */
   const unfold = () => {
     const bad = new Uint8Array(count);
@@ -125,7 +149,7 @@ export function smoothMesh(position, index, near, { passes = [[10, 0.33], [14, 0
     const many = new Uint16Array(count);
     for (let e = 0; e < index.length; e += 1) {
       const v = index[e];
-      if (!bad[v]) continue;
+      if (!bad[v] || (limit && limit[v] < most)) continue;
       const o = index[e % 3 === 2 ? e - 2 : e + 1];
       for (let k = 0; k < 3; k += 1) sum[v * 3 + k] += position[o * 3 + k];
       many[v] += 1;
@@ -156,8 +180,9 @@ export function smoothMesh(position, index, near, { passes = [[10, 0.33], [14, 0
         position[k] += push[k] / times[v];
         far += (position[k] - start[k]) ** 2;
       }
-      if (far > most * most) {
-        const s = most / Math.sqrt(far);
+      const top = limit ? limit[v] : most;
+      if (far > top * top) {
+        const s = top / Math.sqrt(far);
         for (let k = v * 3; k < v * 3 + 3; k += 1) position[k] = start[k] + (position[k] - start[k]) * s;
       }
     }

@@ -194,7 +194,7 @@ export function addThin(field, blocks, seen, voxel, under = null, shade = null) 
 }
 
 /** Si es una sola línea recta y fina, como un cable o un poste. */
-function straight(cells, voxel) {
+export function straight(cells, voxel) {
   const middle = [0, 1, 2].map((c) => cells.reduce((sum, p) => sum + p[c], 0) / cells.length);
   const S = [0, 0, 0, 0, 0, 0];
   for (const p of cells) {

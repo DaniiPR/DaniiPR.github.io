@@ -132,12 +132,14 @@ como en «Blancos» y sigue en otro hilo (`dense-worker.js`) con la tarjeta grá
 y busca a qué distancia está cada píxel; se queda con lo que confirman varias fotos y lo junta en celdas de 2 a 8 cm
 (`dense-gpu.js`). De ahí saca la malla (`dense-mesh.js`, `dense-surface.js`): lo que ninguna foto vio, como las paredes en un
 vuelo que solo mira hacia abajo, lo cierra con lo que tiene al lado, menos debajo de las copas de los árboles y de las
-marquesinas, donde alguna foto vio que hay aire. El techo que tapa una hoja sale cerrado y a la altura del que se ve a su lado. Lo fino, como antenas, postes y hojas, se borra al juntar todas las fotos, porque
-muchas ven lo que queda detrás; por eso se cuenta aparte cuántas lo ven y se vuelve a poner lo que confirman por lo menos seis
-(`dense-thin.js`). Los postes salen algo más gruesos de lo que son, y los cables sueltos no salen. Después le quita los pedacitos
-sueltos y la aspereza sin redondear las orillas (`dense-smooth.js`). Al final escoge la mejor foto para cada parte, descarta la
-que ahí ve otra cosa que las demás, empareja los tonos entre una foto y otra con el brillo de las fotos, no el del video
-(`paint-gpu.js`, `dense-paint.js`), y escribe un GLB de unos 600,000 triángulos con una textura de hasta 8192 × 16384.
+marquesinas, donde alguna foto vio que hay aire. El techo que tapa una hoja sale cerrado y a la altura del que se ve a su lado.
+Lo fino, como antenas, postes y hojas, se borra al juntar todas las fotos, porque muchas ven lo que queda detrás; por eso se cuenta
+aparte cuántas lo ven y se vuelve a poner lo que confirman por lo menos seis (`dense-thin.js`). Los postes salen algo más gruesos de
+lo que son, y los cables sueltos no salen. Los tubos de una verja y las hojas de una palma se engordan menos de una celda antes de
+emparejar lo medido, para que no se rompan. Después le quita los pedacitos sueltos, menos los tramos largos y derechos, y la
+aspereza sin redondear las orillas (`dense-smooth.js`, y en la tarjeta `smooth-gpu.js`). Al final escoge la mejor foto para cada
+parte, descarta la que ahí ve otra cosa que las demás, empareja los tonos entre una foto y otra con el brillo de las fotos, no el
+del video (`paint-gpu.js`, `dense-paint.js`), y escribe un GLB de unos 600,000 triángulos con una textura de hasta 8192 × 16384.
 
 Con «Escoger el área primero» solo se alinean las fotos y se ve la nube de puntos en 3D (`cloud-pick.js`). Encima se escoge qué
 parte se hace: todo, una caja que empieza alrededor de la casa y se ajusta arrastrándola, o un contorno esquina por esquina
