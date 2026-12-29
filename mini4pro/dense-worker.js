@@ -25,7 +25,7 @@ const WIDTHS = [2016, 1344, 1008];
 const PATIENCE = 240;
 const TOO_SLOW = 1800;
 /** Lo visto que hace falta para poner una superficie: una foto a 10 m vale 1; a 30 m, 0.11. */
-const SURE = 1.2;
+const SURE = 0.5;
 /** Lo más cerca de una foto que se mide (m). */
 const NEAREST = 0.8;
 
@@ -251,7 +251,7 @@ async function build(gpu, { files, open, poses, cameras, cloud, area, faces = 60
     measured.push(...(await Promise.all(use.slice(k, k + 8).map((i) => stereo.points(i, poses[i], step)))));
   }
   // Los puntos que pide cada cuadro de medio metro son los que hacen falta para que haya superficie (`SURE`), con margen.
-  const inside = measuredArea(measured, area ? within(area) : areaOf(cloud, cameras.map((c) => !c.loose)), (0.3 * SURE * 0.25 * focal ** 2) / (100 * step ** 2));
+  const inside = measuredArea(measured, area ? within(area) : areaOf(cloud, cameras.map((c) => !c.loose)), (0.7 * SURE * 0.25 * focal ** 2) / (100 * step ** 2));
   const field = bricksOf((add) => {
     for (const p of measured) for (let k = 0; k < p.length; k += 3) if (inside(p[k], p[k + 1])) add(p[k], p[k + 1], p[k + 2]);
   }, voxel);

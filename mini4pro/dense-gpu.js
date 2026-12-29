@@ -30,15 +30,19 @@ const STEREO = COMMON + /* wgsl */ `
 @group(0) @binding(3) var<storage, read_write> planes: array<vec4f>;
 @group(0) @binding(4) var<storage, read_write> costs: array<f32>;
 @group(0) @binding(5) var<storage, read_write> before: array<vec4f>;
+// Las vecinas que mejor ven cada píxel, una por bit.
+@group(0) @binding(6) var<storage, read_write> chosen: array<u32>;
 
+const ALL = 0xffffffffu;
 const SIDE = 6;
 const STEP = 2;
 const N = SIDE * SIDE;
 var<private> mine: array<f32, N>;
 var<private> weight: array<f32, N>;
-var<private> total: f32;
-var<private> mean: f32;
-var<private> spread: f32;
+// Lo mismo con todas las muestras (x) y con la mitad (y).
+var<private> total: vec2f;
+var<private> mean: vec2f;
+var<private> spread: vec2f;
 var<private> state: u32;
 
 fn random() -> f32 {
@@ -55,33 +59,45 @@ fn look(p: vec2f, layer: i32) -> f32 {
 fn prepare(p: vec2i) {
   let center = vec2f(p) + 0.5;
   let here = look(center, 0);
-  total = 0.0;
-  mean = 0.0;
-  var square = 0.0;
+  total = vec2f(0.0);
+  mean = vec2f(0.0);
+  var square = vec2f(0.0);
   for (var i = 0; i < N; i++) {
     let d = vec2f(f32(i % SIDE), f32(i / SIDE)) * f32(STEP) - f32(STEP * (SIDE - 1)) * 0.5;
     let v = look(center + d, 0);
     let w = exp(-abs(v - here) / 18.0 - dot(d, d) / 60.0);
     mine[i] = v;
     weight[i] = w;
-    total += w;
-    mean += w * v;
-    square += w * v * v;
+    let both = vec2f(w, select(0.0, w, ((i % SIDE + i / SIDE) & 1) == 0));
+    total += both;
+    mean += both * v;
+    square += both * v * v;
   }
   mean /= total;
   spread = square / total - mean * mean;
 }
 
-/** De 0 (idénticas) a 2: el promedio de las tres vecinas que mejor casan, porque a las otras algo les puede tapar la vista. */
-fn compare(p: vec2i, plane: vec4f) -> f32 {
+/** Las cuatro vecinas que mejor casaron en el último compare. */
+var<private> four: u32;
+
+/**
+ * De 0 (idénticas) a 2: el promedio de las tres vecinas que mejor casan, porque a las otras algo les puede tapar la vista. Solo mira
+ * las que están en los bits de \`among\`. Con \`part\` = 1 usa una muestra sí y otra no, como un tablero: para probar basta.
+ */
+fn compare(p: vec2i, plane: vec4f, among: u32, part: i32) -> f32 {
   let r0 = ray(p);
   let slope = dot(plane.xyz, r0);
   if (slope > -0.05 || plane.w < job.near || plane.w > job.far) { return 2.0; }
   let away = plane.w * slope;
   let corner = r0 + vec3f(vec2f(-f32(STEP * (SIDE - 1)) * 0.5 / job.focal), 0.0);
   let step = f32(STEP) / job.focal;
-  var best = vec3f(2.0);
-  for (var k = 0u; k < job.count; k++) {
+  let many = select(N, N / 2, part == 1);
+  var best = vec4f(2.0);
+  var who = vec4u(31u);
+  var left = among & ((1u << job.count) - 1u);
+  while (left != 0u) {
+    let k = firstTrailingBit(left);
+    left &= left - 1u;
     let v = job.views[k];
     let t = vec3f(v.a.w, v.b.w, v.c.w) / away;
     let turn = mat3x3f(vec3f(v.a.x, v.b.x, v.c.x), vec3f(v.a.y, v.b.y, v.c.y), vec3f(v.a.z, v.b.z, v.c.z));
@@ -96,7 +112,8 @@ fn compare(p: vec2i, plane: vec4f) -> f32 {
     var sum = 0.0;
     var square = 0.0;
     var both = 0.0;
-    for (var i = 0; i < N; i++) {
+    for (var n = 0; n < many; n++) {
+      let i = select(n, 2 * n + ((n / (SIDE / 2)) & 1), part == 1);
       let q = from0 + dx * f32(i % SIDE) + dy * f32(i / SIDE);
       let s = look(q.xy / q.z * job.focal + half, i32(k) + 1);
       let w = weight[i];
@@ -104,16 +121,18 @@ fn compare(p: vec2i, plane: vec4f) -> f32 {
       square += w * s * s;
       both += w * s * mine[i];
     }
-    sum /= total;
-    let other = square / total - sum * sum;
-    let joint = both / total - sum * mean;
+    sum /= total[part];
+    let other = square / total[part] - sum * sum;
+    let joint = both / total[part] - sum * mean[part];
     // Un poco de ruido supuesto: donde no hay nada que ver, ningún plano parece perfecto.
-    let e = clamp(1.0 - joint / sqrt((spread + job.grain) * (other + job.grain)), 0.0, 2.0);
-    if (e < best.x) { best = vec3f(e, best.xy); }
-    else if (e < best.y) { best = vec3f(best.x, e, best.y); }
-    else if (e < best.z) { best.z = e; }
+    let e = clamp(1.0 - joint / sqrt((spread[part] + job.grain) * (other + job.grain)), 0.0, 2.0);
+    if (e < best.x) { best = vec4f(e, best.xyz); who = vec4u(k, who.xyz); }
+    else if (e < best.y) { best = vec4f(best.x, e, best.yz); who = vec4u(who.x, k, who.yz); }
+    else if (e < best.z) { best = vec4f(best.xy, e, best.z); who = vec4u(who.xy, k, who.z); }
+    else if (e < best.w) { best.w = e; who.w = k; }
   }
-  return dot(best, vec3f(0.4, 0.35, 0.25));
+  four = (1u << who.x) | (1u << who.y) | (1u << who.z) | (1u << who.w);
+  return dot(best.xyz, vec3f(0.4, 0.35, 0.25));
 }
 
 fn facing(n: vec3f, r: vec3f) -> vec3f {
@@ -137,7 +156,8 @@ fn start(@builtin(global_invocation_id) id: vec3u) {
   prepare(p);
   let plane = anyPlane(p);
   planes[at] = plane;
-  costs[at] = compare(p, plane);
+  costs[at] = compare(p, plane, ALL, 0);
+  chosen[at] = four;
 }
 
 /** Pasa los planos de la copia chica a la del doble de tamaño. */
@@ -153,10 +173,12 @@ fn enlarge(@builtin(global_invocation_id) id: vec3u) {
   prepare(p);
   let plane = vec4f(old.xyz, clamp(old.w * dot(old.xyz, center) / dot(old.xyz, ray(p)), job.near, job.far));
   planes[at] = plane;
-  costs[at] = compare(p, plane);
+  costs[at] = compare(p, plane, ALL, 0);
+  chosen[at] = four;
 }
 
-const AROUND = array<vec2i, 8>(vec2i(1, 0), vec2i(-1, 0), vec2i(0, 1), vec2i(0, -1), vec2i(5, 0), vec2i(-5, 0), vec2i(0, 5), vec2i(0, -5));
+/** De qué vecinos se prueba el plano: a cada uno de los cuatro lados, el que mejor casó de estos seis. */
+const AROUND = array<vec2i, 6>(vec2i(1, 0), vec2i(3, 0), vec2i(5, 0), vec2i(2, 1), vec2i(2, -1), vec2i(9, 0));
 
 /** Una vuelta para la mitad de los píxeles, como las casillas de un color en un tablero: prueba lo de sus vecinos y cambios al azar. */
 @compute @workgroup_size(8, 8)
@@ -168,29 +190,48 @@ fn improve(@builtin(global_invocation_id) id: vec3u) {
   prepare(p);
   let r = ray(p);
   var plane = planes[at];
-  var cost = costs[at];
-  for (var i = 0; i < 8; i++) {
-    let q = p + AROUND[i];
-    if (any(q < vec2i(0)) || any(q >= job.size)) { continue; }
-    let other = planes[q.y * job.size.x + q.x];
+  var mask = chosen[at];
+  var cost = compare(p, plane, mask, 1);
+  for (var side = 0; side < 4; side++) {
+    // Ver cuánto le salió a cada uno no cuesta casi nada; probar su plano, sí.
+    var o = -1;
+    var q = p;
+    var least = 9.0;
+    for (var i = 0; i < 6; i++) {
+      let d = select(AROUND[i], AROUND[i].yx, side > 1) * select(1, -1, (side & 1) == 1);
+      let s = p + d;
+      if (any(s < vec2i(0)) || any(s >= job.size)) { continue; }
+      let c = costs[s.y * job.size.x + s.x];
+      if (c < least) { least = c; o = s.y * job.size.x + s.x; q = s; }
+    }
+    if (o < 0) { continue; }
+    let other = planes[o];
     let z = other.w * dot(other.xyz, ray(q)) / dot(other.xyz, r);
     let test = vec4f(other.xyz, z);
-    let e = compare(p, test);
-    if (e < cost) { cost = e; plane = test; }
+    // Con las vecinas que le sirvieron a ese píxel basta para saber si su plano también vale aquí.
+    let e = compare(p, test, chosen[o], 1);
+    if (e < cost) { cost = e; plane = test; mask = chosen[o]; }
   }
   for (var i = 0; i < 4; i++) {
     var test = plane;
     let reach = 0.03 * pow(0.3, f32(i));
     if (i != 2) { test.w = plane.w * (1.0 + (random() - 0.5) * reach); }
     if (i != 1) { test = vec4f(facing(plane.xyz + (vec3f(random(), random(), random()) - 0.5) * reach * 20.0, r), test.w); }
-    let e = compare(p, test);
+    let e = compare(p, test, mask, 1);
     if (e < cost) { cost = e; plane = test; }
   }
-  let fresh = anyPlane(p);
-  let e = compare(p, fresh);
-  if (e < cost) { cost = e; plane = fresh; }
+  if (job.level > 0.5) {
+    let fresh = anyPlane(p);
+    let e = compare(p, fresh, ALL, 1);
+    if (e < cost) { cost = e; plane = fresh; }
+  }
+  if (all(plane == planes[at])) { return; }
+  // El que ganó con la mitad de las muestras se queda si también gana con todas, y contra todas las vecinas.
+  let sure = compare(p, plane, ALL, 0);
+  if (sure >= costs[at]) { return; }
+  costs[at] = sure;
+  chosen[at] = four;
   planes[at] = plane;
-  costs[at] = cost;
 }
 `;
 
@@ -489,6 +530,7 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
   const deep = device.createTexture({ size: [width, height, VIEWS + 1], format: "r16uint", usage: T.TEXTURE_BINDING | T.COPY_DST });
   const planes = [0, 1].map(() => device.createBuffer({ size: width * height * 16, usage: B.STORAGE | B.COPY_SRC }));
   const costs = device.createBuffer({ size: width * height * 4, usage: B.STORAGE | B.COPY_SRC });
+  const chosen = device.createBuffer({ size: width * height * 4, usage: B.STORAGE });
   const packed = device.createBuffer({ size: stride * height * 2, usage: B.STORAGE | B.COPY_SRC });
   const photos = new Map();
   /** Cada foto en colores, 16 veces más chica: su tono sin los detalles. */
@@ -578,7 +620,7 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
     const view = stack.createView({ dimension: "2d-array" });
     for (let level = LEVELS - 1; level >= 0; level -= 1) {
       const [w, h] = [width >> level, height >> level];
-      const common = (extra) => [[0, { buffer: jobBuffer({ poses, level, near, far, grain, seed: seed++, ...extra }) }], [1, view], [2, smooth], [3, { buffer: planes[now] }], [4, { buffer: costs }]];
+      const common = (extra) => [[0, { buffer: jobBuffer({ poses, level, near, far, grain, seed: seed++, ...extra }) }], [1, view], [2, smooth], [3, { buffer: planes[now] }], [4, { buffer: costs }], [6, { buffer: chosen }]];
       encoder = device.createCommandEncoder();
       if (level === LEVELS - 1) run(encoder, start, common(), w, h);
       else {
@@ -672,7 +714,7 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
 
   function destroy() {
     for (const list of [photos, tones, depths, checked, trimmed]) forget(list);
-    for (const b of [stack, deep, ...planes, costs, packed]) b.destroy();
+    for (const b of [stack, deep, ...planes, costs, chosen, packed]) b.destroy();
   }
 
   /**
