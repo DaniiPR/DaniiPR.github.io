@@ -94,7 +94,7 @@ function aim(top) {
 
 function start() {
   if (worker) return;
-  worker = new Worker("splat-worker.js?v=20261230a", { type: "module" });
+  worker = new Worker("splat-worker.js?v=20261230c", { type: "module" });
   worker.onmessage = ({ data }) => handlers[data.type](data);
   worker.onerror = (e) => handlers.error({ message: e.message || "La página no pudo cargar su cálculo. Recárgala." });
   const canvas = $("canvas");

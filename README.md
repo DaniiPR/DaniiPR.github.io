@@ -166,7 +166,8 @@ cada foto (`slidesOf`, en `dense.js`). Hace solo la casa, que encuentra ella mis
 área que se escogió en la página del modelo («Hacerla en splat», o «Verlo en splat» de un modelo que se hizo de una parte); todo el vuelo
 es la otra opción. De cada foto entra solo el pedazo donde se ve el área, a más tamaño, y de ese pedazo no cuentan los píxeles que no
 miran a través de lo que hay en ella (`columnsOf`): así las gotas no se gastan en la calle ni en las casas de al lado. Al final se quita
-lo que quedó alrededor. También abre
+lo que quedó alrededor. Un techo liso se aprende con gotas grandes y casi transparentes que se levantan medio metro y de lado se ven como
+niebla: `splat-flat.js` busca los llanos en la nube de la alineación y las aplasta contra ellos cinco veces mientras aprende. También abre
 un `.ply` hecho en otro programa (`splat-ply.js`) y guarda el suyo en ese formato, que abre cualquier visor. El entrenador es Splat.js
 (`mini4pro/vendor/splatjs/`, licencia MIT). Con fotos que solo miran hacia abajo las paredes salen borrosas: hace falta la vuelta en
 video.

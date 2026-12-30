@@ -5,6 +5,7 @@ import { initGaussians } from "./vendor/splatjs/gs/init.js";
 import { GSTrainer } from "./vendor/splatjs/gs/trainer.js";
 import { bakeOpacityCompensation, gaussiansToPly } from "./vendor/splatjs/io/ply.js";
 import { SLID, slidesOf, within } from "./dense.js?v=20261229g";
+import { flatsOf, flatten } from "./splat-flat.js?v=20261230c";
 import { PIXELS, around, boundsOf, columnsOf, cropped, enoughFor, halved, pinholes } from "./splat-job.js?v=20261230a";
 import { frameOf, hideFog, hideOutside, readPly, STRIDE } from "./splat-ply.js?v=20261230a";
 
@@ -22,7 +23,10 @@ const AHEAD = 6;
 const LEARN = { tileSsim: 0.2, errDonors: true };
 /** Lo más que mide una gota cuando se hace un área (m): sin tope crecen hacia donde ninguna foto cuenta, y dibujarlas lo pone lento. */
 const BIGGEST = 1;
-/** Con un área, en qué partes del entrenamiento se quitan las gotas que flotan: si se quedan, el techo se apoya en las de abajo y sale transparente. */
+/**
+ * Con un área, en qué partes del entrenamiento se quitan las gotas que flotan y se aplastan contra los techos y el suelo las que se levantan.
+ * Si se deja para el final, el techo se apoya en ellas y sale con manchas.
+ */
 const CLEAN = [0.25, 0.5, 0.75, 0.9, 0.97];
 /** Con menos opacidad no se ve: solo haría más pesado el archivo. */
 const INVISIBLE = Math.log(1 / 254);
@@ -239,16 +243,26 @@ async function make({ job, turns, splats, area = null }) {
   trainer.slots = cams.map((_, i) => count + i);
   const growing = growth(mine);
   const cleaning = area ? [...CLEAN] : [];
+  const flats = area && flatsOf(cloud.points, columns.low);
   const meanwhile = async () => {
     if (trainer.slots[0] === count && trainer.iter >= HALVES * turns) trainer.slots = cams.map((_, i) => i);
     if (trainer.iter >= cleaning[0] * turns) {
       cleaning.shift();
       await growing.settled();
-      if (mine === turn) await amend((data, n) => hideFog(data, n, area, columns));
+      if (mine === turn) {
+        await amend((data, n) => {
+          flatten(data, n, area, flats);
+          hideFog(data, n, area, columns);
+        });
+      }
     }
     if (mine === turn) growing.next();
   };
-  const finish = area ? () => amend((data, n) => hideOutside(data, n, area, columns)) : () => trainer.n;
+  const clear = (data, n) => {
+    flatten(data, n, area, flats);
+    return hideOutside(data, n, area, columns);
+  };
+  const finish = area ? () => amend(clear) : () => trainer.n;
   await train(mine, turns, { meanwhile, settled: growing.settled, finish });
 }
 
