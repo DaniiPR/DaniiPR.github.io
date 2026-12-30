@@ -101,6 +101,9 @@ test("las hojas que cuelgan sobre el techo se quedan, y la grama que se levanta 
   const { before, data } = after(drops, CLOUD, -0.3, true);
   assert.deepEqual([...data.subarray(0, 2 * STRIDE)], [...before.subarray(0, 2 * STRIDE)]);
   assert.ok(topOf(shapeOf(data, 2)) < 0.12);
+  // Un blanco que se pasa del límite no es una hoja, aunque el verde se pase más.
+  const white = drop([2, 2, 2.9], [0.4, 0.4, 0.9], 0.3).map((v, k) => [6, 9, 7][k - 10] ?? v);
+  assert.ok(topOf(shapeOf(after([white], CLOUD, -0.3, true).data, 0)) < 3.12);
 });
 
 test("en la última parte queda menos margen, y las medianas también se aplastan", () => {

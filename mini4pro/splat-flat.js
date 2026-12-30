@@ -45,7 +45,7 @@ const [STAND, BESIDE] = [0.15, 0.35];
 /** El salto que puede haber entre los puntos de una misma cosa, de abajo a arriba, y en una pared, que tiene menos (m). */
 const [GAP, BARE] = [0.2, 0.8];
 /** Lo verde que es una hoja: cuánto le gana al azul y lo que el rojo le puede ganar. La niebla tiene el color del techo. */
-const [GREEN, RED] = [0.4, 0.15];
+const [GREEN, RED] = [0.1, 0.04];
 /** Un cable o una pata es largo por un solo lado: lo que mide por el segundo. Una mancha es gruesa por los tres (m). */
 const [LINE, BLOB] = [0.04, 0.1];
 /** Junto a un equipo la niebla es ancha por dos lados (m) y no llega a esta opacidad. */
@@ -291,7 +291,7 @@ export function flatten(data, n, outline, flats, late = false) {
       axes = axesOf(data, at);
     }
     // Las hojas se quedan: la nube tiene pocos puntos de ellas y la niebla es del color del techo.
-    const [red, green, blue] = data.subarray(at + 10, at + 13);
+    const [red, green, blue] = [10, 11, 12].map((k) => visible(data[at + k]));
     if (green > blue + GREEN && green > red - RED && !(flat?.ground && over < OWN)) return false;
     if (roof && roof !== flat && under + thick(roof.n) > rise && !flats.top(x, y, roof, 0, GAP)) {
       squeeze(data, at, axes, roof.n, (rise - under) / thick(roof.n));
@@ -301,7 +301,7 @@ export function flatten(data, n, outline, flats, late = false) {
     const up = thick(flat.n);
     if (over + up <= rise) return false;
     const [, middle, least] = axes.map((axis) => Math.hypot(...axis)).sort((a, b) => b - a);
-    const opacity = 1 / (1 + Math.exp(-data[at + 13]));
+    const opacity = visible(data[at + 13]);
     const solid = opacity > SOLID;
     if (solid && middle < LINE) return false;
     // Una pared que empieza debajo del techo se ve en la nube también ahí. Si no, es de dentro de la casa.
@@ -327,6 +327,11 @@ export function flatten(data, n, outline, flats, late = false) {
     let turns = 3;
     while (turns > 0 && press(i * STRIDE)) turns -= 1;
   }
+}
+
+/** El color y la opacidad como se ven, de 0 a 1: el entrenador guarda los dos sin límite. */
+function visible(v) {
+  return 1 / (1 + Math.exp(-v));
 }
 
 function isWall(axes, n) {
