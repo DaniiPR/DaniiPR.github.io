@@ -56,9 +56,10 @@ test("con una medida real el modelo entero cambia de tamaño, y nada más", asyn
   assert.deepEqual([big.w, big.h, big.cell, big.x0, big.y0, big.z[0], Number.isNaN(big.z[1]), big.shaded], [2, 1, 0.04, -8, 6, 10, true, null]);
   assert.equal(sizedTops(undefined, 2), undefined);
 
-  const again = { origin: [18, -66], used: 1, job: { files: ["a"], poses: [{ R: [1], C: [1, 2, 3] }], cameras: ["c"], cloud: { points: Float32Array.of(1, 2, 3), start: [0, 1], photo: [0] } } };
+  const again = { origin: [18, -66], used: 1, area: [[0, 0], [3, 0], [3, 1]], job: { files: ["a"], poses: [{ R: [1], C: [1, 2, 3] }], cameras: ["c"], cloud: { points: Float32Array.of(1, 2, 3), start: [0, 1], photo: [0] } } };
   const other = sizedAgain(again, 2);
   assert.deepEqual([other.job.poses[0], [...other.job.cloud.points], other.job.cloud.start, other.job.files, other.origin], [{ R: [1], C: [2, 4, 6] }, [2, 4, 6], [0, 1], ["a"], [18, -66]]);
+  assert.deepEqual(other.area, [[0, 0], [6, 0], [6, 2]]);
   assert.deepEqual(again.job.poses[0].C, [1, 2, 3], "la de antes no cambia");
   assert.equal(sizedAgain(undefined, 2), undefined);
 });
