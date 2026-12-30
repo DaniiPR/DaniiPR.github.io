@@ -160,9 +160,16 @@ larga tomada en el sitio la deja en 0.1 a 0.2 %. Pide WebGPU: Chrome o Edge en u
 matas y los postes se ven casi como en las fotos, pero la superficie no sirve para medir: para techos y sombra está el modelo. Se hace
 con las mismas fotos y capturas, que alinea `photos-model.js`, o llega ya alineado desde el modelo con «Verlo en splat».
 `splat-worker.js` endereza las fotos en la tarjeta gráfica, entrena las gotas y las dibuja mientras aprenden; `splat-job.js` decide a
-qué tamaño entra cada foto y de qué color empieza cada punto. También abre un `.ply` hecho en otro programa (`splat-ply.js`) y guarda el
-suyo en ese formato, que abre cualquier visor. El entrenador es Splat.js (`mini4pro/vendor/splatjs/`, licencia MIT). Con fotos que solo
-miran hacia abajo las paredes salen borrosas: hace falta la vuelta en video.
+qué tamaño entra cada foto. La primera cuarta parte aprende con las fotos a la mitad, que tarda menos. Compara también el dibujo de la
+foto y no solo el color, pone las gotas nuevas donde más se equivoca y deshace lo que avanzó el dron mientras tomaba
+cada foto (`slidesOf`, en `dense.js`). Hace solo la casa, que encuentra ella misma, o el
+área que se escogió en la página del modelo («Hacerla en splat», o «Verlo en splat» de un modelo que se hizo de una parte); todo el vuelo
+es la otra opción. De cada foto entra solo el pedazo donde se ve el área, a más tamaño, y de ese pedazo no cuentan los píxeles que no
+miran a través de lo que hay en ella (`columnsOf`): así las gotas no se gastan en la calle ni en las casas de al lado. Al final se quita
+lo que quedó alrededor. También abre
+un `.ply` hecho en otro programa (`splat-ply.js`) y guarda el suyo en ese formato, que abre cualquier visor. El entrenador es Splat.js
+(`mini4pro/vendor/splatjs/`, licencia MIT). Con fotos que solo miran hacia abajo las paredes salen borrosas: hace falta la vuelta en
+video.
 
 Pruebas: `node --test mini4pro/test/planner.test.mjs mini4pro/test/sync.test.mjs mini4pro/test/ppk.test.mjs`
 (o `node --test mini4pro/test/*.mjs` para todas; con `BLANCOS_TODO=1` prueba los 161 blancos en los 12 giros, unos dos minutos)

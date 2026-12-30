@@ -3,7 +3,7 @@
 import { EVERYTHING, firstBox, outlineOf, squareMetres } from "./cloud-area.js?v=20261229g";
 import { metresPerDegree } from "./geodesy.js?v=20261227g";
 import { drawSteps, stepClock, stepText, stepsLeft, timeText } from "./model-steps.js?v=20261229d";
-import { MOST, lengthFrom, sizedAgain, sizedGlb, sizedTops } from "./model-size.js?v=20261229h";
+import { MOST, lengthFrom, sizedAgain, sizedGlb, sizedTops } from "./model-size.js?v=20261230a";
 import { areaOf3d, crossed, lineOf } from "./roof-measure.js?v=20261227g";
 import { areaText, depthText, lengthText, noDrain, pipeTags, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261229g";
 import { fallOf, spans } from "./roof-relief.js?v=20261229g";
@@ -121,7 +121,7 @@ function refresh() {
   $("model-status").hidden = Boolean(zone);
   $("whole-button").hidden = !file?.whole;
   $("keep-model").disabled = $("zone-button").disabled = $("whole-button").disabled = Boolean(busy);
-  $("zone-make").disabled = Boolean(busy) || (zone?.area.kind === "corners" && zone.area.points.length < 3);
+  $("zone-make").disabled = $("zone-splat").disabled = Boolean(busy) || (zone?.area.kind === "corners" && zone.area.points.length < 3);
   $("zone-undo").hidden = zone?.area.kind !== "corners";
   $("zone-undo").disabled = !zone?.area.points?.length;
   $("calculate").disabled = $("outline-button").disabled = Boolean(busy) || !chosen.size || Boolean(zone);
@@ -414,7 +414,8 @@ async function make3d({ photos = null, again = null, area, faces, name, whole = 
   const next = new File([out.blob], name + ".glb", { type: "model/gltf-binary" });
   next.made = "Hecho con " + out.used + " de " + out.total + " fotos";
   next.only = area ? " Solo el área escogida: para la sombra de lo que hay alrededor hace falta el modelo entero." : "";
-  next.again = out.again;
+  // El área va con la alineación: el splat se hace de lo mismo.
+  next.again = { ...out.again, area };
   next.about = "Guarda detalles de " + number(100 * out.info.voxel) + " cm o más" + (out.info.gpu ? ", con la tarjeta " + out.info.gpu : "") + ".";
   next.sized = out.again.sized;
   next.origin = out.origin;
@@ -492,6 +493,19 @@ function closeZone() {
   picker?.dispose();
   picker = zone = null;
   refresh();
+}
+
+/** Abre la página del splat con las fotos ya alineadas. `area`: el contorno de lo único que se quiere, si no es todo. */
+function openSplat(job, area, name) {
+  const page = window.open("splat.html#modelo");
+  if (!page) return toast("El navegador no dejó abrir la página del splat. Permite las ventanas de este sitio.");
+  // La otra página avisa cuando ya puede recibir: así no hay que alinear las fotos otra vez.
+  const give = ({ origin, source, data }) => {
+    if (origin !== location.origin || source !== page || data?.type !== "splat-ready") return;
+    removeEventListener("message", give);
+    page.postMessage({ type: "splat-job", job, area, name: name.replace(/^modelo-/, "") }, location.origin);
+  };
+  addEventListener("message", give);
 }
 
 // ---------- Los techos ----------
@@ -1277,17 +1291,10 @@ $("retouch").addEventListener("toggle", () => file && showFacts());
 $("retouch-go").addEventListener("click", applyTool);
 $("retouch-undo").addEventListener("click", () => !busy && reopen(file.before, "El modelo volvió a como estaba antes del último cambio."));
 $("retouch-save").addEventListener("click", () => download(file, wholeName()));
-$("splat-button").addEventListener("click", () => {
-  const { job } = file.again;
-  const page = window.open("splat.html#modelo");
-  if (!page) return toast("El navegador no dejó abrir la página del splat. Permite las ventanas de este sitio.");
-  // La otra página avisa cuando ya puede recibir: así no hay que alinear las fotos otra vez.
-  const give = ({ origin, source, data }) => {
-    if (origin !== location.origin || source !== page || data?.type !== "splat-ready") return;
-    removeEventListener("message", give);
-    page.postMessage({ type: "splat-job", job, name: baseName().replace(/^modelo-|-casa$/g, "") }, location.origin);
-  };
-  addEventListener("message", give);
+$("splat-button").addEventListener("click", () => openSplat(file.again.job, file.again.area, baseName()));
+$("zone-splat").addEventListener("click", () => {
+  const some = zone.area.kind !== "all";
+  openSplat(zone.placed.job, some ? outlineOf(zone.area) : undefined, zone.name + (some ? "-casa" : ""));
 });
 $("zone-button").addEventListener("click", () => openZone({ placed: file.again, area: houseIn(file.again), name: baseName().replace(/-casa$/, ""), whole: file.whole ?? file }));
 $("zone-kinds").addEventListener("click", ({ target: { dataset } }) => {

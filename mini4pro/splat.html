@@ -48,7 +48,8 @@
           <p class="summary">
             Muestra la propiedad en 3D con millones de gotas de color en vez de una malla: los carros, los cables, las matas y los
             postes se ven casi como en las fotos. Es para ver y enseñar. Para medir techos y calcular sombra, usa el modelo de la otra
-            página. Todo pasa en este navegador: las fotos no se suben a ningún sitio.
+            página. La casa la encuentra sola y sale más nítida que con todo el vuelo; para otra parte, escoge el área allá y toca
+            «Hacerla en splat». Todo pasa en este navegador: las fotos no se suben a ningún sitio.
           </p>
 
           <div class="ppk-step" id="step-photos">
@@ -58,11 +59,20 @@
               <p class="ppk-step-status" id="status">Las fotos del vuelo y, si grabaste un video dándole la vuelta a la casa, sus capturas. También abre un splat ya hecho (.ply).</p>
               <div id="make-bar" class="gcp-bar" hidden><span></span></div>
               <label class="field">
+                <span>Qué se hace</span>
+                <div class="select-box gcp-select">
+                  <select id="scope">
+                    <option value="part">Solo la casa</option>
+                    <option value="all">Todo el vuelo</option>
+                  </select>
+                </div>
+              </label>
+              <label class="field">
                 <span>Calidad</span>
                 <div class="select-box gcp-select">
                   <select id="quality">
                     <option value="quick">Rápida, más o menos un minuto</option>
-                    <option value="fine">Detallada, varios minutos</option>
+                    <option value="fine">Detallada, unos tres minutos</option>
                   </select>
                 </div>
               </label>
@@ -70,7 +80,7 @@
                 <button id="photos-button" class="button primary small" type="button">Crear con fotos</button>
                 <button id="folder-button" class="button outline small" type="button">Crear con una carpeta</button>
                 <button id="open-button" class="button outline small" type="button">Abrir .ply</button>
-                <button id="again-button" class="button outline small" type="button" hidden>Hacerlo otra vez con esta calidad</button>
+                <button id="again-button" class="button outline small" type="button" hidden>Hacerlo otra vez</button>
                 <button id="stop-button" class="button outline small" type="button" hidden>Detener</button>
               </div>
             </div>
@@ -113,6 +123,6 @@
     <div id="toast" class="toast gcp-toast" role="status" hidden><span id="toast-text"></span></div>
     <div id="drop-veil" class="gcp-veil" hidden>Suelta las fotos o el splat</div>
 
-    <script type="module" src="splat-app.js?v=20261229i"></script>
+    <script type="module" src="splat-app.js?v=20261230a"></script>
   </body>
 </html>

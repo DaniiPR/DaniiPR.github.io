@@ -63,6 +63,7 @@ export function sizedAgain(again, k) {
   const { job } = again;
   return {
     ...again,
+    area: again.area?.map(([x, y]) => [x * k, y * k]),
     job: { ...job, poses: job.poses.map(({ R, C }) => ({ R, C: C.map((v) => v * k) })), cloud: { ...job.cloud, points: job.cloud.points.map((v) => v * k) } },
   };
 }

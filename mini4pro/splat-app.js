@@ -6,17 +6,20 @@ import { isPhoto, withoutCopies } from "./gcp-photos.js?v=20261229g";
 import { folderOf, inOrder } from "./photo-folders.js?v=20261226j";
 import { stepText } from "./model-steps.js?v=20261229d";
 import { ALIGNING, placePhotos } from "./photos-model.js?v=20261229i";
-import { screenCamera } from "./splat-job.js?v=20261226g";
+import { firstBox, outlineOf } from "./cloud-area.js?v=20261229g";
+import { screenCamera } from "./splat-job.js?v=20261230a";
 
 const $ = (id) => document.getElementById(id);
 /** Cuánto se entrena: vueltas y gotas como máximo. */
-const QUALITY = { quick: { turns: 10000, splats: 600000 }, fine: { turns: 30000, splats: 1500000 } };
+const QUALITY = { quick: { turns: 10000, splats: 600000 }, fine: { turns: 20000, splats: 1000000 } };
 /** Lo más que se dibuja, en píxeles: por encima no se nota y cuesta. */
 const LARGEST = 2560 * 1440 * 0.95;
 
 let worker = null;
 let placing = null;
 let job = null;
+/** El contorno de la parte que se escogió en la página del modelo, si se escogió una. */
+let chosen = null;
 let busy = null;
 let name = "splat";
 let ready = false;
@@ -34,7 +37,8 @@ function refresh() {
   $("folder-button").hidden ||= !("webkitdirectory" in $("folder-file"));
   $("again-button").hidden ||= !job;
   $("stop-button").hidden = $("make-bar").hidden = !busy;
-  $("quality").disabled = Boolean(busy);
+  $("quality").disabled = $("scope").disabled = Boolean(busy);
+  $("scope").options[0].text = chosen ? "Solo el área escogida" : "Solo la casa";
   $("save").disabled = Boolean(busy) || !ready;
   $("step-look").classList.toggle("waiting", !ready && !busy);
   $("step-photos").classList.toggle("done", ready && !busy);
@@ -90,7 +94,7 @@ function aim(top) {
 
 function start() {
   if (worker) return;
-  worker = new Worker("splat-worker.js?v=20261226g", { type: "module" });
+  worker = new Worker("splat-worker.js?v=20261230a", { type: "module" });
   worker.onmessage = ({ data }) => handlers[data.type](data);
   worker.onerror = (e) => handlers.error({ message: e.message || "La página no pudo cargar su cálculo. Recárgala." });
   const canvas = $("canvas");
@@ -115,7 +119,7 @@ const handlers = {
   },
   made({ splats, seconds }) {
     ready = true;
-    finish("Listo: " + splats.toLocaleString("en-US") + " gotas, con " + job.files.length + " fotos, en " + (seconds / 60).toFixed(1) + " min de entrenamiento." + (onlyDown(job) ? " Todas las fotos miran hacia abajo, y de lado sale borroso: con capturas de un video dándole la vuelta a la casa se ve completo." : ""));
+    finish("Listo: " + splats.toLocaleString("en-US") + " gotas, con " + job.files.length + " fotos, en " + (seconds / 60).toFixed(1) + " min de entrenamiento." + ($("scope").value === "all" ? "" : chosen ? " Solo el área que escogiste." : " Solo la casa: para otra parte, escógela en la página del modelo.") + (onlyDown(job) ? " Todas las fotos miran hacia abajo, y de lado sale borroso: con capturas de un video dándole la vuelta a la casa se ve completo." : ""));
   },
   opened({ splats }) {
     ready = true;
@@ -149,12 +153,18 @@ async function capable() {
   return false;
 }
 
+/** El contorno de lo que se hace: lo que se escogió, o el edificio que queda debajo del vuelo. Sin nada, se hace todo. */
+function outline() {
+  if ($("scope").value === "all") return null;
+  return chosen ?? outlineOf(firstBox(job.cloud.points, job.poses.filter((_, i) => !job.cameras[i].loose).map((p) => p.C)));
+}
+
 /** Entrena con lo que ya está alineado. `from`: la parte de la barra que se llevó la alineación. */
 function train(from = 0) {
   busy = { from };
   prepare();
   start();
-  worker.postMessage({ type: "make", job, ...QUALITY[$("quality").value] });
+  worker.postMessage({ type: "make", job, area: outline(), ...QUALITY[$("quality").value] });
 }
 
 async function fromPhotos(items) {
@@ -170,6 +180,7 @@ async function fromPhotos(items) {
     placing = null;
     if (!placed) return finish("Se detuvo.");
     job = placed.job;
+    chosen = null;
     train(ALIGNING);
   } catch (error) {
     placing = null;
@@ -243,6 +254,9 @@ if (opener && location.hash === "#modelo") {
     if (origin !== location.origin || source !== opener || data?.type !== "splat-job" || busy || job) return;
     if (!(await capable())) return;
     job = data.job;
+    chosen = data.area ?? null;
+    // En la otra página se escogió hacerlo todo.
+    if (!chosen) $("scope").value = "all";
     name = data.name;
     train();
   });
