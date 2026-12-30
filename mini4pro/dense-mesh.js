@@ -597,7 +597,7 @@ export function closeBlocks(field, blocks, { fill, holes }, site, w, floors = nu
 
 /** Una celda más en cada dirección. */
 const P = N + 2;
-/** Cuántas de más trae `padded`: una se gasta al emparejar y con las otras dos se mira si algo es fino. */
+/** Cuántas de más trae `padOf`: una se gasta al emparejar y con las otras dos se mira si algo es fino. */
 const W = 3;
 const Q = N + 2 * W;
 
@@ -635,8 +635,8 @@ export function crossed(field, blocks) {
   });
 }
 
-/** Las tres celdas de los vecinos que rodean al bloque `b` (-128 donde no hay), en el orden en que las lee `padOf`. */
-export function rimOf(field, blocks, b) {
+/** Las tres celdas de los vecinos que rodean al bloque `b` (`none` donde no hay), en el orden en que las lee `padOf`. */
+export function rimOf(field, blocks, b, none = UNSEEN) {
   const [i, j, k] = field.list[b];
   const [nx, ny, nz] = field.size;
   const out = new Int8Array(RIM);
@@ -651,9 +651,9 @@ export function rimOf(field, blocks, b) {
         const [p, q, t] = [i + a - 1, j + v - 1, k + c - 1];
         const n = p < 0 || q < 0 || t < 0 || p >= nx || q >= ny || t >= nz ? -1 : field.at[p + nx * (q + ny * t)];
         const cells = (x1 - x0) * (y1 - y0) * (z1 - z0);
-        if (n < 0) out.fill(UNSEEN, to, to + cells);
+        const block = blocks[n];
+        if (!block) out.fill(none, to, to + cells);
         else {
-          const block = blocks[n];
           let put = to;
           for (let z = z0; z < z1; z += 1) for (let y = y0; y < y1; y += 1) for (let e = x0 + N * (y + N * z), end = e + x1 - x0; e < end; e += 1, put += 1) out[put] = block[e];
         }
@@ -763,9 +763,11 @@ export function leavesOf(ground, w, h, voxel, [i, j, k], over = LEAF) {
  * Empareja lo medido: cada celda con sus 26 vecinas, las de al lado más que las de las esquinas. Se van los granitos de una sola
  * celda, que en la malla serían miles de triángulos sueltos. Un tubo o una hoja se irían también, porque casi todas sus vecinas son
  * aire: se engordan, si están desde `open` hacia arriba. En las copas (desde `leaves`) todo, porque con el viento cada foto vio la hoja en
- * otro sitio. `leaves` y `open`: lo de `leavesOf`. Recibe lo de `padded` y da dos celdas menos por cada lado.
+ * otro sitio. `leaves` y `open`: lo de `leavesOf`. Recibe lo de `padOf` y da dos celdas menos por cada lado.
+ * `gone`, también de `padOf`: la mitad de lo que se le quita a cada hoja porque las fotos ven a través (leaves-gpu.js). Va después de
+ * emparejar: si no, el aire de al lado se comería las hojas más finas.
  */
-export function evened(pad, leaves = null, open = null) {
+export function evened(pad, leaves = null, open = null, gone = null) {
   // Tres de cada cuatro filas son todas de aire, todas macizas o todas sin ver, igual que las de su alrededor: esas quedan como están.
   const only = new Int8Array(Q * Q);
   for (let r = 0; r < only.length; r += 1) {
@@ -825,7 +827,7 @@ export function evened(pad, leaves = null, open = null) {
           }
           out[to] = Math.round((across[c - S] + 2 * across[c] + across[c + S]) / (seenAcross[c - S] + 2 * seenAcross[c] + seenAcross[c + S]));
         }
-        if (leaves && z >= leaves[y * P + x]) out[to] = Math.max(-127, out[to] - MORE);
+        if (leaves && z >= leaves[y * P + x]) out[to] = Math.min(127, Math.max(-127, out[to] - MORE) + (gone ? 2 * gone[c] : 0));
         else if (mixed && out[to] > 0 && out[to] < MORE && pad[c] <= 0 && !(open && z < open[y * P + x]) && slim(pad, c)) out[to] -= MORE;
       }
     }
