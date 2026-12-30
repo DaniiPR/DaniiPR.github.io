@@ -76,6 +76,28 @@ test("la primera caja escoge la casa que voló el dron, girada como sus paredes,
   assert.ok(empty.kind === "box" && empty.wide >= 8 && empty.long >= 8);
 });
 
+test("la palma, los tanques y la gente sobre el techo no le ganan a las paredes al girar la primera caja", () => {
+  const a = (4 * Math.PI) / 180;
+  const [any, points] = [dice(11), []];
+  const put = (u, v, z) => points.push(u * Math.cos(a) - v * Math.sin(a), u * Math.sin(a) + v * Math.cos(a), z);
+  for (let i = 0; i < 40000; i += 1) {
+    const [u, v] = [any() * 50 - 25, any() * 50 - 25];
+    if (Math.abs(u) > 9 || Math.abs(v) > 6) put(u, v, 0);
+    else if (any() < 0.25) put(u, v, 3);
+  }
+  for (let u = -9; u < 9; u += 0.04) for (const v of [-6, 6]) put(u, v, 3.3);
+  for (let v = -6; v < 6; v += 0.04) for (const u of [-9, 9]) put(u, v, 3.3);
+  // Montones apretados que quedan en fila a 20 grados, no a los 4 de la casa.
+  for (const s of [-6, -3, 0, 3, 6]) {
+    const [x, y] = [s * Math.cos((20 * Math.PI) / 180), s * Math.sin((20 * Math.PI) / 180)];
+    for (let i = 0; i < 600; i += 1) points.push(...[x, y].map((c) => c + (any() + any() + any() - 1.5) * 0.6), 4);
+  }
+  const eyes = [];
+  for (let x = -12; x <= 12; x += 4) for (let y = -12; y <= 12; y += 4) eyes.push([x, y, 20]);
+  const { turn } = firstBox(new Float64Array(points), eyes);
+  assert.ok(Math.abs(turn - a) < 0.04, `giro ${((turn * 180) / Math.PI).toFixed(0)} grados`);
+});
+
 test("las paredes del área y el tamaño de los puntos salen de la nube", () => {
   assert.equal(wallsOf([[0, 0]], -1, 2).faces.length, 0);
   assert.equal(wallsOf([[0, 0], [1, 0]], -1, 2).faces.length, 18);

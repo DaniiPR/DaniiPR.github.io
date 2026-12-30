@@ -102,6 +102,37 @@ function grown(cells, w, h, reach, yes) {
 }
 
 /**
+ * El giro de las paredes y las orillas del techo, en radianes, de los puntos [[x, y], ...] de una casa. Con el giro bueno cada orilla
+ * es un escalón: de una columna a la siguiente cambia mucho cuántos puntos hay. Contar solo cuántos quedan juntos no sirve, porque
+ * una palma, un tanque o una persona en el techo pesan más que las paredes.
+ */
+function turnOf(points) {
+  const steps = Array.from({ length: 90 }, (_, k) => {
+    const [c, s] = [Math.cos(((k - 45) * Math.PI) / 180), Math.sin(((k - 45) * Math.PI) / 180)];
+    let sum = 0;
+    for (const at of [([x, y]) => (x * c + y * s) / LINE, ([x, y]) => (y * c - x * s) / LINE]) {
+      const places = Float64Array.from(points, at);
+      const [low, high] = places.reduce(([a, b], v) => [Math.min(a, v), Math.max(b, v)], [Infinity, -Infinity]);
+      if (!(high >= low)) continue;
+      const columns = new Float64Array(Math.ceil(high - low) + 4);
+      // Cada punto cuenta en las dos columnas más cercanas, según lo cerca que está.
+      for (const v of places) {
+        const n = Math.floor(v - low);
+        columns[n + 1] += n + 1 - (v - low);
+        columns[n + 2] += v - low - n;
+      }
+      for (let n = 1; n < columns.length; n += 1) sum += (columns[n] - columns[n - 1]) ** 2;
+    }
+    return sum;
+  });
+  // El giro bueno también lo es un poco con los de al lado; el que gana solo es casualidad.
+  const sure = (k) => steps[(k + 89) % 90] + 2 * steps[k] + steps[(k + 1) % 90];
+  let best = 45;
+  for (let k = 0; k < 90; k += 1) if (sure(k) > sure(best)) best = k;
+  return ((best - 45) * Math.PI) / 180;
+}
+
+/**
  * Una caja para empezar: alrededor del edificio más cercano a donde voló el dron, girada como sus paredes. Si nada sobresale, el
  * medio del vuelo. `eyes`: [[x, y], ...], desde dónde se tomaron las fotos.
  */
@@ -172,7 +203,7 @@ export function firstBox(points, eyes) {
     const middle = (list) => Math.max(8, (quantile(list, 0.9) - quantile(list, 0.1)) * 0.8);
     return { kind: "box", x: mx, y: my, z: ground, wide: middle(ex), long: middle(ey), turn: 0 };
   }
-  // Las paredes y las orillas del techo quedan en fila cuando el giro es el bueno: sus puntos caen en pocas columnas y pocas filas.
+  // Los puntos de la casa, sin los del suelo.
   const mine = new Uint8Array(w * h);
   for (const c of best.group) mine[c] = 1;
   const own = [];
@@ -180,22 +211,7 @@ export function firstBox(points, eyes) {
     const c = cellOf(p, CELL, w, h);
     if (c >= 0 && mine[c] && stands(p)) own.push([points[p], points[p + 1]]);
   }
-  let [turn, most] = [0, -1];
-  for (let degrees = -45; degrees < 45; degrees += 1) {
-    const a = (degrees * Math.PI) / 180;
-    const columns = new Map();
-    for (const [x, y] of own) {
-      spin(x, y, -a).forEach((v, k) => {
-        // Cada punto cuenta en las dos columnas más cercanas, según lo cerca que está.
-        const at = v / LINE;
-        const n = Math.floor(at);
-        for (const [m, part] of [[n, n + 1 - at], [n + 1, at - n]]) columns.set(m * 2 + k, (columns.get(m * 2 + k) ?? 0) + part);
-      });
-    }
-    let sum = 0;
-    for (const n of columns.values()) sum += n * n;
-    if (sum > most) [turn, most] = [a, sum];
-  }
+  const turn = turnOf(own);
   const flat = best.group.map((c) => spin(x0 + ((c % w) + 0.5) * CELL, y0 + (Math.floor(c / w) + 0.5) * CELL, -turn));
   const [u, v] = [0, 1].map((k) => Float64Array.from(flat, (p) => p[k]).sort());
   const [u0, u1, v0, v1] = [quantile(u, 0.005), quantile(u, 0.995), quantile(v, 0.005), quantile(v, 0.995)];

@@ -1,6 +1,6 @@
 // Lo que se ve mientras se hace el modelo: primero el vuelo, con cada foto en su sitio, que se enciende al mirarla y se une a las que ven
 // lo mismo; y en cuanto están alineadas, la nube de puntos en 3D, que se puede girar.
-import { EVERYTHING } from "./cloud-area.js?v=20261229g";
+import { EVERYTHING } from "./cloud-area.js?v=20261230b";
 
 /** Lo que mide una foto en el dibujo, al lado de la distancia entre dos vecinas. */
 const CARD = 0.42;
@@ -70,7 +70,7 @@ export function createMakingView(box) {
   /** Los puntos en 3D, con las cámaras. Si este navegador no puede, se queda el dibujo del vuelo. */
   async function show3d(job) {
     try {
-      const { createCloudPicker } = await import("./cloud-pick.js?v=20261229g");
+      const { createCloudPicker } = await import("./cloud-pick.js?v=20261230b");
       if (gone || cloud) return;
       cloud = createCloudPicker(box, { onArea() {} });
       canvas.hidden = true;

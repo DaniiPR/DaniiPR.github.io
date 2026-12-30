@@ -1,13 +1,13 @@
 // La página de la sombra del techo: abre un GLB o lo hace con las fotos (photos-model.js), entero o solo la casa; deja escoger los techos, calcula qué les da sombra en el año y da el modelo
 // partido en objetos. El trabajo pesado está en modelo-worker.js y el dibujo en modelo-view.js.
-import { EVERYTHING, firstBox, outlineOf, squareMetres } from "./cloud-area.js?v=20261229g";
+import { EVERYTHING, firstBox, outlineOf, squareMetres } from "./cloud-area.js?v=20261230b";
 import { metresPerDegree } from "./geodesy.js?v=20261227g";
 import { drawSteps, stepClock, stepText, stepsLeft, timeText } from "./model-steps.js?v=20261229d";
 import { MOST, lengthFrom, sizedAgain, sizedGlb, sizedTops } from "./model-size.js?v=20261230a";
 import { areaOf3d, crossed, lineOf } from "./roof-measure.js?v=20261227g";
 import { areaText, depthText, lengthText, noDrain, pipeTags, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261229g";
 import { fallOf, spans } from "./roof-relief.js?v=20261229g";
-import { createMakingView } from "./making-view.js?v=20261229g";
+import { createMakingView } from "./making-view.js?v=20261230b";
 import { createPointPanel } from "./point-panel.js?v=20261229g";
 import { placeFor } from "./sun-clock.js?v=20261229d";
 import { createSunPanel, hoursColors } from "./sun-panel.js?v=20261229h";
@@ -468,7 +468,7 @@ function showZone() {
 
 async function openZone(next) {
   try {
-    const { createCloudPicker } = await import("./cloud-pick.js?v=20261229g");
+    const { createCloudPicker } = await import("./cloud-pick.js?v=20261230b");
     if (busy || zone) return;
     zone = next;
     // Primero se enseña, para que tenga tamaño.
