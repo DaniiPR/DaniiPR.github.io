@@ -28,6 +28,8 @@ const BIGGEST = 1;
  * Si se deja para el final, el techo se apoya en ellas y sale con manchas.
  */
 const CLEAN = [0.25, 0.5, 0.75, 0.9, 0.97];
+/** Desde qué parte del entrenamiento se aplasta más: apretar todo al final quita parecido con las fotos. */
+const LATE = 0.7;
 /** Con menos opacidad no se ve: solo haría más pesado el archivo. */
 const INVISIBLE = Math.log(1 / 254);
 
@@ -251,7 +253,7 @@ async function make({ job, turns, splats, area = null }) {
       await growing.settled();
       if (mine === turn) {
         await amend((data, n) => {
-          flatten(data, n, area, flats);
+          flatten(data, n, area, flats, trainer.iter >= LATE * turns);
           hideFog(data, n, area, columns);
         });
       }
@@ -259,7 +261,7 @@ async function make({ job, turns, splats, area = null }) {
     if (mine === turn) growing.next();
   };
   const clear = (data, n) => {
-    flatten(data, n, area, flats);
+    flatten(data, n, area, flats, true);
     return hideOutside(data, n, area, columns);
   };
   const finish = area ? () => amend(clear) : () => trainer.n;

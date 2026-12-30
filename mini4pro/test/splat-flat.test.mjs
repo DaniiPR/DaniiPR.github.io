@@ -30,9 +30,9 @@ function shapeOf(data, i) {
   const wide = (a, b) => [0, 1, 2].reduce((sum, k) => sum + R[a][k] * R[b][k] * Math.exp(2 * data[at + 3 + k]), 0);
   return { center: [...data.subarray(at, at + 3)], wide, hidden: data[at + 13] === HIDDEN };
 }
-const after = (drops, cloud = CLOUD, low = -0.3) => {
+const after = (drops, cloud = CLOUD, low = -0.3, late = false) => {
   const data = Float32Array.from(drops.flat());
-  flatten(data, drops.length, AREA, flatsOf(cloud, low));
+  flatten(data, drops.length, AREA, flatsOf(cloud, low), late);
   return { before: Float32Array.from(drops.flat()), data };
 };
 const near = (a, b, far = 1e-3) => assert.ok(Math.abs(a - b) < far, `${a} no es ${b}`);
@@ -65,8 +65,8 @@ test("lo que está debajo del suelo se esconde, también bajo la casa, y lo que 
 
 test("las paredes, los equipos, las gotas chicas y lo de fuera del área se quedan como estaban", () => {
   const { before, data } = after([
-    // La pared, fina de este a oeste, que sube hasta el techo y se asoma un poco.
-    drop([5.1, 0.2, 2.6], [0.03, 0.5, 0.4], 0.9),
+    // La pared, fina de este a oeste, que sube hasta el techo.
+    drop([5.1, 0.2, 2.6], [0.03, 0.5, 0.2], 0.9),
     // El lado de la consola.
     drop([-2, -0.5, 3.3], [0.02, 0.4, 0.2], 0.9),
     drop([-2.5, -0.5, 3.62], [0.3, 0.3, 0.02], 0.9),
@@ -74,6 +74,40 @@ test("las paredes, los equipos, las gotas chicas y lo de fuera del área se qued
     drop([12, 0, 0], [0.5, 0.5, 0.5]),
   ]);
   assert.deepEqual([...data], [...before]);
+});
+
+test("junto a un equipo la niebla baja al techo, y lo opaco no sube más que el equipo o la pared", () => {
+  // Un petril de 60 cm en el borde oeste y un punto malo encima de la consola.
+  const cloud = Float32Array.from([...CLOUD, ...sheet(-5, -4, -4.9, 4, () => 3.3, 0.2), ...sheet(-5, -4, -4.9, 4, () => 3.6, 0.2), -2.4, -0.5, 4.6]);
+  const { before, data } = after([
+    drop([-2.5, -0.5, 3.4], [0.4, 0.4, 0.5]),
+    drop([-2.5, -0.5, 3.4], [0.4, 0.4, 0.5], 0.9),
+    drop([-4.95, 0, 3.3], [0.03, 0.4, 0.15], 0.9),
+    drop([-4.95, 0, 3.3], [0.03, 0.4, 0.6], 0.9),
+    // Dos láminas de dentro de la casa, que en la nube no están, y una pata larga y fina.
+    drop([2, 0, 2.5], [0.6, 0.05, 0.7], 0.9),
+    drop([2, 0, 1.2], [0.6, 0.05, 1.2], 0.9),
+    drop([3, 0, 3.5], [0.02, 0.02, 0.4], 0.9),
+  ], cloud);
+  const tops = [0, 1, 2, 3, 4, 5, 6].map((i) => topOf(shapeOf(data, i)));
+  for (const i of [1, 3]) assert.ok(tops[i] > 3.6 && tops[i] < 3.8, `la ${i} llega a ${tops[i]}`);
+  for (const i of [0, 4, 5]) assert.ok(tops[i] < 3.16, `la ${i} llega a ${tops[i]}`);
+  for (const i of [2, 6]) assert.deepEqual([...data.subarray(i * STRIDE, (i + 1) * STRIDE)], [...before.subarray(i * STRIDE, (i + 1) * STRIDE)]);
+});
+
+test("las hojas que cuelgan sobre el techo se quedan, y la grama que se levanta no", () => {
+  const green = (one) => one.map((v, k) => [-0.5, 0.6, -0.8][k - 10] ?? v);
+  const drops = [drop([2, 2, 3.6], [0.3, 0.2, 0.2]), drop([2, 2, 3], [0.3, 0.2, 0.2], 0.9), drop([7, 0, 0.1], [0.4, 0.4, 0.3])].map(green);
+  const { before, data } = after(drops, CLOUD, -0.3, true);
+  assert.deepEqual([...data.subarray(0, 2 * STRIDE)], [...before.subarray(0, 2 * STRIDE)]);
+  assert.ok(topOf(shapeOf(data, 2)) < 0.12);
+});
+
+test("en la última parte queda menos margen, y las medianas también se aplastan", () => {
+  const drops = [drop([1, 1, 3], [0.4, 0.3, 0.25]), drop([2, 1, 3.05], [0.07, 0.07, 0.07])];
+  const [early, last] = [false, true].map((late) => [0, 1].map((i) => topOf(shapeOf(after(drops, CLOUD, -0.3, late).data, i)) - 3));
+  assert.ok(early[0] > 0.08 && early[0] < 0.16 && early[1] > 0.18, `${early}`);
+  assert.ok(last.every((v) => v < 0.1), `${last}`);
 });
 
 test("en un techo inclinado se aplastan a lo largo de su pendiente", () => {
@@ -94,4 +128,8 @@ test("ni una copa ni una cerca son un llano", () => {
   assert.deepEqual(flats.at(0, 0), []);
   assert.deepEqual(flats.at(-5, 6.5), []);
   assert.equal(flats.floor(0, 0), -Infinity);
+  // Unos pocos puntos casi en un plano tampoco: las hojas de alrededor son muchas más.
+  const palm = Array.from({ length: 90 }, (_, i) => [1.6 * Math.sin(i * 1.7), 1.6 * Math.sin(i * 2.3), 4 + ((i * 0.618) % 1) * 3]).flat();
+  const leaf = Array.from({ length: 10 }, (_, i) => [-0.9 + i * 0.2, Math.sin(i * 2), 5.5 + 0.5 * (-0.9 + i * 0.2)]).flat();
+  assert.deepEqual(flatsOf(Float32Array.from([...palm, ...leaf]), -9).at(0, 0), []);
 });

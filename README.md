@@ -167,10 +167,11 @@ cada foto (`slidesOf`, en `dense.js`). Hace solo la casa, que encuentra ella mis
 es la otra opción. De cada foto entra solo el pedazo donde se ve el área, a más tamaño, y de ese pedazo no cuentan los píxeles que no
 miran a través de lo que hay en ella (`columnsOf`): así las gotas no se gastan en la calle ni en las casas de al lado. Al final se quita
 lo que quedó alrededor. Un techo liso se aprende con gotas grandes y casi transparentes que se levantan medio metro y de lado se ven como
-niebla: `splat-flat.js` busca los llanos en la nube de la alineación y las aplasta contra ellos cinco veces mientras aprende. También abre
-un `.ply` hecho en otro programa (`splat-ply.js`) y guarda el suyo en ese formato, que abre cualquier visor. El entrenador es Splat.js
-(`mini4pro/vendor/splatjs/`, licencia MIT). Con fotos que solo miran hacia abajo las paredes salen borrosas: hace falta la vuelta en
-video.
+niebla: `splat-flat.js` busca los llanos en la nube de la alineación y las aplasta contra ellos cinco veces mientras aprende, con menos
+margen en la última parte y al final. Junto a un equipo o en una pared solo llegan hasta donde la nube tiene puntos, y las hojas no se
+tocan. También abre un `.ply` hecho en otro programa (`splat-ply.js`) y guarda el suyo en ese formato, que abre cualquier visor. El
+entrenador es Splat.js (`mini4pro/vendor/splatjs/`, licencia MIT). Con fotos que solo miran hacia abajo las paredes salen borrosas: hace
+falta la vuelta en video.
 
 Pruebas: `node --test mini4pro/test/planner.test.mjs mini4pro/test/sync.test.mjs mini4pro/test/ppk.test.mjs`
 (o `node --test mini4pro/test/*.mjs` para todas; con `BLANCOS_TODO=1` prueba los 161 blancos en los 12 giros, unos dos minutos)
