@@ -429,7 +429,7 @@ export function findObjects(grid, rgb, building, suns) {
     const floor = around.length ? quantile(around, 0.3) : Infinity;
     for (const c of cells) ground[c] = Math.min(ground[c], floor);
     if (kind === "Cable") {
-      // Un cable es más fino que la malla: no se separa ni se cuenta.
+      // Un cable es más fino que la malla: lo que quedó de él no se cuenta. Los que se encontraron en las fotos van aparte, en `wireShade`.
       for (const c of cells) label[c] = 0;
       return;
     }
@@ -470,20 +470,102 @@ export function labelTriangles(model, grid, building, found) {
   return out;
 }
 
-/** `masks[p * suns.length + s]`: qué objetos (bit = número) tapan el sol s en el punto p. Todo en % del sol directo del año. */
-export function summarize(masks, count, suns, objects) {
+/** Lo que mide el sol visto desde aquí, del centro a la orilla (rad). */
+const SUN = 0.00465;
+/** Qué parte del disco del sol queda de un lado de una raya que pasa a `v` radios del centro. */
+const side = (v) => (v <= -1 ? 0 : v >= 1 ? 1 : 0.5 + (v * Math.sqrt(1 - v * v) + Math.asin(v)) / Math.PI);
+
+/**
+ * Qué parte del sol tapan los cables, de 0 a 1, para cada punto del techo y cada posición del sol; donde algo ya lo tapa entero (`masks`), 0.
+ * `wires`: [{points, diameter}], derechos vistos desde arriba y con puntos igual de separados. Un cable a más de un par de metros nunca tapa
+ * el sol completo: mide menos que él.
+ */
+export function wireShade(wires, points, suns, masks) {
+  const n = suns.length;
+  const out = new Float32Array((points.length / 3) * n);
+  for (const { points: path, diameter } of wires) {
+    const last = path.length - 1;
+    const from = path[0];
+    const chord = path[last].map((v, k) => v - from[k]);
+    const long = Math.hypot(...chord);
+    if (!(long > 0.01)) continue;
+    const [ex, ey, ez] = chord.map((v) => v / long);
+    // Lo que cuelga por debajo de la recta entre las puntas.
+    const sag = path.map((p, k) => p[2] - from[2] - (chord[2] * k) / last);
+    for (let s = 0; s < n; s += 1) {
+      const { x, y, z } = suns[s];
+      // Lo más cerca que pasa el rayo de la recta entre las puntas: `u` a lo largo del cable y `off` a un lado.
+      const same = x * ex + y * ey + z * ez;
+      const [nx, ny, nz] = [y * ez - z * ey, z * ex - x * ez, x * ey - y * ex];
+      const den = nx * nx + ny * ny + nz * nz;
+      if (den < 1e-4) continue;
+      const size = Math.sqrt(den);
+      const [ux, uy, uz] = [(ex - same * x) / den, (ey - same * y) / den, (ez - same * z) / den];
+      for (let i = 0, k = s; i < points.length; i += 3, k += n) {
+        const [a, b, c] = [points[i] - from[0], points[i + 1] - from[1], points[i + 2] - from[2]];
+        const u = a * ux + b * uy + c * uz;
+        if (u < -1 || u > long + 1) continue;
+        const near = Math.max(0, Math.min(last, (u / long) * last));
+        const off = (a * nx + b * ny + (c - sag[Math.round(near)]) * nz) / size;
+        if (off > 0.5 || off < -0.5 || masks[k]) continue;
+        // Va cerca: ahora con el tramo de cable que le toca.
+        let j = Math.min(last - 1, Math.floor(near));
+        let part = 0;
+        for (let turn = 0; turn < 4; turn += 1) {
+          const [p, q] = [path[j], path[j + 1]];
+          let [fx, fy, fz] = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+          const step = Math.hypot(fx, fy, fz);
+          [fx, fy, fz] = [fx / step, fy / step, fz / step];
+          const [wx, wy, wz] = [points[i] - p[0], points[i + 1] - p[1], points[i + 2] - p[2]];
+          const [mx, my, mz] = [y * fz - z * fy, z * fx - x * fz, x * fy - y * fx];
+          const wide = mx * mx + my * my + mz * mz;
+          const [alike, toCable, toSun] = [x * fx + y * fy + z * fz, wx * fx + wy * fy + wz * fz, wx * x + wy * y + wz * z];
+          const at = (toCable - alike * toSun) / wide / step;
+          const next = Math.max(0, Math.min(last - 1, j + Math.max(-3, Math.min(3, Math.floor(at)))));
+          if (next !== j && turn < 3) {
+            j = next;
+            continue;
+          }
+          const away = (alike * toCable - toSun) / wide;
+          if (away > 0.01 && at > -0.05 && at < 1.05) {
+            // Qué franja del disco del sol tapa: el cable casi siempre es más fino que él.
+            const [middle, half] = [Math.abs(wx * mx + wy * my + wz * mz) / Math.sqrt(wide) / away / SUN, diameter / 2 / away / SUN];
+            part = side(middle + half) - side(middle - half);
+          }
+          break;
+        }
+        if (part) out[k] = Math.min(1, out[k] + part);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * `masks[p * suns.length + s]`: qué objetos (bit = número) tapan el sol s en el punto p; `wired`: lo de `wireShade`, que se suma al total y
+ * va también aparte. Todo en % del sol directo del año.
+ */
+export function summarize(masks, count, suns, objects, wired = null) {
   const n = suns.length;
   const monthly = new Array(12).fill(0);
   for (const s of suns) monthly[s.month] += s.weight;
   const by = new Map(objects.map((o) => [o.id, new Array(12).fill(0)]));
   const total = new Array(12).fill(0);
+  const wires = new Array(12).fill(0);
   let own = 0;
   const points = new Float32Array(count);
   for (let p = 0; p < count; p += 1) {
     for (let s = 0; s < n; s += 1) {
       const m = masks[p * n + s];
-      if (!m) continue;
       const { weight, month } = suns[s];
+      if (!m) {
+        const part = wired?.[p * n + s];
+        if (!part) continue;
+        wires[month] += weight * part;
+        total[month] += weight * part;
+        points[p] += weight * part * 100;
+        continue;
+      }
       if (m & 1) own += weight;
       if (m >>> 1) {
         total[month] += weight;
@@ -497,7 +579,7 @@ export function summarize(masks, count, suns, objects) {
     const months = list.map((v, i) => (monthly[i] ? (v / count / monthly[i]) * 100 : 0));
     return { year, months, worst: months.indexOf(Math.max(...months)) };
   };
-  return { total: pct(total), own: (own / count) * 100, points, objects: objects.map((o) => ({ ...o, ...pct(by.get(o.id)) })) };
+  return { total: pct(total), wires: wired && pct(wires), own: (own / count) * 100, points, objects: objects.map((o) => ({ ...o, ...pct(by.get(o.id)) })) };
 }
 
 /** Lo que hay que conservar: el edificio con 1.5 m alrededor y cada objeto con 0.6 m, en una sola pieza. En metros. */

@@ -61,7 +61,7 @@ const [STEEP, SLANT] = [0.75, 1.3];
  * `views`: [{pose: {R, C}, gray: la foto derecha de createStereo}]; `origin`: la esquina del campo. Da {above(area), across(spots)}: lo
  * que ven las fotos, juntas, en cada celda de `area` (la de `searchArea`), y los cortes de cada punto (los de `probesOn`).
  */
-function createLook({ device }, { width, height, focal }, views, origin) {
+export function createLook({ device }, { width, height, focal }, views, origin) {
   const { GPUBufferUsage: B } = globalThis;
   const smooth = device.createSampler({ magFilter: "linear", minFilter: "linear" });
   const pipeline = (code) => device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code }), entryPoint: "main" } });

@@ -46,7 +46,7 @@ export function factsText({ triangles, area, pieces, holes, textures, pixel }) {
 
 /** Aplica `tool` al GLB `file`, o solo cuenta lo que tiene si no se da: {facts, said, why, blob}. Sin `blob` si no había nada que cambiar. */
 export function retouch(file, tool, amount, onProgress = () => {}) {
-  const worker = new Worker(new URL("./mesh-tools-worker.js?v=20261229g", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./mesh-tools-worker.js?v=20261229h", import.meta.url), { type: "module" });
   return new Promise((resolve, reject) => {
     worker.onmessage = ({ data }) => {
       if (data.type === "progress") onProgress(data.part);

@@ -1,6 +1,6 @@
 // El sol a la hora y el mes que se quiera, con su sombra sobre el modelo, y las horas de sol que recibe cada parte del techo.
 import { clockText, daylight, inSun, middleOf, sideText, sunAt, sunHours } from "./sun-clock.js?v=20261229d";
-import { MONTHS } from "./shade.js?v=20261229g";
+import { MONTHS } from "./shade.js?v=20261229h";
 
 /** De pocas a muchas horas de sol. */
 const HOURS = [[62, 38, 105], [150, 52, 108], [224, 98, 64], [246, 170, 54], [255, 236, 140]];
