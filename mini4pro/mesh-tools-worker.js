@@ -1,5 +1,5 @@
 // Aplica un retoque (mesh-tools.js) a un GLB, en otro hilo, y entrega el GLB completo, la copia ligera para el diseño y lo que tiene.
-import { readModel, rejoined, withoutTubes, writeGlb } from "./glb.js?v=20261229d";
+import { readModel, rejoined, withoutTubes, writeGlb } from "./glb.js?v=20261229h";
 import { byPart, closeHoles, facts, imageBytes, imageSize, smoothed, withImages, withoutPieces } from "./mesh-tools.js?v=20261229g";
 import { buildBvh } from "./bvh.js?v=20261225a";
 import { openGpu } from "./bvh-gpu.js?v=20261227f";
@@ -190,13 +190,13 @@ const TOOLS = {
   },
 };
 
-/** Los GLB, el completo y el ligero. Cada malla se queda en las coordenadas que traía, y los tubos del techo, como estaban. */
+/** Los GLB, el completo y el ligero. Cada malla se queda en las coordenadas que traía, y los tubos y cables, como estaban. */
 function write(model, tubes) {
   const { origin } = model;
   if (Math.hypot(...origin) < 2000) {
     const position = Float32Array.from(model.position, (v, i) => v + origin[i % 3]);
-    const pipes = model.pipes.map((pipe) => ({ ...pipe, points: pipe.points.map((q) => q.map((v, k) => v + origin[k])) }));
-    model = { ...model, position, pipes, origin: [0, 0, 0] };
+    const [pipes, wires] = [model.pipes, model.wires].map((list) => list.map((one) => ({ ...one, points: one.points.map((q) => q.map((v, k) => v + origin[k])) })));
+    model = { ...model, position, pipes, wires, origin: [0, 0, 0] };
   }
   const { parts, index, position } = model;
   const { model: whole, groups } = rejoined(model, tubes);

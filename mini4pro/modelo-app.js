@@ -3,19 +3,19 @@
 import { EVERYTHING, firstBox, outlineOf, squareMetres } from "./cloud-area.js?v=20261229g";
 import { metresPerDegree } from "./geodesy.js?v=20261227g";
 import { drawSteps, stepClock, stepText, stepsLeft, timeText } from "./model-steps.js?v=20261229d";
-import { MOST, lengthFrom, sizedAgain, sizedGlb, sizedTops } from "./model-size.js?v=20261229d";
+import { MOST, lengthFrom, sizedAgain, sizedGlb, sizedTops } from "./model-size.js?v=20261229h";
 import { areaOf3d, crossed, lineOf } from "./roof-measure.js?v=20261227g";
 import { areaText, depthText, lengthText, noDrain, pipeTags, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261229g";
 import { fallOf, spans } from "./roof-relief.js?v=20261229g";
 import { createMakingView } from "./making-view.js?v=20261229g";
 import { createPointPanel } from "./point-panel.js?v=20261229g";
 import { placeFor } from "./sun-clock.js?v=20261229d";
-import { createSunPanel, hoursColors } from "./sun-panel.js?v=20261229g";
+import { createSunPanel, hoursColors } from "./sun-panel.js?v=20261229h";
 import { createModelView } from "./modelo-view.js?v=20261229d";
 import { droppedFiles } from "./dropped.js?v=20261226j";
 import { folderOf, foldersOf, inOrder } from "./photo-folders.js?v=20261226j";
-import { TOOLS, factsText, retouch } from "./retouch.js?v=20261229g";
-import { MONTHS } from "./shade.js?v=20261229g";
+import { TOOLS, factsText, retouch } from "./retouch.js?v=20261229h";
+import { MONTHS } from "./shade.js?v=20261229h";
 
 const $ = (id) => document.getElementById(id);
 const COLORS = ["#ff7a3c", "#35c46a", "#a06bff", "#e552e5", "#27c9c9", "#ff5a6e", "#b98a3a", "#8fbf3f"];
@@ -148,7 +148,7 @@ function refresh() {
 }
 
 function start() {
-  worker = new Worker("modelo-worker.js?v=20261229g", { type: "module" });
+  worker = new Worker("modelo-worker.js?v=20261229h", { type: "module" });
   worker.addEventListener("message", ({ data }) => handlers[data.type](data));
   worker.addEventListener("error", (e) => handlers.error({ during: busy, message: e.message || "La página no pudo cargar su cálculo. Recárgala." }));
 }
@@ -229,7 +229,8 @@ const handlers = {
   async opened(data) {
     opened = data;
     const [w, h] = data.size;
-    const about = () => ($("model-status").textContent = file.name + ": " + data.triangles.toLocaleString("en-US") + " triángulos, " + number(w, 0) + " × " + number(h, 0) + " m." + (file.made ? " " + file.made + (file.steps ? " en " + timeText(tookOf(file)) : "") + "." + file.only : "") + (sizeText() && " " + sizeText()) + (data.pipes.length ? " Trae aparte " + (data.pipes.length === 1 ? "un tubo" : data.pipes.length + " tubos") + " del techo." : "") + (data.textured ? "" : " Sin textura: los árboles se reconocen peor."));
+    const apart = [data.pipes.length && (data.pipes.length === 1 ? "un tubo" : data.pipes.length + " tubos") + " del techo", data.wires && (data.wires === 1 ? "un cable" : data.wires + " cables")].filter(Boolean);
+    const about = () => ($("model-status").textContent = file.name + ": " + data.triangles.toLocaleString("en-US") + " triángulos, " + number(w, 0) + " × " + number(h, 0) + " m." + (file.made ? " " + file.made + (file.steps ? " en " + timeText(tookOf(file)) : "") + "." + file.only : "") + (sizeText() && " " + sizeText()) + (apart.length ? " Trae aparte " + apart.join(" y ") + "." : "") + (data.textured ? "" : " Sin textura: los árboles se reconocen peor."));
     about();
     $("drop").hidden = true;
     $("stage").hidden = false;
@@ -406,7 +407,7 @@ async function making3d(start, last = "open") {
 /** Hace el modelo con `photos` o, si ya están alineadas, con `again`. `area` y `faces`: ver modelFromPhotos. Dice si salió. */
 async function make3d({ photos = null, again = null, area, faces, name, whole = null }) {
   if (busy) return false;
-  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261229g");
+  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261229h");
   if (photos && !enough(photos, LEAST_PHOTOS)) return false;
   const out = await making3d((onProgress) => modelFromPhotos(photos, { onProgress, again, area, faces }));
   if (!out) return false;
@@ -824,7 +825,7 @@ function showResult() {
     }),
   );
   drawMonths(total);
-  $("own-note").textContent = "Por lo que hay alrededor. Las paredes y equipos del propio edificio tapan aparte un " + percent(result.own) + ".";
+  $("own-note").textContent = "Por lo que hay alrededor. Las paredes y equipos del propio edificio tapan aparte un " + percent(result.own) + "." + (result.wires ? " Los cables quitan " + percent(result.wires.year) + ", ya contado." : "");
   $("none-note").hidden = objects.length > 0;
   $("objects").replaceChildren(...objects.map(objectRow));
   $("warnings").replaceChildren(...warnings().map((t) => make("div", "ppk-warning", t)));
@@ -1252,7 +1253,7 @@ $("make-button").addEventListener("click", () => {
 });
 $("area-first").addEventListener("click", async () => {
   const photos = basket.map((p) => p.file);
-  const { ALIGNING, LEAST_PHOTOS, placePhotos } = await import("./photos-model.js?v=20261229g");
+  const { ALIGNING, LEAST_PHOTOS, placePhotos } = await import("./photos-model.js?v=20261229h");
   if (busy || !enough(photos, LEAST_PHOTOS)) return;
   const placed = await making3d((onProgress) => placePhotos(photos, { onProgress: (step, part, what) => onProgress(step, part / ALIGNING, what) }), "adjust");
   if (placed) openZone({ placed, area: houseIn(placed), name: nameFor(photos), whole: null });

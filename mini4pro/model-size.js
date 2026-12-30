@@ -34,10 +34,10 @@ export async function sizedGlb(blob, k) {
       if (node.translation) node.translation = node.translation.map((v) => v * k);
     }
   }
-  // Los tubos del techo van en metros, en una lista aparte.
-  for (const { extras } of json.scenes ?? []) for (const pipe of extras?.pipes ?? []) {
-    pipe.points = pipe.points.map((q) => q.map((v) => v * k));
-    for (const size of ["diameter", "clearance", "length"]) pipe[size] *= k;
+  // Los tubos del techo y los cables van en metros, en listas aparte.
+  for (const { extras } of json.scenes ?? []) for (const one of [...(extras?.pipes ?? []), ...(extras?.wires ?? [])]) {
+    one.points = one.points.map((q) => q.map((v) => v * k));
+    for (const size of ["diameter", "clearance", "length"]) if (size in one) one[size] *= k;
   }
   const text = new TextEncoder().encode(JSON.stringify(json));
   const long = Math.ceil(text.length / 4) * 4;

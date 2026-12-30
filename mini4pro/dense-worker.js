@@ -12,9 +12,11 @@ import { heightGrid } from "./roof-outline.js?v=20261229g";
 import { facing, PASSES, smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261229g";
 import { guidedOn, movedOn } from "./smooth-gpu.js?v=20261229g";
 import { addThin, THIN } from "./dense-thin.js?v=20261229g";
-import { flattenUnder, tubesOf } from "./dense-pipes.js?v=20261229g";
-import { pipeWorker, searchPipes } from "./pipes-gpu.js?v=20261229g";
-import { TUBES, writeGlb } from "./glb.js?v=20261229d";
+import { CUT, flattenUnder, tubesOf } from "./dense-pipes.js?v=20261229g";
+import { createLook, pipeWorker, searchPipes } from "./pipes-gpu.js?v=20261229h";
+import { offModel, pathOf, placesOn, thickness, within as wireWithin } from "./dense-wires.js?v=20261229h";
+import { wireSearch, wireWorkers } from "./wires-gpu.js?v=20261229h";
+import { TUBES, WIRES, writeGlb } from "./glb.js?v=20261229h";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
 
 /** Avisa por qué paso va (los de model-steps.js) y qué parte del trabajo lleva hecha. */
@@ -25,6 +27,8 @@ const WIDTHS = [2016, 1344, 1008];
 /** Lo que puede tardar la tarjeta en medir todas las fotos (s) antes de pasar a un tamaño más chico, y lo más que se le espera. */
 const PATIENCE = 240;
 const TOO_SLOW = 1800;
+/** El color de los cables: gris oscuro. */
+const WIRE = 0x383838;
 /** Lo visto que hace falta para poner una superficie: una foto a 10 m vale 1; a 30 m, 0.11. */
 const SURE = 0.5;
 /** Lo más cerca de una foto que se mide (m). */
@@ -279,7 +283,7 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
     await send();
   };
   await Promise.all([opening, measuring()]);
-  const counting = pipeWorker();
+  const [counting, spinning] = [pipeWorker(), wireWorkers()];
   const send = inFlight(8);
   for (const i of use) {
     const ids = group(i);
@@ -289,6 +293,15 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   stereo.forget(stereo.depths);
   for (const i of use) await send(() => stereo.trim(i));
   await send();
+  lap("trim");
+  const wiring = await wireSearch(gpu, spinning, { width, height, focal, lo: NEAREST, hi: far }, poses);
+  for (const i of use) await send(() => wiring.add(i, stereo.photos.get(i), stereo.checked.get(i)));
+  await send();
+  // Las cuentas siguen aparte mientras se hace lo demás.
+  const strung = wiring.found().catch((error) => {
+    console.warn("No se pudieron buscar los cables:", error);
+    return null;
+  }).finally(wiring.stop);
   check();
   lap("measure");
   const [measured, step] = [[], 8];
@@ -320,7 +333,7 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   const site = siteOf(top, voxel);
   if (area) for (let c = 0; c < site.length; c += 1) if (site[c] && !inside(field.origin[0] + (c % top.w) * voxel, field.origin[1] + Math.floor(c / top.w) * voxel)) site[c] = 0;
   const roofs = roofsOf(top, voxel);
-  // Los tubos se buscan mientras se hace lo demás. Las capturas no sirven para eso: son borrosas.
+  // Los tubos también. Las capturas no sirven para eso: son borrosas.
   const sharp = use.filter((i) => !cameras[i].loose);
   const search = searchPipes(gpu, counting, { width, height, focal }, sharp.map((i) => ({ pose: poses[i], gray: stereo.photos.get(i) })), field.origin, { roofs, top: top.top, site, w: top.w, h: top.h, voxel }).catch((error) => {
     console.warn("No se pudieron buscar los tubos del techo:", error);
@@ -382,7 +395,15 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   // Los tubos van al final, cada uno con su forma, en vez del bulto que dejaban en el techo.
   const roofed = mesh.index.length / 3;
   const tubes = tubesOf(pipes, found?.sun);
+  // Y los cables, que la malla no alcanza a tener: son más finos que una celda. Los que sí tiene, como la baranda de una verja, no van dos veces.
+  const strings = offModel((await strung)?.map((wire) => wireWithin(wire, field.origin, [top.w * voxel, top.h * voxel])).filter(Boolean) ?? [], mesh);
+  const cuts = strings.length ? await createLook(gpu, { width, height, focal }, sharp.map((i) => ({ pose: poses[i], gray: stereo.photos.get(i) })), field.origin).across(placesOn(strings)) : null;
+  const wide = cuts ? thickness(strings.length, cuts, CUT.step) : [];
+  const cables = strings.map((wire, k) => ({ points: pathOf(wire), diameter: wide[k], length: wire.to - wire.from }));
   if (pipes.length) mesh = together(mesh, tubes);
+  const piped = mesh.index.length / 3;
+  if (cables.length) mesh = together(mesh, tubesOf(cables.map((c) => ({ ...c, clearance: -c.diameter / 2, tones: [0, 0] })), null, 6));
+  lap("wires");
   for (let i = 0; i < mesh.position.length; i += 1) mesh.position[i] += field.origin[i % 3];
   lap("simplify");
   say("choose", 0.8);
@@ -415,6 +436,7 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
     const c = colors[roofed + i];
     colors[roofed + i] = [16, 8, 0].reduce((all, k) => all + (Math.round((((c >> k) & 255) * light) / 4) * 4) * 2 ** k, 0);
   });
+  colors.fill(WIRE, piped);
   const plan = layout({ index: mesh.index, near, label, project, colors }, side, (main.size[0] * 2) / width, high);
   lap("layout");
   const corners = new Uint32Array(plan.vertex.length * 2);
@@ -436,14 +458,16 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   const position = new Float32Array(plan.vertex.length * 3);
   plan.vertex.forEach((v, i) => position.set(mesh.position.subarray(v * 3, v * 3 + 3), i * 3));
   const triangles = plan.index.length / 3;
+  const placed = (points) => points.map((p) => p.map((v, k) => v + field.origin[k]));
   const model = {
     glb: { json: { images: [{ bufferView: 0, mimeType: "image/jpeg" }], bufferViews: [{ byteLength: jpeg.length }] }, bin: jpeg },
     parts: [{ textured: true, image: 0, firstTriangle: 0, triangles }],
     position, uv: plan.uv, index: plan.index, origin: [0, 0, 0],
-    pipes: pipes.map(({ points, diameter, clearance, length }) => ({ points: points.map((p) => p.map((v, k) => v + field.origin[k])), diameter, clearance, length })),
+    pipes: pipes.map(({ points, diameter, clearance, length }) => ({ points: placed(points), diameter, clearance, length })),
+    wires: cables.map(({ points, ...cable }) => ({ points: placed(points), ...cable })),
   };
   const range = (from, to) => Uint32Array.from({ length: to - from }, (_, i) => from + i);
-  const blob = writeGlb(model, [{ name: "Modelo", triangles: range(0, roofed) }, { name: TUBES, triangles: range(roofed, triangles) }]);
+  const blob = writeGlb(model, [{ name: "Modelo", triangles: range(0, roofed) }, { name: TUBES, triangles: range(roofed, piped) }, { name: WIRES, triangles: range(piped, triangles) }]);
   lap("total");
   self.postMessage({ type: "done", blob, tops: { ...tops, x0: field.origin[0], y0: field.origin[1] }, info: { speed: one, triangles, photos: use.length, voxel, width, charts: plan.charts, scale: plan.scale, atlas: plan.size, bricks: field.list.length, thin: pieces, posts, times, gpu: gpu.name } });
 }

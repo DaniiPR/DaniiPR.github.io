@@ -1,10 +1,10 @@
 // El trabajo pesado de la página «Sombra del techo», en otro hilo para que no se trabe: abrir el GLB, encontrar techos y objetos,
 // seguir el sol con la tarjeta gráfica (o el procesador) y escribir el GLB por objetos.
 import { dilate } from "./grid.js?v=20261229g";
-import { imageBlob, readModel, rejoined, splitByPart, TUBES, withoutTubes, writeGlb } from "./glb.js?v=20261229d";
+import { imageBlob, readModel, rejoined, splitByPart, withoutTubes, writeGlb } from "./glb.js?v=20261229h";
 import { buildBvh, traceCpu } from "./bvh.js?v=20261225a";
 import { openGpu, traceGpu } from "./bvh-gpu.js?v=20261227f";
-import { buildingOf, colorMap, describe, findObjects, findRoofs, heightMap, labelTriangles, LEAST, perimeter, reachOf, roofPoints, summarize, sunPath } from "./shade.js?v=20261229g";
+import { buildingOf, colorMap, describe, findObjects, findRoofs, heightMap, labelTriangles, LEAST, perimeter, reachOf, roofPoints, summarize, sunPath, wireShade } from "./shade.js?v=20261229h";
 import { heightGrid, outlinesDxf, roofOutlines } from "./roof-outline.js?v=20261229g";
 import { contoursOf, reliefOf, shores, waterOf } from "./roof-relief.js?v=20261229g";
 import { volumeOf } from "./roof-measure.js?v=20261227g";
@@ -12,7 +12,7 @@ import { geoTiff } from "./geotiff.js?v=20261227g";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
 
 let model = null;
-/** El modelo sin los tubos del techo: de ahí salen los techos, el relieve y las medidas. Los tubos no son parte de la forma del techo. */
+/** El modelo sin los tubos del techo ni los cables: de ahí salen los techos, el relieve y las medidas, que no son cosa de ellos. */
 let bare = null;
 let tubes = null;
 let grid = null;
@@ -63,7 +63,7 @@ async function open(file, full) {
   const copy = { position: position.slice(), uv: uv.slice(), index: index.slice(), z: z.slice(), roofLabel: roofs.label.slice() };
   self.postMessage(
     {
-      type: "opened", ...copy, parts, size, triangles, origin, pipes: model.pipes, blobs, textured: used.size > 0,
+      type: "opened", ...copy, parts, size, triangles, origin, pipes: model.pipes, wires: model.wires.length, blobs, textured: used.size > 0,
       grid: { w, h, cell, x0, y0 }, roofs: roofs.roofs, suggested: roofs.suggested, gpu: (await gpu)?.name ?? null,
     },
     Object.values(copy).map((a) => a.buffer),
@@ -100,7 +100,9 @@ async function calculate({ chosen, latitude }) {
   }
   if (!masks) masks = traceCpu(bvh, points, suns, (p) => say("Siguiendo el sol del año", 0.6 + 0.35 * p));
   const time = performance.now() - started;
-  const sum = summarize(masks, building.points.length, suns, found.objects);
+  // Un cable no tapa el sol entero: va aparte, con la parte que tapa.
+  const wired = model.wires.length ? wireShade(model.wires, points, suns, masks) : null;
+  const sum = summarize(masks, building.points.length, suns, found.objects, wired);
   const kept = sum.objects.filter((o) => o.year >= LEAST).sort((a, b) => b.year - a.year);
   const ids = new Set(kept.map((o) => o.id));
   // Lo que casi no da sombra vuelve a ser parte del terreno.
@@ -113,7 +115,7 @@ async function calculate({ chosen, latitude }) {
   });
   result = { label, border, objects, building };
   self.postMessage({
-    type: "calculated", label: label.slice(), inside: building.inside, area: building.area, objects, total: sum.total, own: sum.own,
+    type: "calculated", label: label.slice(), inside: building.inside, area: building.area, objects, total: sum.total, own: sum.own, wires: sum.wires,
     rings: border.rings, borderArea: border.area, reach: reachOf(grid, building, suns),
     points, lost: sum.points, engine, time, rays: masks.length,
   });
@@ -231,11 +233,13 @@ async function save({ names, crop, limit }) {
     const [u, v] = [Math.floor((x - x0) / cell), Math.floor((y - y0) / cell)];
     return u >= 0 && v >= 0 && u < w && v < h && result.border.mask[v * w + u];
   };
-  const lists = new Map([[0, []], [TUBES, []], ...result.objects.map((o) => [o.id, []])]);
+  // Los tubos y los cables, cada uno en su objeto, como vinieron.
+  const loose = (tubes ?? []).map(({ part }) => ({ ...part, list: [] }));
+  const lists = new Map([[0, []], ...result.objects.map((o) => [o.id, []])]);
   for (let t = 0; t < result.label.length; t += 1) {
     const [a, b, c] = [index[t * 3] * 3, index[t * 3 + 1] * 3, index[t * 3 + 2] * 3];
     if (crop && !result.label[t] && !inside((position[a] + position[b] + position[c]) / 3, (position[a + 1] + position[b + 1] + position[c + 1]) / 3)) continue;
-    lists.get(t < bare.triangles ? result.label[t] : TUBES).push(t);
+    (t < bare.triangles ? lists.get(result.label[t]) : loose.find((p) => t < p.firstTriangle + p.triangles).list).push(t);
   }
   const groups = [{ id: 0, name: "Edificio y terreno" }, ...result.objects.map((o) => ({ id: o.id, name: names[o.id] || o.name, kind: o.kind, area: o.area }))]
     .map((g) => ({ ...g, triangles: Uint32Array.from(lists.get(g.id)) }))
@@ -258,9 +262,9 @@ async function save({ names, crop, limit }) {
       delete g.triangles;
     });
   }
-  if (lists.get(TUBES).length) groups.push({ name: TUBES, triangles: Uint32Array.from(lists.get(TUBES)) });
-  const pipes = model.pipes.filter(({ points }) => !crop || points.some(([x, y]) => inside(x, y)));
-  const blob = writeGlb({ ...model, pipes }, groups);
+  for (const { tube, list } of loose) if (list.length) groups.push({ name: tube, triangles: Uint32Array.from(list) });
+  const [pipes, wires] = [model.pipes, model.wires].map((all) => all.filter(({ points }) => !crop || points.some(([x, y]) => inside(x, y))));
+  const blob = writeGlb({ ...model, pipes, wires }, groups);
   const after = groups.reduce((s, g) => s + (g.corners ? size(g) : g.triangles.length), 0);
   self.postMessage({ type: "saved", blob, triangles: after, before });
 }
