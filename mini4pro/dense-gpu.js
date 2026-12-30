@@ -510,6 +510,12 @@ fn tone(p: vec2f) -> f32 {
   return sum / 16.0;
 }
 
+/** Qué tan verde es, de 0 a 1, sin importar qué tan claro: 0.5 es gris. */
+@fragment fn greener(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  let c = textureSampleLevel(photo, smooth_, p.xy / vec2f(textureDimensions(photo)), 0.0).rgb;
+  return vec4f(0.5 + (2.0 * c.g - c.r - c.b) / (c.r + c.g + c.b + 0.15));
+}
+
 @fragment fn halve(@builtin(position) p: vec4f) -> @location(0) vec4f {
   return vec4f(textureSampleLevel(photo, smooth_, p.xy * 2.0 / vec2f(textureDimensions(photo)), 0.0).r);
 }
@@ -542,7 +548,7 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
   const [stereo, packing, checking] = [compute(STEREO), compute(PACK), compute(CHECK)];
   const flattening = device.createShaderModule({ code: FLATTEN });
   const draw = (entryPoint, format = GRAY) => device.createRenderPipelineAsync({ layout: "auto", vertex: { module: flattening, entryPoint: "whole" }, fragment: { module: flattening, entryPoint, targets: [{ format }] }, primitive: { topology: "triangle-list" } });
-  const [start, enlarge, improve, pack, check, trimming, picking, fusing, squeezing, flatten, halve, shrink, quarter] = await Promise.all([stereo("start"), stereo("enlarge"), stereo("improve"), packing("pack"), checking("check"), compute(TRIM)("trim"), compute(PICK)("pick"), compute(FUSE)("fuse"), compute(SQUEEZE)("squeeze"), draw("flatten"), draw("halve"), draw("shrink", "rgba8unorm"), draw("quarter", "rgba8unorm")]);
+  const [start, enlarge, improve, pack, check, trimming, picking, fusing, squeezing, flatten, halve, shrink, quarter, greener] = await Promise.all([stereo("start"), stereo("enlarge"), stereo("improve"), packing("pack"), checking("check"), compute(TRIM)("trim"), compute(PICK)("pick"), compute(FUSE)("fuse"), compute(SQUEEZE)("squeeze"), draw("flatten"), draw("halve"), draw("shrink", "rgba8unorm"), draw("quarter", "rgba8unorm"), draw("greener", "r8unorm")]);
 
   const stack = device.createTexture({ size: [width, height, VIEWS + 1], mipLevelCount: LEVELS, format: GRAY, usage: T.TEXTURE_BINDING | T.COPY_DST });
   const deep = device.createTexture({ size: [width, height, VIEWS + 1], format: "r16uint", usage: T.TEXTURE_BINDING | T.COPY_DST });
@@ -553,6 +559,7 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
   const photos = new Map();
   /** Cada foto en colores, 16 veces más chica: su tono sin los detalles. */
   const tones = new Map();
+  const greens = new Map();
   const depths = new Map();
   const checked = new Map();
   /** Las mismas distancias sin la orilla de más, para lo fino. */
@@ -580,14 +587,17 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
     };
     const mip = (level) => texture.createView({ baseMipLevel: level, mipLevelCount: 1 });
     for (let level = 0; level < LEVELS; level += 1) paint(level ? halve : flatten, mip(level), level ? mip(level - 1) : null);
-    const colors = (by) => device.createTexture({ size: [Math.ceil(width / by), Math.ceil(height / by)], format: "rgba8unorm", usage: T.TEXTURE_BINDING | T.RENDER_ATTACHMENT });
-    const [middle, tone] = [colors(TINY), colors(TINY * 4)];
+    const colors = (by, format = "rgba8unorm") => device.createTexture({ size: [Math.ceil(width / by), Math.ceil(height / by)], format, usage: T.TEXTURE_BINDING | T.RENDER_ATTACHMENT });
+    const [middle, tone, green] = [colors(TINY), colors(TINY * 4), colors(TINY, "r8unorm")];
     paint(shrink, middle.createView());
     paint(quarter, tone.createView(), middle.createView());
+    paint(greener, green.createView(), middle.createView());
     device.queue.submit([encoder.finish()]);
     middle.destroy();
     tones.get(id)?.destroy();
     tones.set(id, tone);
+    greens.get(id)?.destroy();
+    greens.set(id, green);
     full.destroy();
     uniform.destroy();
     photos.set(id, texture);
@@ -743,7 +753,7 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
   }
 
   function destroy() {
-    for (const list of [photos, tones, depths, checked, trimmed]) forget(list);
+    for (const list of [photos, tones, greens, depths, checked, trimmed]) forget(list);
     for (const b of [stack, deep, ...planes, costs, chosen, packed]) b.destroy();
   }
 
@@ -829,7 +839,7 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
     }
   }
 
-  return { setPhoto, measure, confirm, trim, read, points, forget, destroy, fuse, photos, tones, depths, checked, trimmed, stride };
+  return { setPhoto, measure, confirm, trim, read, points, forget, destroy, fuse, photos, tones, greens, depths, checked, trimmed, stride };
 }
 
 /** Las celdas con voto de un bloque (cuatro por palabra), cada una `celda << 8 | voto`. */

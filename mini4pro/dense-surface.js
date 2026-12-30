@@ -1,9 +1,9 @@
 // Un hilo que saca la superficie de un bloque del volumen y la aligera, o que aligera un pedazo de la malla entera (lo usa dense-worker.js).
-import { evened, padOf, surfaceOf } from "./dense-mesh.js?v=20261229g";
+import { evened, padOf, surfaceOf } from "./dense-mesh.js?v=20261229i";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
 
 const work = new Int32Array(66 ** 3);
-const pad = new Int8Array(70 ** 3);
+const [pad, holes] = [0, 1].map(() => new Int8Array(70 ** 3));
 
 /** Aligera un pedazo de `piecesOf` hasta `target` esquinas o hasta moverlo `error` m, lo que pase primero. Da también lo que lo movió. */
 function lighten({ position, index, target, error }) {
@@ -14,8 +14,8 @@ function lighten({ position, index, target, error }) {
 self.addEventListener("message", async ({ data }) => {
   await MeshoptSimplifier.ready;
   if (!data.block) return lighten(data);
-  const { b, block, rim, place, size, voxel, error, leaves, open } = data;
-  const { position, key, index } = surfaceOf(evened(padOf(block, rim, pad), leaves, open), place, size, work);
+  const { b, block, rim, place, size, voxel, error, leaves, open, gone } = data;
+  const { position, key, index } = surfaceOf(evened(padOf(block, rim, pad), leaves, open, gone && padOf(gone.block, gone.rim, holes)), place, size, work);
   if (!index.length) return self.postMessage({ b, index });
   // Desde la esquina del bloque, para no perder decimales. La orilla no se mueve: la comparten dos bloques.
   const local = Float32Array.from(position, (v, i) => (v - place[i % 3] * 64) * voxel);

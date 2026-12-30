@@ -1,7 +1,7 @@
 // Lo fino: antenas, postes, tubos, verjas y hojas. Las fotos de lado sí los miden, pero al juntar todas las fotos los borran los rayos
 // que pasan por el lado o por encima. dense-gpu.js cuenta aparte, celda por celda, cuántas fotos ven algo ahí y cuántas ven más
 // lejos; aquí se escoge lo que de verdad es una cosa y se pone en los bloques. Sin DOM.
-import { BRICK } from "./dense-gpu.js?v=20261229g";
+import { BRICK } from "./dense-gpu.js?v=20261229i";
 
 /** Lo que tiene que pasar en una celda para contarla: fotos que ven algo a menos de `band` metros, y qué parte son de las que miran ahí. */
 export const THIN = { hits: 6, share: 0.08, band: 0.05 };

@@ -1,20 +1,21 @@
 // Hace el modelo 3D de las fotos ya alineadas, en otro hilo para que la página no se trabe: distancias en la tarjeta gráfica,
 // una sola malla cerrada y las fotos originales pegadas encima. Entrega un GLB en metros, con la altura hacia arriba.
 import { openGpu } from "./bvh-gpu.js?v=20261227f";
-import { createStereo } from "./dense-gpu.js?v=20261229g";
+import { createStereo } from "./dense-gpu.js?v=20261229i";
 import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, slidesOf, within } from "./dense.js?v=20261229g";
 import { rowsOf } from "./cell-kernels.js?v=20261229g";
-import { bricksOf, closeBlocks, crossed, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, piecesOf, press, rimOf, roofsOf, shaded, siteOf, topOf } from "./dense-mesh.js?v=20261229g";
+import { bricksOf, closeBlocks, crossed, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, piecesOf, press, rimOf, roofsOf, shaded, siteOf, topOf } from "./dense-mesh.js?v=20261229i";
 import { BEST, createPainter } from "./paint-gpu.js?v=20261229g";
 import { createOpeners, eachPhoto, openingOrder } from "./dense-photos.js?v=20261229g";
 import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261229g";
 import { heightGrid } from "./roof-outline.js?v=20261229g";
-import { facing, PASSES, smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261229g";
+import { facing, PASSES, smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261229i";
 import { guidedOn, movedOn } from "./smooth-gpu.js?v=20261229g";
-import { addThin, THIN } from "./dense-thin.js?v=20261229g";
+import { addThin, THIN } from "./dense-thin.js?v=20261229i";
 import { CUT, flattenUnder, tubesOf } from "./dense-pipes.js?v=20261229g";
 import { createLook, pipeWorker, searchPipes } from "./pipes-gpu.js?v=20261229h";
 import { offModel, pathOf, placesOn, thickness, within as wireWithin } from "./dense-wires.js?v=20261229h";
+import { crownsOf, throughLeaves } from "./leaves-gpu.js?v=20261229i";
 import { wireSearch, wireWorkers } from "./wires-gpu.js?v=20261229h";
 import { TUBES, WIRES, writeGlb } from "./glb.js?v=20261229h";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
@@ -35,12 +36,25 @@ const SURE = 0.5;
 const NEAREST = 0.8;
 
 /** Los hilos de dense-surface.js. */
-const crew = () => Array.from({ length: Math.max(1, (navigator.hardwareConcurrency || 4) - 1) }, () => new Worker(new URL("./dense-surface.js?v=20261229g", import.meta.url), { type: "module" }));
+const crew = () => Array.from({ length: Math.max(1, (navigator.hardwareConcurrency || 4) - 1) }, () => new Worker(new URL("./dense-surface.js?v=20261229i", import.meta.url), { type: "module" }));
 
-/** Saca la superficie de todos los bloques, repartidos entre varios hilos, y la junta en una sola malla. `from(b)`: {leaves, open} de `evened`. */
-async function surface(field, blocks, voxel, from, pool) {
+/**
+ * Saca la superficie de todos los bloques, repartidos entre varios hilos, y la junta en una sola malla. `from(b)`: {leaves, open} de `evened`;
+ * `gone`: lo de `throughLeaves`.
+ */
+async function surface(field, blocks, voxel, from, pool, gone) {
   const parts = new Array(blocks.length);
   const some = crossed(field, blocks);
+  const [nx, ny] = field.size;
+  // Si a este bloque o a alguno de los de al lado hay que quitarle algo.
+  const beside = (b) => {
+    const [i, j, k] = field.list[b];
+    for (let n = 0; n < 27; n += 1) {
+      const [x, y, z] = [i + (n % 3) - 1, j + (Math.floor(n / 3) % 3) - 1, k + Math.floor(n / 9) - 1];
+      if (x >= 0 && y >= 0 && z >= 0 && x < nx && y < ny && gone[field.at[x + nx * (y + ny * z)]]) return true;
+    }
+    return false;
+  };
   let next = 0;
   let done = 0;
   await Promise.all(pool.map((worker) => new Promise((ok, fail) => {
@@ -52,7 +66,8 @@ async function surface(field, blocks, voxel, from, pool) {
         if (!some[b]) continue;
         // Aquí se junta lo menos posible, porque los demás hilos esperan por este: cada uno arma su bloque.
         const [block, rim] = [blocks[b].slice(), rimOf(field, blocks, b)];
-        worker.postMessage({ b, block, rim, ...from(b), place: field.list[b], size: field.size, voxel, error: voxel * 0.25 }, [block.buffer, rim.buffer]);
+        const holes = beside(b) ? { block: gone[b]?.slice() ?? new Int8Array(64 ** 3), rim: rimOf(field, gone, b, 0) } : null;
+        worker.postMessage({ b, block, rim, gone: holes, ...from(b), place: field.list[b], size: field.size, voxel, error: voxel * 0.25 }, [block.buffer, rim.buffer, ...(holes ? [holes.block.buffer, holes.rim.buffer] : [])]);
         return;
       }
       ok();
@@ -359,11 +374,16 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   lap("thin");
   // Solo lo que está justo encima o debajo de una copa: engordar la pared de al lado la movería.
   const crown = shaded(filled, top.w, top.h, voxel, 0.1, 1.5);
+  const lookers = sharp.map((i) => ({ pose: poses[i], gray: stereo.photos.get(i), green: stereo.greens.get(i), ranges: stereo.checked.get(i) }));
+  const gone = await throughLeaves(gpu, { width, height, focal, lo: NEAREST, hi: far }, lookers, crownsOf(field, blocks, crown, top, voxel), field, voxel);
+  stereo.forget(stereo.greens);
+  check();
+  lap("leaves");
   const eaves = eavesOf(roofs, top.w, top.h, voxel);
   const over = (ground, b, m) => leavesOf(ground, top.w, top.h, voxel, field.list[b], m);
   say("surface", 0.61);
   const pool = crew();
-  let mesh = await surface(field, blocks, voxel, (b) => ({ leaves: over(crown, b), open: over(eaves, b, 0) }), pool);
+  let mesh = await surface(field, blocks, voxel, (b) => ({ leaves: over(crown, b), open: over(eaves, b, 0) }), pool, gone);
   blocks.length = 0;
   lap("surface");
   say("pipes", 0.71);
