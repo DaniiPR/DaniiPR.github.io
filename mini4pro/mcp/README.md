@@ -56,8 +56,34 @@ GitHub: no se guarda nada).
 
 ## Teléfono y claude.ai
 
-Necesitan el conector en un servidor de internet (no en la PC). El protocolo ya está separado del transporte
-(`rpc.mjs`), así que falta solo la parte HTTP y dónde alojarlo.
+El mismo conector por internet (`remote.mjs`), alojado gratis en Cloudflare Workers (`worker.mjs` y `wrangler.jsonc`, en la
+raíz del repositorio). Se conecta una vez en la computadora y queda también en la app de Claude del teléfono:
+
+1. En [claude.ai → Personalizar → Conectores](https://claude.ai/customize/connectors), añade un conector personalizado con la
+   dirección `https://mini4pro.<cuenta>.workers.dev/mcp` (abrir la dirección sin `/mcp` la enseña completa).
+2. Pulsa Conectar y pega el token de GitHub, el mismo de la sincronización.
+
+### Quién puede usarlo
+
+La dirección es pública, pero solo entra quien pegue un token que pueda escribir en `DaniiPR/mini4pro-app`, que es privado; se
+comprueba con GitHub al entrar y cada vez que se renueva el permiso.
+
+- El token de GitHub no se guarda en el servidor: va cifrado (AES-256-GCM) dentro de las llaves que recibe Claude. La clave para
+  abrirlas la inventa el servidor la primera vez y nunca sale de él. No hay secretos que configurar ni en el repositorio.
+- La llave de entrar dura una hora. La de renovar cambia en cada uso; si aparece una vieja, la conexión se cierra. Sin usarse, vence
+  a los 90 días.
+- El permiso solo se devuelve a Claude (`claude.ai`, `claude.com`) o a un programa de la propia PC (Claude Code), con PKCE. Para otro
+  asistente habría que añadir su dirección en `CALLBACKS` y `CLIENT_HOSTS`.
+- Para cortarlo: quitar el conector en Claude, o borrar el token en GitHub (corta también la web y el teléfono).
+
+### Publicarlo
+
+En [Cloudflare → Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages): Create application → GitHub →
+este repositorio, con el nombre `mini4pro` (tiene que ser el de `wrangler.jsonc`) y lo demás como viene. Desde ahí cada cambio de
+`main` se publica solo. A mano: `npx wrangler deploy` en la raíz. La dirección que da va en `AI_ADDRESS` (`app.js`), y con eso la
+ventana «Asistentes de IA» enseña los pasos.
+
+El plan gratis alcanza: deja 100,000 pedidos al día. Las misiones se bajan de 40 en 40, porque deja 50 pedidos a GitHub por llamada.
 
 ## Para cambiarlo
 
@@ -66,6 +92,8 @@ Necesitan el conector en un servidor de internet (no en la PC). El protocolo ya 
   la estimación con los avisos.
 - `store.mjs`: dónde se guardan las misiones (GitHub o memoria).
 - `server.mjs`: el arranque por stdio.
+- `remote.mjs`: el arranque por HTTP, con la entrada (OAuth 2.1) y sus páginas; no depende de Cloudflare. `worker.mjs` lo pone allí.
+  Pruebas en `test/remoto.test.mjs`.
 - `pack.mjs`: arma `mini4pro.mcpb` y `version.json`. Hay que correrlo (`node mini4pro/mcp/pack.mjs`) después de cambiar
   `planner.js`, `folders.js`, `sync.js` o algo de aquí; si el contenido cambió, sube la versión solo. `test/mcp.test.mjs` falla si el
   `.mcpb` quedó viejo.

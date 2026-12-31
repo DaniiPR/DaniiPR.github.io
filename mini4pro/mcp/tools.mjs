@@ -84,7 +84,7 @@ import { isMissionId } from "./store.mjs";
 export const SITE = "https://daniipr.github.io/mini4pro/";
 
 /** Versión del conector: súbela al cambiar algo y vuelve a empaquetar (node mini4pro/mcp/pack.mjs). */
-export const VERSION = "1.0.18";
+export const VERSION = "1.0.19";
 
 /** Lo que dura una batería normal del Mini 4 Pro y cuánto se usa de ella (como MissionRunner en la app). */
 const BATTERY_MINUTES = 28;
@@ -1204,7 +1204,14 @@ export function createTools({ store, readOnly = false, fetch = globalThis.fetch,
           };
         });
       const damaged = entries.filter(({ mission }) => mission === null).length;
-      return { total: missions.length, ...(folders.length ? { carpetas: folders } : {}), misiones: missions, ...(damaged ? { archivos_dañados: damaged } : {}) };
+      return {
+        total: missions.length,
+        ...(folders.length ? { carpetas: folders } : {}),
+        misiones: missions,
+        ...(damaged ? { archivos_dañados: damaged } : {}),
+        // Por internet se bajan por tandas (ver GitHubStore).
+        ...(store.pending ? { faltan: `Hay ${store.pending} misiones más que todavía no se leyeron: llama otra vez a listar_misiones para traerlas` } : {}),
+      };
     },
 
     async ver_mision({ mision_id }) {

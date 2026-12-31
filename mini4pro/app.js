@@ -127,7 +127,7 @@ import {
 } from "./planner.js?v=20261229e";
 import { editedAt, foldersOf, moveToFolder, stampAfter } from "./folders.js?v=20261226a";
 import { createFolders, createTemplates } from "./library.js?v=20261229e";
-import { GitHubSync, TOKEN_HELP_URL, adoptState, readState, syncAll } from "./sync.js?v=20261229e";
+import { GitHubSync, TOKEN_HELP_URL, adoptState, readState, syncAll } from "./sync.js?v=20261231a";
 import { syncTemplates } from "./templates.js?v=20261229e";
 import { createTimeline } from "./timeline.js?v=20261229e";
 import { createExclusionEditor, exclusionLayers } from "./exclusions-ui.js?v=20261229e";
@@ -6794,13 +6794,19 @@ setInterval(() => {
 // ---------- Asistentes de IA (el conector MCP de mcp/) ----------
 
 const aiDialog = $("ai-dialog");
+/** El conector por internet (mcp/remote.mjs en Cloudflare), para el teléfono y claude.ai. Vacío mientras no esté publicado. */
+const AI_ADDRESS = "";
 
 function openAiDialog() {
   for (const open of document.querySelectorAll("dialog[open]")) open.close();
   $("layer-menu").hidden = true;
-  $("ai-copy-token").hidden = !token;
-  $("ai-no-token").hidden = Boolean(token);
+  $("ai-remote").hidden = !AI_ADDRESS;
+  $("ai-no-remote").hidden = Boolean(AI_ADDRESS);
+  for (const button of aiDialog.querySelectorAll(".ai-copy-token")) button.hidden = !token;
+  for (const hint of aiDialog.querySelectorAll(".ai-no-token")) hint.hidden = Boolean(token);
   aiDialog.showModal();
+  // El botón con el foco está al final: en el teléfono abriría ya bajado.
+  aiDialog.scrollTo(0, 0);
   fetch("mcp/version.json", { cache: "no-store" })
     .then((response) => (response.ok ? response.json() : null))
     .then((info) => ($("ai-version").textContent = info?.version ? `versión ${info.version}` : ""))
@@ -6808,19 +6814,20 @@ function openAiDialog() {
 }
 
 $("layer-ai").addEventListener("click", () => openAiDialog());
-$("ai-copy-token").addEventListener("click", async () => {
-  try {
-    await navigator.clipboard.writeText(token);
-    toast("Token copiado: pégalo en Claude cuando lo pida");
-  } catch {
-    toast("No se pudo copiar el token", true);
-  }
-});
-$("ai-connect").addEventListener("click", (event) => {
-  event.preventDefault();
-  aiDialog.close();
-  $("sync-chip").click();
-});
+const copyForAi = (text, done) =>
+  navigator.clipboard.writeText(text).then(
+    () => toast(done),
+    () => toast("No se pudo copiar", true),
+  );
+$("ai-copy-address").addEventListener("click", () => copyForAi(AI_ADDRESS, "Dirección copiada: pégala en Claude"));
+for (const button of aiDialog.querySelectorAll(".ai-copy-token")) button.addEventListener("click", () => copyForAi(token, "Token copiado: pégalo cuando lo pida"));
+for (const link of aiDialog.querySelectorAll(".ai-connect")) {
+  link.addEventListener("click", (event) => {
+    event.preventDefault();
+    aiDialog.close();
+    $("sync-chip").click();
+  });
+}
 
 /**
  * Lo que pide la dirección: #m/<misión>[/<componente>] (los enlaces que da el asistente de IA) o
