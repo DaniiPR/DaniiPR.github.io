@@ -443,59 +443,6 @@
   margin-top: 12px;
 }
 
-/* ---------- Lista de fotos ---------- */
-
-.gcp-photos {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  gap: 8px;
-}
-
-.gcp-photo {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  padding: 9px 12px;
-  border: none;
-  border-radius: 10px;
-  background: var(--card);
-  text-align: left;
-  font-size: 12px;
-  color: var(--text-3);
-  cursor: pointer;
-}
-
-.gcp-photo:hover {
-  background: var(--card-hover);
-}
-
-.gcp-photo b {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.gcp-photo .found {
-  color: var(--ok);
-  font-weight: 600;
-}
-
-.gcp-photo .missing {
-  color: var(--warn);
-}
-
-.gcp-photo .possible {
-  color: var(--text-2);
-}
-
-.gcp-photo .bad {
-  color: var(--danger);
-}
-
 /* ---------- Coordenadas ---------- */
 
 .gcp-points {

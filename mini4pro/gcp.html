@@ -21,7 +21,8 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="styles.css?v=20261228d" />
     <link rel="stylesheet" href="ppk.css?v=20261226a" />
-    <link rel="stylesheet" href="gcp.css?v=20261226d" />
+    <link rel="stylesheet" href="gcp.css?v=20261231a" />
+    <link rel="stylesheet" href="flights.css?v=20261231a" />
   </head>
   <body class="ppk-page gcp-page">
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -81,6 +82,7 @@
               <p class="ppk-step-status" id="points-status">De una misión, de un CSV o a mano. El número de blanco las une con las fotos.</p>
               <div class="gcp-step-buttons">
                 <button id="points-button" class="button outline small" type="button">Poner coordenadas</button>
+                <button id="points-reload" class="button outline small" type="button" hidden>Leer el CSV otra vez</button>
               </div>
             </div>
           </div>
@@ -192,11 +194,6 @@
 
     <main id="work" class="gcp-work">
       <div id="read-view">
-        <button id="drop" class="gcp-drop" type="button">
-          <svg><use href="#i-photo" /></svg>
-          <b>Arrastra aquí las fotos o la carpeta del vuelo</b>
-          <span>También entran las de sus subcarpetas. O toca para escoger fotos sueltas. Se leen en este navegador y no se suben.</span>
-        </button>
         <div id="warnings"></div>
         <section id="review" hidden>
           <h2>Por revisar <span id="review-count" class="gcp-count"></span></h2>
@@ -209,10 +206,12 @@
           <p class="gcp-lead">La cruz es el centro. Toca un recorte para moverlo o cambiarle el número; la × lo quita.</p>
           <div id="target-cards"></div>
         </section>
-        <section id="photos" hidden>
-          <h2>Fotos <span id="photos-count" class="gcp-count"></span></h2>
-          <p class="gcp-lead">Abre una foto para marcar a mano un blanco que no se leyó.</p>
-          <div id="photo-list" class="gcp-photos"></div>
+        <section id="flights" class="flights-inline">
+          <button id="drop" class="gcp-drop flights-drop" type="button">
+            <svg><use href="#i-photo" /></svg>
+            <b>Arrastra aquí las fotos o la carpeta del vuelo</b>
+            <span>También entran las de sus subcarpetas. O toca para escoger fotos sueltas. Se leen en este navegador y no se suben.</span>
+          </button>
         </section>
       </div>
       <div id="print-view" hidden>
@@ -251,6 +250,7 @@
         <input id="points-file" type="file" accept=".csv,.txt,text/csv,text/plain" hidden />
       </div>
       <p id="points-message" class="fine" hidden></p>
+      <p id="points-source" class="fine gcp-source" hidden><span></span> <button id="points-again" class="button text small" type="button">Leerlo otra vez</button></p>
       <div class="gcp-table-box">
         <table class="gcp-table">
           <thead><tr id="points-head"></tr></thead>
@@ -308,6 +308,6 @@
     <div id="toast" class="toast gcp-toast" hidden><span id="toast-text"></span><button id="toast-undo" class="button text small" type="button" hidden>Deshacer</button></div>
     <div id="drop-veil" class="gcp-veil" hidden>Suelta las fotos</div>
 
-    <script type="module" src="gcp-app.js?v=20261229g"></script>
+    <script type="module" src="gcp-app.js?v=20261231a"></script>
   </body>
 </html>
