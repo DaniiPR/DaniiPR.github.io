@@ -1,0 +1,424 @@
+/* «Tus vuelos» y las fotos del que se escogió, iguales en las páginas de sombra, splat y blancos. */
+
+.flights {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 20px 28px 28px 12px;
+  overflow-y: auto;
+  background: var(--bg);
+}
+
+.flights[hidden],
+.flights-own [hidden] {
+  display: none;
+}
+
+.flights-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.flights-top h2 {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.flights-text {
+  max-width: 72ch;
+  margin: 4px 0 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+
+.flights-note,
+.flights-again,
+.flights-skipped > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.flights-skipped > div {
+  background: var(--card);
+  color: var(--text-2);
+}
+
+.flights-again p,
+.flights-skipped span {
+  flex: 1 1 200px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.flights-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  gap: 12px;
+}
+
+.flights-card {
+  display: grid;
+  grid-template-rows: auto auto auto minmax(1.3em, auto);
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+  padding: 0 0 10px;
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  background: var(--card);
+  overflow: hidden;
+  text-align: left;
+  color: var(--text);
+}
+
+.flights-card:hover:not(:disabled) {
+  background: var(--card-hover);
+  border-color: var(--accent-line);
+}
+
+.flights-card.recent {
+  border-color: var(--accent);
+}
+
+.flights-card img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  margin-bottom: 7px;
+  object-fit: cover;
+  background: var(--field);
+}
+
+.flights-card img:not([src]),
+.shot img:not([src]) {
+  visibility: hidden;
+}
+
+.flights-card strong,
+.flights-card span {
+  padding: 0 12px;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
+.flights-card strong {
+  font-size: 14px;
+}
+
+.flights-card span {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.flights-card span:last-child {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+/* La zona donde se sueltan las cosas llena lo que dejan los vuelos, y no hace falta con las fotos a la vista. */
+.flights-drop {
+  flex: 1 0 200px;
+  min-height: 200px;
+}
+
+.flights-open .flights-drop {
+  display: none;
+}
+
+/* En la página de blancos va debajo de lo que haya por revisar. */
+.gcp-work .flights-inline {
+  margin-top: 0;
+}
+
+.gcp-work section:not([hidden]) ~ .flights-inline,
+#warnings:not(:empty) ~ .flights-inline {
+  margin-top: 26px;
+}
+
+.flights-inline .flights-drop {
+  margin-top: 20px;
+  min-height: 260px;
+}
+
+/* ---------- Las fotos ---------- */
+
+.shots-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 14px;
+}
+
+.shots-tabs {
+  flex: 0 1 auto;
+  max-width: 100%;
+  margin: 0;
+}
+
+.shots-tabs button {
+  padding: 0 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.shots-tabs button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.shots-help {
+  flex: 1 1 200px;
+  min-width: 0;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-3);
+}
+
+.shots-box + .shots-box {
+  margin-top: 18px;
+}
+
+.shots-folder {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--stroke);
+}
+
+.shots-folder label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.shots-folder input,
+.shot-use input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.shots-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+  gap: 8px;
+}
+
+.shot {
+  position: relative;
+  min-width: 0;
+  margin: 0;
+}
+
+.shot-see {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--field);
+  cursor: zoom-in;
+}
+
+.shot-see:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.shot img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+}
+
+/* Toda la esquina marca la foto: en el teléfono la casilla sola es chiquita para el dedo. */
+.shot-use {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  cursor: pointer;
+}
+
+.shot-use input {
+  border-radius: 4px;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.85);
+}
+
+.shot figcaption {
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.shot figcaption.good {
+  white-space: normal;
+  line-height: 1.35;
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.shot figcaption.warn {
+  color: var(--warn);
+  white-space: normal;
+  line-height: 1.35;
+}
+
+.shot figcaption.bad,
+.shot-broken figcaption {
+  color: var(--danger);
+}
+
+.shot-off img {
+  filter: grayscale(1);
+  opacity: 0.3;
+}
+
+.shot-off figcaption {
+  color: var(--text-3);
+}
+
+.shot-lost .shot-see {
+  box-shadow: 0 0 0 2px var(--warn);
+}
+
+/* Una foto en grande, sobre toda la página. */
+.shot-large {
+  position: fixed;
+  inset: 0;
+  z-index: 3100;
+  display: flex;
+  flex-direction: column;
+  background: #0b0e11;
+}
+
+.shot-large[hidden] {
+  display: none;
+}
+
+.shot-large img {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  object-fit: contain;
+  cursor: zoom-out;
+}
+
+.shot-large-off img {
+  filter: grayscale(1);
+  opacity: 0.45;
+}
+
+.shot-large > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  color: #fff;
+}
+
+.shot-large span {
+  flex: 1 1 200px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.shot-large button {
+  height: 40px;
+  padding: 0 16px;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-weight: 600;
+}
+
+.shot-large button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.shot-large button:disabled {
+  opacity: 0.4;
+}
+
+.shot-large [data-large="before"],
+.shot-large [data-large="after"],
+.shot-large [data-large="close"] {
+  width: 44px;
+  padding: 0;
+  font-size: 19px;
+}
+
+.gcp-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.gcp-source[hidden] {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .flights {
+    padding: 12px;
+  }
+
+  .flights-cards {
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  }
+
+  .shots-grid {
+    grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+  }
+
+  .shots-help {
+    display: none;
+  }
+
+  .shots-tabs button {
+    height: 38px;
+  }
+}

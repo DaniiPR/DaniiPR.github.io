@@ -12,8 +12,9 @@ import { createPointPanel } from "./point-panel.js?v=20261229g";
 import { placeFor } from "./sun-clock.js?v=20261229d";
 import { createSunPanel, hoursColors } from "./sun-panel.js?v=20261229h";
 import { createModelView } from "./modelo-view.js?v=20261229d";
-import { droppedFiles } from "./dropped.js?v=20261226j";
-import { folderOf, foldersOf, inOrder } from "./photo-folders.js?v=20261226j";
+import { droppedFolders } from "./dropped.js?v=20261231a";
+import { createFlights } from "./flights.js?v=20261231a";
+import { folderOf, foldersOf } from "./photo-folders.js?v=20261226j";
 import { TOOLS, factsText, retouch } from "./retouch.js?v=20261229i";
 import { MONTHS } from "./shade.js?v=20261229h";
 
@@ -63,9 +64,9 @@ let busy = null;
 let toastTimer = 0;
 /** El modelo que se está haciendo con las fotos: {promise, stop}. */
 let making = null;
-/** Las fotos escogidas para el próximo modelo, [{file, folder}], y lo que decía la página antes de escogerlas. */
+/** Las fotos que se usan en el próximo modelo, [{file, folder}], y lo que decía la página antes de escogerlas. */
 let basket = [];
-let saidBefore = "";
+let saidBefore = null;
 /** La parte del vuelo que se está escogiendo en la nube: {placed (la alineación), area, name, whole (el modelo entero, si ya se hizo)}. */
 let zone = null;
 /** El dibujo de esa nube. */
@@ -103,10 +104,15 @@ function setBusy(kind, text = "", part = 0) {
 function refresh() {
   const away = Boolean(making || zone);
   $("model-button").disabled = $("photos-button").disabled = $("folder-button").disabled = Boolean(busy);
-  $("make-button").disabled = $("area-first").disabled = $("basket-clear").disabled = Boolean(busy);
+  $("make-button").disabled = $("area-first").disabled = Boolean(busy);
   $("photos-button").hidden = away;
   $("model-button").hidden = away || basket.length > 0;
-  $("basket").hidden = $("make-button").hidden = $("area-first").hidden = $("basket-clear").hidden = away || !basket.length;
+  $("basket").hidden = away || !flights.all.length;
+  $("make-button").hidden = $("area-first").hidden = away || !basket.length;
+  $("flights-button").hidden = away || !$("flights").hidden;
+  $("flights-button").textContent = flights.path ? "Ver las fotos" : "Tus vuelos";
+  $("flights-button").disabled = Boolean(busy);
+  flights.setBusy(Boolean(busy) || away);
   $("folder-button").textContent = basket.length ? "Añadir carpeta" : opened ? "Otra carpeta" : "Escoger carpeta";
   $("photos-button").textContent = basket.length ? "Añadir fotos" : opened ? "Otras fotos" : "Escoger fotos";
   $("folder-button").classList.toggle("primary", !basket.length);
@@ -232,7 +238,7 @@ const handlers = {
     const apart = [data.pipes.length && (data.pipes.length === 1 ? "un tubo" : data.pipes.length + " tubos") + " del techo", data.wires && (data.wires === 1 ? "un cable" : data.wires + " cables")].filter(Boolean);
     const about = () => ($("model-status").textContent = file.name + ": " + data.triangles.toLocaleString("en-US") + " triángulos, " + number(w, 0) + " × " + number(h, 0) + " m." + (file.made ? " " + file.made + (file.steps ? " en " + timeText(tookOf(file)) : "") + "." + file.only : "") + (sizeText() && " " + sizeText()) + (apart.length ? " Trae aparte " + apart.join(" y ") + "." : "") + (data.textured ? "" : " Sin textura: los árboles se reconocen peor."));
     about();
-    $("drop").hidden = true;
+    flights.show(false);
     $("stage").hidden = false;
     $("model-button").textContent = "Otro GLB";
     $("tint-box").hidden = true;
@@ -307,7 +313,7 @@ const handlers = {
       $("step-model").classList.add("error");
       $("model-status").textContent = message;
       if (!opened) {
-        $("drop").hidden = false;
+        flights.show();
         $("stage").hidden = true;
       }
     }
@@ -317,32 +323,43 @@ const handlers = {
 
 // ---------- El modelo desde las fotos ----------
 
-/** Cambia las fotos escogidas y lo que se ve de ellas. */
-function setBasket(items) {
-  if (items.length && !basket.length) saidBefore = $("model-status").textContent;
-  if (!items.length && basket.length) $("model-status").textContent = saidBefore;
-  basket = items;
-  const folders = foldersOf(basket);
+/** Lo de «Tus vuelos», con las fotos del que se escogió. */
+const flights = createFlights($("flights"), {
+  toast,
+  back: () => (opened ? "al modelo" : null),
+  also: (name) => /\.glb$/i.test(name),
+  onOther: (model) => open(model),
+  onPick: () => $("folder-file").click(),
+  onShow: refresh,
+  onChange: takeBasket,
+});
+
+/** Las fotos escogidas cambiaron: lo que se ve de ellas en el paso. */
+function takeBasket() {
+  const had = saidBefore !== null;
+  const all = flights.all;
+  if (all.length && !had) saidBefore = $("model-status").textContent;
+  if (!all.length && had) [$("model-status").textContent, saidBefore] = [saidBefore, null];
+  basket = flights.photos;
+  if (all.length) flights.show();
+  const folders = foldersOf(all);
+  const used = new Set(basket);
   $("basket").replaceChildren(...folders.map(({ folder, name, count }) => {
     const row = document.createElement("li");
     const title = document.createElement("span");
     title.textContent = name;
     title.title = folder;
     const many = document.createElement("small");
-    many.textContent = count === 1 ? "1 foto" : number(count, 0) + " fotos";
-    const out = document.createElement("button");
-    out.type = "button";
-    out.className = "modelo-remove";
-    out.textContent = "×";
-    out.setAttribute("aria-label", "Quitar " + name);
-    out.addEventListener("click", () => setBasket(basket.filter((p) => p.folder !== folder)));
-    row.append(title, many, out);
+    const own = all.filter((p) => p.folder === folder && used.has(p)).length;
+    many.textContent = own < count ? number(own, 0) + " de " + number(count, 0) : count === 1 ? "1 foto" : number(count, 0) + " fotos";
+    row.append(title, many);
     return row;
   }));
-  if (basket.length) {
+  if (all.length) {
     const inside = folders.filter((f) => f.folder).length;
+    const ignored = all.length - basket.length;
     $("step-model").classList.remove("error");
-    $("model-status").textContent = (basket.length === 1 ? "Una foto" : number(basket.length, 0) + " fotos") + (inside > 1 ? " de " + inside + " carpetas" : "") + ". Añade las que falten, quita lo que no sea de esta casa y crea el modelo.";
+    $("model-status").textContent = (basket.length === 1 ? "Una foto" : number(basket.length, 0) + " fotos") + (inside > 1 ? " de " + inside + " carpetas" : "") + (ignored ? " y " + (ignored === 1 ? "una ignorada" : number(ignored, 0) + " ignoradas") : "") + ". Añade las que falten, desmarca las que no quieras usar y crea el modelo.";
   }
   refresh();
 }
@@ -422,26 +439,23 @@ async function make3d({ photos = null, again = null, area, faces, name, whole = 
   next.tops = out.tops;
   next.whole = whole;
   $("latitude").value = out.latitude.toFixed(1);
-  if (!whole) setBasket([]);
+  if (!whole) flights.close();
+  flights.show(false);
   open(next);
   return true;
 }
 
-/** Lo que se soltó o se escogió, [{file, folder}]: un modelo, o fotos que se suman a las que ya estaban. */
-async function take(items) {
+/** Lo que se soltó o se escogió: un modelo, o fotos (`items`, [{file, folder}]) y carpetas que se suman a las que ya estaban. */
+async function take({ folders = [], items = [] }, how) {
   if (busy || zone) return;
-  const { isPhoto, withoutCopies } = await import("./gcp-photos.js?v=20261229g");
-  const photos = inOrder(items.filter(({ file: f }) => isPhoto(f.name)));
-  // En la carpeta de un vuelo puede haber también un modelo viejo.
   const model = items.find(({ file: f }) => /\.glb$/i.test(f.name))?.file;
-  if (model && photos.length < 3) {
-    setBasket([]);
+  // Entre las fotos de un vuelo puede haber también un modelo viejo.
+  if (model && !folders.length && items.filter(({ file: f }) => /\.(jpe?g|png)$/i.test(f.name)).length < 3) {
+    flights.close();
     return open(model);
   }
-  if (!photos.length) return toast("Hace falta un archivo .glb o las fotos .jpg del vuelo.");
-  const fresh = await withoutCopies(photos, basket);
-  if (!fresh.length) return toast("Esas fotos ya estaban.");
-  setBasket(inOrder([...basket, ...fresh]));
+  flights.show();
+  await flights.take({ folders, items }, how);
 }
 
 // ---------- La parte del vuelo que se hace, escogida en la nube ----------
@@ -1247,18 +1261,19 @@ function setCloudView(kind) {
 }
 
 $("model-button").addEventListener("click", () => $("model-file").click());
-$("drop").addEventListener("click", () => $($("folder-button").hidden ? "photos-file" : "folder-file").click());
+$("drop").addEventListener("click", () => ($("folder-button").hidden ? $("photos-file").click() : flights.pickFolder()));
 $("model-file").addEventListener("change", (e) => {
   if (e.target.files[0]) open(e.target.files[0]);
   e.target.value = "";
 });
 $("photos-button").addEventListener("click", () => $("photos-file").click());
-$("folder-button").addEventListener("click", () => $("folder-file").click());
+$("folder-button").addEventListener("click", () => flights.pickFolder());
+$("flights-button").addEventListener("click", () => flights.show());
 for (const id of ["photos-file", "folder-file"]) {
   $(id).addEventListener("change", (e) => {
     const picked = [...e.target.files].map((f) => ({ file: f, folder: folderOf(f) }));
     e.target.value = "";
-    if (picked.length) take(picked);
+    if (picked.length) take({ items: picked });
   });
 }
 $("make-button").addEventListener("click", () => {
@@ -1272,7 +1287,6 @@ $("area-first").addEventListener("click", async () => {
   const placed = await making3d((onProgress) => placePhotos(photos, { onProgress: (step, part, what) => onProgress(step, part / ALIGNING, what) }), "adjust");
   if (placed) openZone({ placed, area: houseIn(placed), name: nameFor(photos), whole: null });
 });
-$("basket-clear").addEventListener("click", () => setBasket([]));
 $("make-cancel").addEventListener("click", () => {
   making?.stop();
   toast("Modelo cancelado.");
@@ -1406,7 +1420,7 @@ addEventListener("drop", (e) => {
   e.preventDefault();
   veil = 0;
   $("drop-veil").hidden = true;
-  droppedFiles(e.dataTransfer).then((dropped) => dropped.length && take(dropped));
+  droppedFolders(e.dataTransfer).then((dropped) => (dropped.folders.length || dropped.items.length) && take(dropped, { drop: true }));
 });
 
 try {
@@ -1415,3 +1429,4 @@ try {
 $("units").value = feet ? "ft" : "m";
 start();
 refresh();
+flights.start();

@@ -1,9 +1,9 @@
 // La página del splat: lo hace con las fotos del vuelo (las alinea photos-model.js, o llegan ya alineadas de modelo.html) o abre un .ply, y lo
 // deja mirar por todos lados. El entrenamiento y el dibujo están en splat-worker.js.
 import { OrbitControls, PerspectiveCamera } from "./vendor/three-lite.js?v=20261229d";
-import { droppedFiles } from "./dropped.js?v=20261226j";
-import { isPhoto, withoutCopies } from "./gcp-photos.js?v=20261229g";
-import { folderOf, inOrder } from "./photo-folders.js?v=20261226j";
+import { droppedFolders } from "./dropped.js?v=20261231a";
+import { createFlights } from "./flights.js?v=20261231a";
+import { folderOf } from "./photo-folders.js?v=20261226j";
 import { stepText } from "./model-steps.js?v=20261229d";
 import { ALIGNING, placePhotos } from "./photos-model.js?v=20261229i";
 import { firstBox, outlineOf } from "./cloud-area.js?v=20261230b";
@@ -23,6 +23,8 @@ let chosen = null;
 let busy = null;
 let name = "splat";
 let ready = false;
+/** Las fotos escogidas ya no son las del splat que se ve. */
+let fresh = false;
 let toastTimer = 0;
 
 function toast(text) {
@@ -35,7 +37,14 @@ function toast(text) {
 function refresh() {
   for (const id of ["photos-button", "folder-button", "open-button", "again-button"]) $(id).hidden = Boolean(busy);
   $("folder-button").hidden ||= !("webkitdirectory" in $("folder-file"));
-  $("again-button").hidden ||= !job;
+  $("make-button").hidden = Boolean(busy) || !flights.photos.length || !fresh;
+  $("again-button").hidden ||= !job || fresh;
+  $("flights-button").hidden = Boolean(busy) || !$("flights").hidden;
+  $("flights-button").textContent = flights.path ? "Ver las fotos" : "Tus vuelos";
+  for (const id of ["photos-button", "folder-button"]) $(id).classList.toggle("primary", id === "folder-button" && $("make-button").hidden && !job);
+  $("folder-button").textContent = flights.path ? "Añadir carpeta" : "Escoger carpeta";
+  $("photos-button").textContent = flights.path ? "Añadir fotos" : "Escoger fotos";
+  flights.setBusy(Boolean(busy));
   $("stop-button").hidden = $("make-bar").hidden = !busy;
   $("quality").disabled = $("scope").disabled = Boolean(busy);
   $("scope").options[0].text = chosen ? "Solo el área escogida" : "Solo la casa";
@@ -61,7 +70,7 @@ function failed(message) {
   ready = false;
   $("step-photos").classList.add("error");
   finish(message);
-  if (!worker) $("drop").hidden = false;
+  if (!worker) flights.show();
   toast(message);
 }
 
@@ -113,7 +122,7 @@ const handlers = {
   },
   frame({ center, radius }) {
     frame = { center, radius };
-    $("drop").hidden = true;
+    flights.show(false);
     $("stage").hidden = false;
     aim(false);
   },
@@ -167,10 +176,29 @@ function train(from = 0) {
   worker.postMessage({ type: "make", job, area: outline(), ...QUALITY[$("quality").value] });
 }
 
-async function fromPhotos(items) {
-  if (busy || !(await capable())) return;
-  const photos = inOrder(await withoutCopies(items.filter(({ file }) => isPhoto(file.name)))).map(({ file }) => file);
-  if (!photos.length) return toast("Ahí no hay fotos .jpg ni .png.");
+/** Lo de «Tus vuelos», con las fotos del que se escogió. */
+const flights = createFlights($("flights"), {
+  toast,
+  back: () => (frame ? "al splat" : null),
+  also: (file) => /\.ply$/i.test(file),
+  onOther: (file) => fromFile(file),
+  onPick: () => $("folder-file").click(),
+  onShow: refresh,
+  onChange() {
+    const [used, all] = [flights.photos.length, flights.all.length];
+    fresh = used > 0;
+    if (all) {
+      flights.show();
+      $("step-photos").classList.remove("error");
+      $("status").textContent = (used === 1 ? "Una foto" : used.toLocaleString("en-US") + " fotos") + (used < all ? " de " + all.toLocaleString("en-US") : "") + ". Desmarca las que no quieras usar y crea el splat.";
+    }
+    refresh();
+  },
+});
+
+async function fromPhotos() {
+  const photos = flights.photos.map(({ file }) => file);
+  if (busy || !photos.length || !(await capable())) return;
   busy = { from: 0 };
   prepare();
   name = photos[0].name.replace(/\.\w+$/, "");
@@ -181,6 +209,7 @@ async function fromPhotos(items) {
     if (!placed) return finish("Se detuvo.");
     job = placed.job;
     chosen = null;
+    fresh = false;
     train(ALIGNING);
   } catch (error) {
     placing = null;
@@ -198,22 +227,29 @@ async function fromFile(file) {
   worker.postMessage({ type: "open", file });
 }
 
-/** Lo que se soltó o se escogió, [{file, folder}]: un splat ya hecho, o las fotos para hacerlo. */
-function take(items) {
+/** Lo que se soltó o se escogió: un splat ya hecho, o las fotos (`items`, [{file, folder}]) y las carpetas para hacerlo. */
+function take({ folders = [], items = [] }, how) {
+  if (busy) return;
   const ply = items.find(({ file }) => /\.ply$/i.test(file.name))?.file;
   if (ply) fromFile(ply);
-  else fromPhotos(items);
+  else {
+    flights.show();
+    flights.take({ folders, items }, how);
+  }
 }
 
 $("photos-button").onclick = () => $("photos-file").click();
-$("folder-button").onclick = () => $("folder-file").click();
-$("open-button").onclick = $("drop").onclick = () => $("ply-file").click();
+$("folder-button").onclick = () => flights.pickFolder();
+$("drop").onclick = () => ($("folder-button").hidden ? $("photos-file").click() : flights.pickFolder());
+$("flights-button").onclick = () => flights.show();
+$("make-button").onclick = fromPhotos;
+$("open-button").onclick = () => $("ply-file").click();
 $("again-button").onclick = () => train();
 for (const id of ["photos-file", "folder-file", "ply-file"]) {
   $(id).onchange = (e) => {
     const items = [...e.target.files].map((file) => ({ file, folder: folderOf(file) }));
     e.target.value = "";
-    if (items.length) take(items);
+    if (items.length) take({ items });
   };
 }
 $("stop-button").onclick = () => {
@@ -245,11 +281,12 @@ addEventListener("drop", (e) => {
   e.preventDefault();
   veil = 0;
   $("drop-veil").hidden = true;
-  droppedFiles(e.dataTransfer).then((items) => items.length && take(items));
+  droppedFolders(e.dataTransfer).then((dropped) => (dropped.folders.length || dropped.items.length) && take(dropped, { drop: true }));
 });
 
 // Si la abrió la página del modelo, las fotos llegan ya alineadas y no hay que esperar por eso otra vez.
-if (opener && location.hash === "#modelo") {
+const sent = Boolean(opener) && location.hash === "#modelo";
+if (sent) {
   addEventListener("message", async ({ origin, source, data }) => {
     if (origin !== location.origin || source !== opener || data?.type !== "splat-job" || busy || job) return;
     if (!(await capable())) return;
@@ -263,3 +300,4 @@ if (opener && location.hash === "#modelo") {
   opener.postMessage({ type: "splat-ready" }, location.origin);
 }
 refresh();
+flights.start({ reopen: !sent });
