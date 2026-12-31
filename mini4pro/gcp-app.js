@@ -10,14 +10,12 @@ import {
   MIN_PHOTOS,
   READ,
   TO_REVIEW,
-  isPhoto,
   jpegInfo,
   judgeWork,
   missionsWithPoints,
   otherTargets,
   pageWarnings,
   parseNumbers,
-  parsePoints,
   photoCamera,
   pngInfo,
   pointsByTarget,
@@ -27,9 +25,11 @@ import {
   targetsAround,
   toOdmList,
   toReadingsCsv,
-  withoutCopies,
 } from "./gcp-photos.js?v=20261229g";
-import { CoordinateFile } from "./coordinate-file.js?v=20261227g";
+import { droppedFolders } from "./dropped.js?v=20261231a";
+import { photoKey, readable } from "./flight-library.js?v=20261231a";
+import { createFlights } from "./flights.js?v=20261231a";
+import { fieldIn, fileMark, pointsIn, readSetup, setupOf, wasEdited } from "./gcp-setup.js?v=20261231a";
 import { setupPrint } from "./gcp-print.js?v=20261229g";
 import { stepText } from "./model-steps.js?v=20261229d";
 import { createViewer } from "./gcp-viewer.js?v=20261229g";
@@ -51,6 +51,9 @@ const state = {
    * auto}]. Qué se usa, qué se pregunta y qué se descarta lo dice judge() cada vez.
    */
   readings: [],
+  /** Las lecturas de las fotos que se ignoran: vuelven con ellas. */
+  aside: [],
+  picking: false,
   /** Los números que se usan, como los escribió la persona. Vacío: pueden ser todos. */
   numbers: "",
   points: [],
@@ -59,6 +62,9 @@ const state = {
   projected: false,
   crs: "",
   pointsFrom: "",
+  /** El CSV de donde salieron, para leerlo otra vez: lo de fileMark, y `edited` si cambió. Y de qué vuelo son. */
+  pointsFile: null,
+  flight: "",
   /** La altura escogida, si el archivo trae las dos: «ellipsoid» o «sea». */
   height: null,
   inverted: false,
@@ -129,37 +135,15 @@ function pick(id, value) {
 // ---------- Fotos ----------
 
 $("photos-button").addEventListener("click", () => $("photos-file").click());
-$("folder-button").addEventListener("click", () => $("folder-file").click());
+$("folder-button").addEventListener("click", () => flights.pickFolder());
 $("drop").addEventListener("click", () => $("photos-file").click());
 for (const id of ["photos-file", "folder-file"]) {
   $(id).addEventListener("change", (event) => {
     // Con «Carpeta» el navegador da también lo que hay en las subcarpetas.
     const items = [...event.target.files].map((file) => ({ file, folder: file.webkitRelativePath.split("/").slice(0, -1).join("/") }));
     event.target.value = "";
-    addPhotos(items);
+    if (items.length) addPhotos({ items });
   });
-}
-
-/** Lo soltado sobre la página: archivos sueltos o carpetas, que se recorren enteras. [{file, folder}] */
-async function droppedFiles(transfer) {
-  const entries = [...transfer.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
-  if (!entries.length) return [...transfer.files].map((file) => ({ file, folder: "" }));
-  const items = [];
-  const walk = async (entry, folder) => {
-    if (entry.isFile) {
-      items.push({ file: await new Promise((ok, fail) => entry.file(ok, fail)), folder });
-      return;
-    }
-    const reader = entry.createReader();
-    // Cada llamada da hasta 100: hay que pedir hasta que no quede nada.
-    for (;;) {
-      const batch = await new Promise((ok, fail) => reader.readEntries(ok, fail));
-      if (!batch.length) break;
-      for (const e of batch) await walk(e, folder ? `${folder}/${entry.name}` : entry.name);
-    }
-  };
-  for (const e of entries) await walk(e, "");
-  return items;
 }
 
 const carriesFiles = (event) => event.dataTransfer?.types.includes("Files");
@@ -175,43 +159,71 @@ addEventListener("drop", async (event) => {
   if (!carriesFiles(event)) return;
   event.preventDefault();
   $("drop-veil").hidden = true;
-  const items = await droppedFiles(event.dataTransfer);
-  if (items.length === 1 && /\.(csv|txt)$/i.test(items[0].file.name)) loadCsv(items[0].file);
-  else addPhotos(items);
+  const { folders, items } = await droppedFolders(event.dataTransfer);
+  if (!folders.length && items.length === 1 && /\.(csv|txt)$/i.test(items[0].file.name)) loadCsv(items[0].file, items[0].source);
+  else if (folders.length || items.length) addPhotos({ folders, items }, { drop: true });
 });
 
-/** Añade las fotos de `items` ([{file, folder}]) que no estén ya. */
-async function addPhotos(items) {
-  if (!items.length) return;
+/** Lo que se escogió o se soltó: carpetas que se pueden recordar y fotos sueltas (`items`, [{file, folder}]). */
+async function addPhotos({ folders = [], items = [] }, how) {
   if (state.search || state.aligning) {
     toast("Espera a que termine la búsqueda para añadir fotos.", { error: true });
     return;
   }
-  const photos = items.filter(({ file }) => isPhoto(file.name));
-  if (!photos.length) {
-    toast("Ahí no hay fotos JPG ni PNG. Las DNG no se pueden leer: usa las JPG del mismo vuelo.", { error: true });
-    return;
-  }
-  photos.sort((a, b) => a.folder.localeCompare(b.folder, "en") || a.file.name.localeCompare(b.file.name, "en"));
-  setPicking(true);
-  const fresh = await withoutCopies(photos, state.photos);
-  if (!fresh.length) {
+  await flights.take({ folders, items }, how);
+}
+
+/** Lo de «Tus vuelos», con las fotos del que se escogió. */
+const flights = createFlights($("flights"), {
+  toast,
+  help: "Toca una foto para marcar a mano un blanco que no se leyó. Desmarca las que no quieras usar; con Mayúsculas cambias varias seguidas.",
+  onPick: () => $("folder-file").click(),
+  onOpen: ({ file }) => viewer.open(known.get(photoKey(file))),
+  note: ({ file }) => captions.get(known.get(photoKey(file))?.id) ?? null,
+  onFlight: (flight) => (opening = flight),
+  // Una tras otra: mirar las fotos nuevas toma un momento, y mientras tanto pueden cambiar.
+  onChange: () => (looking = looking.then(usePhotos).catch(console.error)),
+});
+let looking = Promise.resolve();
+/** Los datos de cada foto que ya se miró, por su photoKey, y lo que se dice debajo de cada una. */
+const known = new Map();
+let captions = new Map();
+/** El vuelo que se acaba de abrir, hasta que se ponen sus coordenadas. */
+let opening = null;
+
+/** Las fotos escogidas cambiaron: mira las nuevas y deja en `state` solo las que se usan, con sus lecturas. */
+async function usePhotos() {
+  let looked = false;
+  // Mientras se miran unas pueden llegar otras: hasta que no quede ninguna.
+  for (let fresh; (fresh = flights.all.filter(({ file }) => !known.has(photoKey(file)))).length; ) {
+    looked = true;
+    setPicking(true);
+    for (let i = 0; i < fresh.length; i += 8) {
+      setStep("step-photos", `Mirando ${number(Math.min(i + 8, fresh.length))} de ${plural(fresh.length, "foto", "fotos")}…`);
+      for (const photo of await Promise.all(fresh.slice(i, i + 8).map(readPhoto))) known.set(photoKey(photo.file), photo);
+    }
     setPicking(false);
-    toast("Esas fotos ya estaban.");
-    return;
   }
-  for (let i = 0; i < fresh.length; i += 8) {
-    setStep("step-photos", `Mirando ${number(Math.min(i + 8, fresh.length))} de ${plural(fresh.length, "foto", "fotos")}…`);
-    const batch = await Promise.all(fresh.slice(i, i + 8).map(readPhoto));
-    state.photos.push(...batch);
+  const photos = flights.photos.map(({ file }) => known.get(photoKey(file)));
+  // Con fotos nuevas hay que alinear otra vez. Al ignorar una, lo alineado sigue valiendo para las demás.
+  if (looked || (photos.length && !photos.some((p) => state.aligned?.photos.has(p.id)))) forgetAligned();
+  state.photos = photos;
+  const used = new Set(photos.map((p) => p.id));
+  const all = [...state.readings, ...state.aside];
+  state.readings = all.filter((r) => used.has(r.photoId));
+  state.aside = all.filter((r) => !used.has(r.photoId));
+  if (opening) {
+    const flight = opening;
+    opening = null;
+    await useSetup(flight);
   }
-  setPicking(false);
-  forgetAligned();
   update();
 }
 
 const setPicking = (busy) => {
-  for (const id of ["photos-button", "folder-button", "drop"]) $(id).disabled = busy;
+  state.picking = busy;
+  for (const id of ["photos-button", "folder-button"]) $(id).disabled = busy;
+  flights.setBusy(busy);
 };
 
 /** Los datos de una foto: solo se lee el comienzo del archivo. */
@@ -431,6 +443,7 @@ function updateNumbers({ points, problems, numbers: used }) {
 
 segmented("ink", (value) => {
   state.inverted = value === "white";
+  saveSetup();
   if (state.search) startAgain();
   else if (state.photos.some((p) => p.status === "lista")) startSearch(state.photos);
 });
@@ -446,6 +459,7 @@ segmented("sense", (value) => setClockwise(value === "other"));
 function setClockwise(clockwise) {
   if (state.clockwise === clockwise) return;
   state.clockwise = clockwise;
+  saveSetup();
   pick("sense", clockwise ? "other" : "metashape");
   if (state.search) {
     startAgain();
@@ -474,38 +488,55 @@ const COLUMNS = [
 
 /** Las coordenadas y los números que se usan quedan guardados para la próxima vez. */
 function saveSetup() {
+  if (flights.path) state.flight = flights.path.join("/");
+  const setup = setupOf(state);
   try {
-    localStorage.setItem(STORE_KEY, JSON.stringify({ numbers: state.numbers, points: state.points, projected: state.projected, crs: state.crs, from: state.pointsFrom, height: state.height }));
+    // El archivo no cabe aquí: va con su vuelo, abajo.
+    localStorage.setItem(STORE_KEY, JSON.stringify({ ...setup, file: setup.file && { ...setup.file, handle: null } }));
   } catch {
     // Sin permiso para guardar, la lista vale solo mientras la página está abierta.
   }
+  flights.remember({ points: setup });
+}
+
+function putSetup(setup) {
+  Object.assign(state, setup, { autoLink: true });
+  $("numbers").value = state.numbers;
+  pick("ink", state.inverted ? "white" : "black");
+  pick("sense", state.clockwise ? "other" : "metashape");
+  if ($("points-dialog").open) renderPoints();
 }
 
 function loadSetup() {
   try {
-    const saved = JSON.parse(localStorage.getItem(STORE_KEY));
-    if (typeof saved?.numbers === "string") state.numbers = $("numbers").value = saved.numbers;
-    if (!Array.isArray(saved?.points)) return;
-    const numeric = (v) => (Number.isFinite(v) ? v : null);
-    state.projected = saved.projected === true;
-    state.points = saved.points
-      .filter((p) => p && typeof p === "object")
-      .map((p) => ({
-        name: String(p.name ?? ""),
-        position: Array.isArray(p.position) && p.position.every(Number.isFinite) && p.position.length === 2 ? p.position : null,
-        x: numeric(p.x),
-        y: numeric(p.y),
-        elevation: numeric(p.elevation),
-        check: p.check === true,
-        target: codeOf(p.target) === null ? null : p.target,
-        ...(p.heights ? { heights: { ellipsoid: numeric(p.heights.ellipsoid), sea: numeric(p.heights.sea) } } : {}),
-      }));
-    state.height = ["ellipsoid", "sea"].includes(saved.height) ? saved.height : null;
-    state.crs = typeof saved.crs === "string" ? saved.crs : "";
-    state.pointsFrom = typeof saved.from === "string" ? saved.from : "";
+    const setup = readSetup(JSON.parse(localStorage.getItem(STORE_KEY)));
+    if (setup) putSetup(setup);
   } catch {
     // Lo guardado no sirve: se empieza de cero.
   }
+}
+
+/** Pone las coordenadas y los números del vuelo que se abrió: los que se guardaron con él o los del CSV que hay en su carpeta. */
+async function useSetup({ path, record, fields }) {
+  const flight = path.join("/");
+  const saved = readSetup(record.points);
+  if (saved) putSetup({ ...saved, flight });
+  else if (state.flight && state.flight !== flight) {
+    // Lo que está puesto es de otro vuelo y quedó guardado con él. El tipo de blanco casi siempre es el mismo.
+    putSetup({ ...readSetup({}), inverted: state.inverted, clockwise: state.clockwise });
+  }
+  const near = state.photos.find((p) => p.camera)?.camera.position ?? null;
+  const found = state.points.length ? null : await fieldIn(fields, near);
+  if (found) {
+    state.pointsFile = fileMark(found.item.file, found.item.handle, found.item.folder);
+    setPoints(found.points, found.projected, found.item.file.name, found.height);
+    toast(`${found.points.length === 1 ? "Se puso el punto" : `Se pusieron los ${number(found.points.length)} puntos`} de «${found.item.file.name}», que está en la carpeta del vuelo.`);
+  } else if (state.pointsFile?.handle && (await readable(state.pointsFile.handle))) {
+    const file = await state.pointsFile.handle.getFile().catch(() => null);
+    if (file) state.pointsFile.edited = wasEdited(state.pointsFile, file);
+  }
+  // Las que se pusieron sin vuelo son de este si sus fotos caen ahí.
+  if (!state.flight && state.points.length && judge().here.some((p) => p.position)) saveSetup();
 }
 
 function savedMissions() {
@@ -537,21 +568,60 @@ function message(text, error = false) {
 $("mission-select").addEventListener("change", (event) => {
   const mission = savedMissions()[Number(event.target.value)];
   if (event.target.value === "" || !mission) return;
+  state.pointsFile = null;
   setPoints(mission.points, false, `Misión «${mission.name}»`);
   message(`${plural(mission.points.length, "punto", "puntos")} de «${mission.name}».`);
 });
-$("points-csv").addEventListener("click", () => $("points-file").click());
+$("points-csv").addEventListener("click", async () => {
+  // Así se puede leer otra vez sin buscarlo, y la ventana se abre donde estaba el último.
+  if (typeof window.showOpenFilePicker !== "function") return $("points-file").click();
+  try {
+    const [handle] = await window.showOpenFilePicker({
+      id: "csv-blancos",
+      ...(state.pointsFile?.handle ? { startIn: state.pointsFile.handle } : {}),
+      types: [{ description: "Coordenadas", accept: { "text/csv": [".csv"], "text/plain": [".txt"] } }],
+    });
+    await loadCsv(await handle.getFile(), handle);
+  } catch (error) {
+    if (error.name !== "AbortError") message(`No se pudo abrir el archivo. ${error.message}`, true);
+  }
+});
+for (const id of ["points-again", "points-reload"]) {
+  $(id).addEventListener("click", async () => {
+    const { handle, name } = state.pointsFile;
+    const { height } = state;
+    const before = new Map(state.points.map((p) => [p.name, p]));
+    if (!(await readable(handle, true))) return toast("Sin tu permiso, Chrome no deja leer ese archivo.", { error: true });
+    try {
+      await loadCsv(await handle.getFile(), handle);
+      // Lo que se escogió en la tabla sigue igual en los puntos que tienen el mismo nombre.
+      for (const p of state.points) {
+        const old = before.get(p.name);
+        if (old) Object.assign(p, { check: old.check, target: p.target ?? old.target });
+      }
+      if (height && state.height && height !== state.height) useHeight(height);
+      else {
+        pointsChanged();
+        renderPoints();
+      }
+    } catch {
+      toast(`No se encontró «${name}». Si lo moviste o le cambiaste el nombre, escógelo otra vez.`, { error: true });
+    }
+  });
+}
 $("points-file").addEventListener("change", (event) => {
   const file = event.target.files[0];
   event.target.value = "";
   if (file) loadCsv(file);
 });
 
-async function loadCsv(file) {
+/** `handle`: para leer el archivo otra vez, si el navegador lo da. */
+async function loadCsv(file, handle = null) {
   if (!$("points-dialog").open) openPoints();
   try {
-    const text = CoordinateFile.decode(new Uint8Array(await file.arrayBuffer()));
-    const { points, projected, problems, height } = parsePoints(text, state.photos.find((p) => p.camera)?.camera.position ?? null);
+    const { points, projected, problems, height } = await pointsIn(file, state.photos.find((p) => p.camera)?.camera.position ?? null);
+    const inside = handle ? await (await flights.library.root())?.resolve(handle).catch(() => null) : null;
+    state.pointsFile = fileMark(file, handle, inside ? [(await flights.library.root()).name, ...inside.slice(0, -1)].join("/") : "");
     setPoints(points, projected, file.name, height);
     message([`${plural(points.length, "punto", "puntos")} de ${file.name}.`, ...problems].join(" "), problems.length > 0);
   } catch (error) {
@@ -582,9 +652,11 @@ $("points-add").addEventListener("click", () => {
 });
 $("points-clear").addEventListener("click", () => {
   const before = { points: state.points, projected: state.projected, from: state.pointsFrom, height: state.height };
+  const file = state.pointsFile;
+  state.pointsFile = null;
   setPoints([], false, "");
   message("");
-  if (before.points.length) toast("Se borraron los puntos.", { undo: () => setPoints(before.points, before.projected, before.from, before.height) });
+  if (before.points.length) toast("Se borraron los puntos.", { undo: () => (state.pointsFile = file, setPoints(before.points, before.projected, before.from, before.height)) });
 });
 $("crs").addEventListener("change", (event) => {
   const code = /\d{4,6}/.exec(event.target.value)?.[0] ?? "";
@@ -594,12 +666,13 @@ $("crs").addEventListener("change", (event) => {
 });
 
 /** Cambia todas las elevaciones a la otra altura del archivo; las escritas a mano se quedan. */
-$("height").addEventListener("change", (event) => {
-  for (const p of state.points) if (p.heights && p.elevation === p.heights[state.height]) p.elevation = p.heights[event.target.value];
-  state.height = event.target.value;
+function useHeight(height) {
+  for (const p of state.points) if (p.heights && p.elevation === p.heights[state.height]) p.elevation = p.heights[height];
+  state.height = height;
   pointsChanged();
   renderPoints();
-});
+}
+$("height").addEventListener("change", (event) => useHeight(event.target.value));
 
 const shownColumns = () => COLUMNS.filter((c) => c.projected === undefined || c.projected === state.projected);
 
@@ -630,6 +703,12 @@ function renderPoints() {
   $("points-empty").hidden = state.points.length > 0;
   document.querySelector(".gcp-table").hidden = !state.points.length;
   $("points-clear").hidden = !state.points.length;
+  const file = state.points.length ? state.pointsFile : null;
+  $("points-source").hidden = !file;
+  if (file) {
+    $("points-source").querySelector("span").textContent = `${file.name}${file.where ? `, en ${file.where.replaceAll("/", " › ")}` : ""}. ${file.edited ? "Cambió desde que se leyó." : "Se guarda con este vuelo, con lo que cambies aquí."}`;
+    $("points-again").hidden = !file.handle;
+  }
   $("crs-row").hidden = !state.projected;
   $("crs").value = state.crs;
   const both = state.height ? state.points.filter((p) => p.heights?.ellipsoid != null && p.heights.sea != null).map((p) => Math.abs(p.heights.sea - p.heights.ellipsoid)) : [];
@@ -681,6 +760,7 @@ const placedPoints = () => state.points.filter((p) => (state.projected ? p.x !==
 function updatePointsStep({ here, away }) {
   const n = state.points.length;
   $("points-button").textContent = n ? "Ver o cambiar" : "Poner coordenadas";
+  $("points-reload").hidden = !n || !state.pointsFile?.edited;
   if (!n) {
     setStep("step-points", "De una misión, de un CSV o a mano. El número de blanco las une con las fotos.");
     return;
@@ -695,7 +775,7 @@ function updatePointsStep({ here, away }) {
   if (checks) parts.push(`${number(checks)} de comprobación`);
   if (placed.length < n) parts.push(`${plural(n - placed.length, "sin coordenadas", "sin coordenadas")}`);
   if (state.projected && !state.crs) parts.push("falta el código EPSG");
-  else if (state.pointsFrom) parts.push(state.pointsFrom);
+  else if (state.pointsFrom) parts.push(state.pointsFrom + (state.pointsFile?.edited ? ", que cambió desde que se leyó" : ""));
   setStep("step-points", parts.join(" · "), placed.length === n && (!state.projected || state.crs) ? "done" : undefined);
 }
 
@@ -746,8 +826,13 @@ function update() {
 
 function updatePhotosStep() {
   const n = state.photos.length;
-  $("drop").hidden = n > 0;
-  if (!n) return;
+  flights.setBusy(Boolean(state.search || state.aligning || state.picking));
+  $("folder-button").textContent = flights.path ? "Añadir carpeta" : "Carpeta";
+  $("photos-button").textContent = flights.path ? "Añadir fotos" : "Fotos";
+  if (!n) {
+    setStep("step-photos", flights.path ? "Todas las fotos están ignoradas: marca las que quieras usar." : "Las JPG originales del dron, o cuadros de un video en PNG. «Carpeta» trae también las de sus subcarpetas.");
+    return;
+  }
   const sizes = [...new Set(state.photos.map((p) => Math.floor(megapixels(p))))].sort((a, b) => b - a);
   const placed = state.photos.filter((p) => p.camera?.known).length;
   const parts = [plural(n, "foto", "fotos"), sizes.length === 1 ? `${sizes[0]} MP` : `de ${sizes[sizes.length - 1]} a ${sizes[0]} MP`];
@@ -755,6 +840,8 @@ function updatePhotosStep() {
   if (folders > 1) parts[0] += ` de ${number(folders)} carpetas`;
   if (!placed) parts.push("sin la posición del dron");
   else if (placed < n) parts.push(`${number(placed)} con la posición del dron`);
+  const ignored = flights.all.length - n;
+  if (ignored > 0) parts.push(`${number(ignored)} ${ignored === 1 ? "ignorada" : "ignoradas"}`);
   setStep("step-photos", parts.join(" · "), "done");
 }
 
@@ -793,23 +880,15 @@ function siteName(site) {
   return days.size === 1 && day ? ` del ${new Date(`${day}T12:00:00`).toLocaleDateString(LOCALE, { day: "numeric", month: "long", year: "numeric" })}` : "";
 }
 
-/** Quita las fotos de los demás sitios, con sus lecturas. Las que no traen posición se quedan. */
+/** Ignora las fotos de los demás sitios, con sus lecturas. Las que no traen posición se quedan. */
 function keepSite(site) {
   if (state.search || state.aligning) {
     toast("Espera a que termine la búsqueda para quitar fotos.", { error: true });
     return;
   }
-  const before = { photos: state.photos, readings: state.readings };
-  const gone = new Set(state.photos.filter((p) => p.camera && !site.photos.has(p.name)).map((p) => p.id));
-  state.photos = state.photos.filter((p) => !gone.has(p.id));
-  state.readings = state.readings.filter((r) => !gone.has(r.photoId));
-  update();
-  toast(`Se ${gone.size === 1 ? "quitó" : "quitaron"} ${plural(gone.size, "foto", "fotos")} de otro sitio.`, {
-    undo: () => {
-      Object.assign(state, before);
-      update();
-    },
-  });
+  const gone = state.photos.filter((p) => p.camera && !site.photos.has(p.name)).map((p) => photoKey(p.file));
+  flights.ignore(gone);
+  toast(`Se ${gone.length === 1 ? "ignoró" : "ignoraron"} ${plural(gone.length, "foto", "fotos")} de otro sitio.`, { undo: () => flights.ignore(gone, false) });
 }
 
 /** Da por buenas unas coordenadas aunque las fotos pongan el blanco en otro lugar. */
@@ -926,7 +1005,7 @@ function updateAlign({ placed, problems }) {
   }
   const { photos, error, added } = state.aligned;
   const taken = takenSites(problems);
-  const asked = state.aligned.asked.filter((m) => !taken.has(`${m.photo.id} ${m.target}`));
+  const asked = state.aligned.asked.filter((m) => state.photos.includes(m.photo) && !taken.has(`${m.photo.id} ${m.target}`));
   const loose = [...photos.values()].filter((p) => p.loose).length;
   const left = usable.length - (photos.size - loose);
   const parts = [`${plural(photos.size - loose, "foto alineada", "fotos alineadas")}${left > 0 ? ` y ${number(left)} sin alinear` : ""}: coinciden a ${number(error, 1)} píxeles`];
@@ -940,7 +1019,7 @@ function updateAlign({ placed, problems }) {
 }
 
 /** Los sitios posibles en las fotos sin GPS que todavía no tienen lectura. `i` es su puesto en la lista completa. */
-const possibleSites = (taken) => (state.aligned?.possible ?? []).map((m, i) => ({ ...m, i })).filter((m) => !taken.has(`${m.photo.id} ${m.target}`));
+const possibleSites = (taken) => (state.aligned?.possible ?? []).map((m, i) => ({ ...m, i })).filter((m) => state.photos.includes(m.photo) && !taken.has(`${m.photo.id} ${m.target}`));
 
 $("align-button").addEventListener("click", async () => {
   if (state.aligning || state.search) return;
@@ -1218,7 +1297,7 @@ $("target-list").addEventListener("click", (event) => {
 });
 /** Las fotos donde el blanco debería salir y no se ve claro: se abren justo en ese sitio para marcarlo a mano. */
 function unclearHtml(target, taken) {
-  const list = (state.aligned?.asked ?? []).map((m, i) => ({ ...m, i })).filter((m) => m.target === target && !taken.has(`${m.photo.id} ${target}`));
+  const list = (state.aligned?.asked ?? []).map((m, i) => ({ ...m, i })).filter((m) => m.target === target && state.photos.includes(m.photo) && !taken.has(`${m.photo.id} ${target}`));
   if (!list.length) return "";
   return `<details class="gcp-unclear"><summary>Debería salir también en ${plural(list.length, "foto", "fotos")}, pero no se ve claro</summary><div>${list
     .map((m) => `<button class="button outline small" type="button" data-asked="${m.i}" title="${escape(m.photo.name)}">${escape(shortName(m.photo.name))}</button>`)
@@ -1271,8 +1350,6 @@ function removeReadings(gone) {
 const removeReading = (id) => removeReadings(state.readings.filter((r) => r.id === id));
 
 function updatePhotoList({ problems, items }) {
-  $("photos").hidden = !state.photos.length;
-  $("photos-count").textContent = number(state.photos.length);
   const good = state.readings.filter((r) => !TO_REVIEW.has(problems.get(r.id)) && !DROPPED.has(problems.get(r.id)));
   /** Lo que falta por revisar en cada foto. */
   const pending = new Map(state.photos.map((p) => [p.id, new Set()]));
@@ -1280,25 +1357,19 @@ function updatePhotoList({ problems, items }) {
   const numbers = (set) => [...set].sort((a, b) => a - b);
   const possible = new Map();
   for (const m of possibleSites(takenSites(problems))) possible.set(m.photo.id, [...(possible.get(m.photo.id) ?? []), m.target]);
-  setCards(
-    $("photo-list"),
+  captions = new Map(
     state.photos.map((p) => {
-      const review = pending.get(p.id);
+      const review = numbers(pending.get(p.id));
       const found = numbers(new Set(good.filter((r) => r.photoId === p.id).map((r) => r.target)));
-      let text = "";
-      if (p.status === "error") text = `<span class="bad">No se pudo abrir</span>`;
-      else if (p.status === "nueva") text = `<span>${state.search ? "En espera" : "Sin mirar"}</span>`;
-      else text = found.length ? `<span class="found">${found.join(", ")}</span>` : review.size ? "" : `<span>Ninguno</span>`;
-      if (review.size) text += `<span class="missing">Por revisar: ${numbers(review).join(", ")}</span>`;
-      if (possible.has(p.id)) text += `<span class="possible">Sitio posible: ${numbers(possible.get(p.id)).join(", ")}</span>`;
-      return { key: `${p.id}`, html: `<button class="gcp-photo" type="button" data-id="${p.id}"><b>${escape(p.name)}</b>${text}</button>` };
+      if (p.status === "error") return [p.id, { text: "No se pudo abrir", kind: "bad" }];
+      if (review.length) return [p.id, { text: `${found.length ? `${found.join(", ")} · ` : ""}Por revisar: ${review.join(", ")}`, kind: "warn" }];
+      if (found.length) return [p.id, { text: found.join(", "), kind: "good" }];
+      if (possible.has(p.id)) return [p.id, { text: `Sitio posible: ${numbers(possible.get(p.id)).join(", ")}`, kind: "" }];
+      return [p.id, p.status === "lista" ? { text: "Sin blancos", kind: "" } : null];
     }),
   );
+  flights.lost(state.aligned ? state.photos.filter((p) => !state.aligned.photos.has(p.id)).map((p) => photoKey(p.file)) : []);
 }
-$("photo-list").addEventListener("click", (event) => {
-  const row = event.target.closest("[data-id]");
-  if (row) viewer.open(photoById(Number(row.dataset.id)));
-});
 
 // ---------- Ventana de la foto ----------
 
@@ -1378,3 +1449,4 @@ segmented("mode", (mode) => {
 setupPrint({ segmented, pick, number, plural, escape, toast });
 loadSetup();
 update();
+flights.start();

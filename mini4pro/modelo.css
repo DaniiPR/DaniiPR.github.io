@@ -6,13 +6,6 @@
   overflow: hidden;
 }
 
-.modelo-drop {
-  position: absolute;
-  inset: 20px 28px 20px 12px;
-  width: auto;
-  min-height: 0;
-}
-
 .modelo-stage {
   position: absolute;
   inset: 0;
@@ -542,10 +535,10 @@
 
 .modelo-basket li {
   display: grid;
-  grid-template-columns: 1fr auto 32px;
+  grid-template-columns: 1fr auto;
   align-items: center;
   gap: 8px;
-  padding: 4px 4px 4px 10px;
+  padding: 7px 10px;
   border-radius: 10px;
   background: var(--card);
   font-size: 13px;
@@ -562,26 +555,6 @@
   font-size: 12px;
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
-}
-
-.modelo-remove {
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-2);
-  font: inherit;
-  font-size: 18px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.modelo-remove:hover,
-.modelo-remove:focus-visible {
-  background: var(--card-hover);
-  color: var(--text);
 }
 
 .modelo-cloud {
@@ -787,10 +760,6 @@
 @media (max-width: 760px) {
   .modelo-work {
     inset: 0 0 52vh 0;
-  }
-
-  .modelo-drop {
-    inset: 12px;
   }
 
   .modelo-tools {
