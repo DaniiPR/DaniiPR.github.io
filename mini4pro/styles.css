@@ -956,6 +956,38 @@ a.button {
   box-shadow: 0 1px 4px rgb(0 0 0 / 50%);
 }
 
+/* El candado del centro, en el borde del círculo amarillo: lleno cuando está cerrado. */
+.lock-handle {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border: 2px solid #14181d;
+  border-radius: 50%;
+  background: #ffd36b;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 50%);
+  cursor: pointer;
+}
+
+.lock-handle.open {
+  border-color: #ffd36b;
+  background: #14181d;
+}
+
+.lock-handle svg {
+  width: 15px;
+  height: 15px;
+  fill: #14181d;
+}
+
+.lock-handle.open svg {
+  fill: #ffd36b;
+}
+
+.lock-handle:hover {
+  transform: scale(1.1);
+}
+
 #roof-summary.warn {
   color: var(--warn);
 }

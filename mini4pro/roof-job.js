@@ -73,8 +73,9 @@ export const RoofJob = {
    * - `above` y `ringAbove`: del techo a la cámara, en el mapa y en las órbitas (m)
    * - `from`: de dónde se despega, "roof" o "ground"; `takeoff`: el punto, o null para que salga solo
    * - `cover`: { center, radius } de lo que cubre la órbita de la propiedad, o null para que salga solo
+   * - `centered`: el centro del mapa es el de todo, y de `cover` solo cuenta el radio
    */
-  defaults: () => ({ roofHeight: RoofJob.heightOf(1), above: RoofJob.ABOVE, ringAbove: RoofJob.RING_ABOVE, rings: true, white: true, from: "roof", takeoff: null, cover: null }),
+  defaults: () => ({ roofHeight: RoofJob.heightOf(1), above: RoofJob.ABOVE, ringAbove: RoofJob.RING_ABOVE, rings: true, white: true, from: "roof", takeoff: null, cover: null, centered: true }),
 
   /** Lo que sobra alrededor del techo (m), para que sus bordes salgan en tantas fotos como el centro. */
   margin: (above) => Math.max(3, round(0.3 * above, 1)),
@@ -129,6 +130,19 @@ export const RoofJob = {
     if (!(ringAbove >= RoofJob.MIN_ABOVE && ringAbove <= RoofJob.MAX_ABOVE)) return `La altura de las órbitas va de ${RoofJob.MIN_ABOVE} a ${RoofJob.MAX_ABOVE} m sobre el techo`;
     if (cover && !(cover.radius >= RoofJob.MIN_COVER)) return `Lo que se cubre va de ${RoofJob.MIN_COVER} m en adelante`;
     return null;
+  },
+
+  /**
+   * El círculo `cover` después de arrastrar hasta `to` el borde de su lado `[x, y]` (este, oeste, norte o
+   * sur). Con el centro fijo solo cambia el tamaño; suelto, el lado contrario se queda quieto y se corre.
+   */
+  stretch({ center, radius }, [x, y], to, centered) {
+    const pr = projection(center);
+    const v = pr.toLocal(to);
+    const wanted = centered ? Math.hypot(v.x, v.y) : (radius + v.x * x + v.y * y) / 2;
+    const size = Math.min(RoofJob.MAX_COVER, Math.max(RoofJob.MIN_COVER, wanted));
+    const moved = centered ? 0 : size - radius;
+    return { center: moved ? pr.toGeo({ x: x * moved, y: y * moved }).map((d) => round(d, 7)) : center, radius: round(size, 1) };
   },
 
   /**
@@ -223,7 +237,10 @@ export const RoofJob = {
       },
     ];
     const shade = site ? site.shade(bare.center, RoofJob.SHADE_REACH) : { count: 0, reach: 0 };
-    const cover = all.cover ?? { center: bare.center, radius: round(Math.max(half + RoofJob.YARD, shade.reach + 1), 1) };
+    const cover = {
+      center: (!all.centered && all.cover?.center) || bare.center,
+      radius: all.cover?.radius ?? round(Math.max(half + RoofJob.YARD, shade.reach + 1), 1),
+    };
     const done = { components, takeoff, base: round(base, 1), cover, above: round(above, 1), ringAbove: all.ringAbove, whole: true, shade, reach: Geo.distance(bare.center, frame.corners[0]) };
     if (!rings) return done;
 

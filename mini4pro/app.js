@@ -136,7 +136,7 @@ import { FaaCeiling, FaaTiles } from "./faa.js?v=20261229e";
 import { createFaaSource } from "./faa-source.js?v=20261229e";
 import { createFaaLayer } from "./faa-layer.js?v=20261229e";
 import { createControlPoints } from "./control-points.js?v=20261229e";
-import { createRoofJob } from "./roof-ui.js?v=20261229e";
+import { createRoofJob } from "./roof-ui.js?v=20261231t";
 import { keepOffline } from "./keep.js?v=20261229e";
 
 const $ = (id) => document.getElementById(id);

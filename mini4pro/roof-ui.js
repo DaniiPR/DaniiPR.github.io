@@ -3,7 +3,7 @@
 // ui/RoofJobActivity.kt en la app.
 import { Geo, MapPlanner, cameraFor, formatDuration, newPlan, num, planPoints, projection, takeoffOf } from "./planner.js?v=20261229e";
 import { contains, createBuildings, shifted } from "./buildings.js?v=20261229e";
-import { RoofJob } from "./roof-job.js?v=20261229e";
+import { RoofJob } from "./roof-job.js?v=20261231t";
 
 const OPTIONS_KEY = "mini4pro.techo.2";
 /** Más lejos que esto las casas no se distinguen: no se piden sus contornos. */
@@ -251,7 +251,7 @@ export function createRoofJob(app) {
     renderHint();
   }
 
-  const icon = (className, size, html = "") => L.divIcon({ className: "", html: `<div class="${className}">${html}</div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
+  const icon = (className, size, html = "", anchor = size / 2) => L.divIcon({ className: "", html: `<div class="${className}">${html}</div>`, iconSize: [size, size], iconAnchor: [anchor, anchor] });
 
   function drawHandles() {
     handles.clearLayers();
@@ -316,23 +316,48 @@ export function createRoofJob(app) {
       handles.addLayer(h);
     }
     if (!options.rings) return;
-    // Un punto en cada lado del círculo: al arrastrarlo, el lado contrario se queda quieto.
-    const pr = projection(design.cover.center);
-    [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(([x, y]) => {
-      const { center, radius } = design.cover;
-      const edge = L.marker(pr.toGeo({ x: x * radius, y: y * radius }), { icon: icon("cover-handle", 16), draggable: true, title: "Arrástralo para cubrir más o menos de la propiedad", zIndexOffset: 900 });
+    // Un punto en cada lado del círculo, y el candado entre dos de ellos.
+    const before = design.cover;
+    const spots = [];
+    const put = (side, settings) => {
+      const marker = L.marker(edgeOf(before, side), settings);
+      spots.push({ side, marker });
+      handles.addLayer(marker);
+      return marker;
+    };
+    for (const side of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const edge = put(side, { icon: icon("cover-handle", 16), draggable: true, title: "Arrástralo para cubrir más o menos de la propiedad", zIndexOffset: 900 });
       edge.on("drag", () => {
         const { lat, lng } = edge.getLatLng();
-        const v = pr.toLocal([lat, lng]);
-        const reach = Math.min(2 * RoofJob.MAX_COVER, Math.max(2 * RoofJob.MIN_COVER, radius + v.x * x + v.y * y));
-        const c = { x: x * (reach / 2 - radius), y: y * (reach / 2 - radius) };
-        options.cover = { center: (radius === reach / 2 ? center : pr.toGeo(c)).map(round7), radius: Math.round(reach * 5) / 10 };
+        options.cover = RoofJob.stretch(before, side, [lat, lng], options.centered);
         drawRoute();
+        // Los demás siguen al círculo mientras se arrastra.
+        for (const other of spots) if (other.marker !== edge) other.marker.setLatLng(edgeOf(options.cover, other.side));
         renderPanel();
       });
       edge.on("dragend", update);
-      handles.addLayer(edge);
+    }
+    // Por fuera del círculo, para que no tape los puntos cuando es pequeño.
+    const lock = put([Math.SQRT1_2, -Math.SQRT1_2], {
+      icon: icon(`lock-handle${options.centered ? "" : " open"}`, 28, `<svg><use href="#i-${options.centered ? "lock" : "unlock"}" /></svg>`, 3),
+      title: options.centered ? "Centro fijo en el del mapa: tócalo para soltarlo" : "Centro suelto: tócalo para fijarlo en el del mapa",
+      zIndexOffset: 950,
     });
+    lock.on("click", (event) => {
+      L.DomEvent.stop(event);
+      setCentered(!options.centered);
+    });
+  }
+
+  /** El punto del borde del círculo hacia `[x, y]`. */
+  const edgeOf = ({ center, radius }, [x, y]) => projection(center).toGeo({ x: x * radius, y: y * radius });
+
+  /** Cierra o abre el candado. Al abrirlo el círculo se queda donde está; al cerrarlo vuelve al centro del mapa con su tamaño. */
+  function setCentered(on) {
+    if (options.cover && design) options.cover = design.cover;
+    options.centered = on;
+    remember();
+    update();
   }
 
   // ---------- Misión ----------
@@ -432,6 +457,10 @@ export function createRoofJob(app) {
       ? `${design.whole ? "El círculo amarillo cabe entero, del suelo al techo, en cada foto de la órbita lejana." : "El círculo amarillo es muy grande y se corta en algunas fotos."} Arrastra sus bordes para cubrir más o menos.${shade}`
       : "Lo que tiene que caber entero en cada foto de la órbita lejana";
     $("roof-cover-help").classList.toggle("raised", Boolean(design && !design.whole));
+    $("roof-centered").checked = options.centered;
+    $("roof-centered-help").textContent = options.centered
+      ? "El círculo amarillo y las dos órbitas usan el centro del mapa: al arrastrar un borde solo cambia el tamaño"
+      : "Al arrastrar un borde el lado contrario se queda quieto: así el círculo se corre hacia un lado";
     $("roof-white").checked = options.white;
   }
 
@@ -466,7 +495,7 @@ export function createRoofJob(app) {
     setHeight(RoofJob.heightOf(n), from);
     floors = n;
   }
-  const KEPT = ["above", "ringAbove", "rings", "white", "from"];
+  const KEPT = ["above", "ringAbove", "rings", "white", "from", "centered"];
   const remember = () => app.storage.set(OPTIONS_KEY, JSON.stringify(Object.fromEntries(KEPT.map((key) => [key, options[key]]))));
 
   // ---------- Panel ----------
@@ -538,6 +567,7 @@ export function createRoofJob(app) {
       update();
     });
   }
+  $("roof-centered").addEventListener("change", (event) => setCentered(event.target.checked));
   $("roof-clear").addEventListener("click", () => {
     picked = new Set();
     corners = [];
@@ -576,7 +606,7 @@ export function createRoofJob(app) {
       const saved = JSON.parse(app.storage.get(OPTIONS_KEY) || "{}");
       for (const key of ["above", "ringAbove"]) if (saved[key] >= RoofJob.MIN_ABOVE && saved[key] <= RoofJob.MAX_ABOVE) options[key] = saved[key];
       if (saved.from === "ground") options.from = "ground";
-      for (const key of ["rings", "white"]) if (typeof saved[key] === "boolean") options[key] = saved[key];
+      for (const key of ["rings", "white", "centered"]) if (typeof saved[key] === "boolean") options[key] = saved[key];
     } catch {
       // Guardado a medias: quedan los de siempre.
     }
