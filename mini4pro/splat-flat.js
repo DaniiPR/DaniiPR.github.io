@@ -2,9 +2,9 @@
 // gotas grandes y casi transparentes que se levantan medio metro: desde arriba no se notan y de lado son una niebla. Aplastadas se ven
 // igual desde arriba. Sin DOM: también corre en las pruebas.
 
-import { within } from "./dense.js?v=20261229g";
+import { within } from "./dense.js?v=20261231e";
 import { planeOf } from "./roof-measure.js?v=20261227g";
-import { HIDDEN, STRIDE } from "./splat-ply.js?v=20261230a";
+import { HIDDEN, STRIDE } from "./splat-ply.js?v=20261231e";
 
 /** El lado de cada sitio donde se buscan llanos y hasta dónde se miran los puntos de su alrededor (m). */
 const [CELL, AROUND] = [0.5, 3];

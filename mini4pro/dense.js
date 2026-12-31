@@ -5,9 +5,9 @@ import { components, dilate, erode, fillHoles } from "./grid.js?v=20261229g";
 /**
  * Las mejores vecinas de cada foto: las que ven los mismos puntos desde un ángulo que deja medir bien (ni casi desde el mismo sitio,
  * ni de lado), y tres de más cerca, que son las que alcanzan a ver la copa de un árbol o un techo alto desde el mismo lado.
- * `cloud`: {points, start, photo} de la alineación. Da una lista de índices por foto.
+ * `cloud`: {points, start, photo} de la alineación; `among(j)`: si la foto j se va a usar. Da una lista de índices por foto.
  */
-export function partnersOf(poses, { points, start, photo }, most = 8) {
+export function partnersOf(poses, { points, start, photo }, most = 8, among = () => true) {
   const n = poses.length;
   const score = new Float32Array(n * n);
   const close = new Float32Array(n * n);
@@ -35,11 +35,73 @@ export function partnersOf(poses, { points, start, photo }, most = 8) {
     }
   }
   return poses.map((_, i) => {
-    const pick = (value, count, not) => poses.map((_, j) => j).filter((j) => value[i * n + j] > 3 && !not.includes(j)).sort((a, b) => value[i * n + b] - value[i * n + a]).slice(0, count);
+    const pick = (value, count, not) => poses.map((_, j) => j).filter((j) => among(j) && value[i * n + j] > 3 && !not.includes(j)).sort((a, b) => value[i * n + b] - value[i * n + a]).slice(0, count);
     const wide = pick(score, most, []);
     const near = pick(close, 3, wide.slice(0, most - 3));
     return [...new Set([...wide.slice(0, most - 3), ...near, ...wide])].slice(0, most);
   });
+}
+
+/** Hasta cuántas fotos se pueden trabajar grandes. */
+const FULL = 180;
+
+/**
+ * Con qué fotos se hace la malla, en orden. Si son más de las que se pueden trabajar grandes, basta con las `most` que mejor ven el área
+ * (de más cerca y desde lados distintos): un pretil de 12 cm sale mejor con menos fotos grandes que con todas reducidas. Si a esas les
+ * falta por ver más de lo que deja `enough`, se usan todas. `inside(x, y)`: si un punto es del área; `spots`: con cuántos puntos se cuenta.
+ */
+export function helpful(poses, cameras, { points }, inside, { most = 140, enough = 0.9, spots = 1500 } = {}) {
+  const all = poses.map((_, i) => i);
+  if (poses.length <= FULL) return all;
+  const mine = [];
+  for (let p = 0; p < points.length; p += 3) if (inside(points[p], points[p + 1])) mine.push(p);
+  const step = Math.max(1, Math.floor(mine.length / spots));
+  const some = mine.filter((_, i) => i % step === 0);
+  const nearest = new Float32Array(some.length);
+  // Qué puntos ve cada foto, desde dónde (0, de arriba; 1 a 4, de uno de los lados) y qué tan de cerca.
+  const looks = poses.map(({ R, C }, i) => {
+    const { lens, size } = cameras[i];
+    const seen = [];
+    some.forEach((p, k) => {
+      const [x, y, z] = [points[p] - C[0], points[p + 1] - C[1], points[p + 2] - C[2]];
+      const deep = R[6] * x + R[7] * y + R[8] * z;
+      if (deep < 0.5) return;
+      if (Math.abs(R[0] * x + R[1] * y + R[2] * z) * lens[0] > (deep * size[0]) / 2) return;
+      if (Math.abs(R[3] * x + R[4] * y + R[5] * z) * lens[0] > (deep * size[1]) / 2) return;
+      const side = Math.hypot(x, y) < -0.6 * z ? 0 : 1 + (Math.floor((Math.atan2(y, x) / Math.PI) * 2 + 4.5) % 4);
+      const worth = 1 / (deep * deep);
+      nearest[k] = Math.max(nearest[k], worth);
+      seen.push({ k, side, worth });
+    });
+    return seen;
+  });
+  // La foto más cercana a cada punto vale 1, y una al doble de distancia, un cuarto. De arriba hacen falta el doble que de cada lado.
+  for (const seen of looks) for (const one of seen) one.worth /= nearest[one.k] * (one.side ? 2.5 : 5);
+  // Lo que falta por ver de cada punto desde cada lado: cada foto quita menos que la anterior.
+  const left = new Float32Array(some.length * 5).fill(1);
+  const gain = (seen) => seen.reduce((sum, { k, side, worth }) => sum + left[k * 5 + side] * (1 - Math.exp(-worth)), 0);
+  const queue = looks.map((seen, i) => ({ i, gain: gain(seen) })).sort((a, b) => b.gain - a.gain);
+  const picked = [];
+  let [got, total] = [0, 0];
+  while (queue.length) {
+    // Lo que agrega una foto solo puede bajar: se vuelve a contar la primera hasta que siga siendo la primera.
+    const first = queue.shift();
+    first.gain = gain(looks[first.i]);
+    const place = queue.findIndex((other) => other.gain > first.gain);
+    if (place === 0) {
+      const after = queue.findIndex((other) => other.gain <= first.gain);
+      queue.splice(after < 0 ? queue.length : after, 0, first);
+      continue;
+    }
+    if (!(first.gain > 0)) break;
+    for (const { k, side, worth } of looks[first.i]) left[k * 5 + side] *= Math.exp(-worth);
+    total += first.gain;
+    if (picked.length < most) {
+      picked.push(first.i);
+      got = total;
+    }
+  }
+  return got > 0 && got >= enough * total ? picked.sort((a, b) => a - b) : all;
 }
 
 /** Entre qué distancias está lo que ve cada foto (m): [cerca, lejos, en medio], con un margen. */
@@ -111,7 +173,7 @@ fn slid(q: vec2f, move_: vec4f, plane: vec4f, at: f32, tall: f32) -> vec2f {
  * entre 2 y 8 cm.
  */
 export function sizeFor(count, lensWidth, lensFocal, distances, widest = 2016) {
-  const width = Math.min(widest, count <= 180 ? 2016 : count <= 400 ? 1344 : 1008);
+  const width = Math.min(widest, count <= FULL ? 2016 : count <= 400 ? 1344 : 1008);
   const focal = (lensFocal * width) / lensWidth;
   const middle = Float64Array.from(distances).sort()[Math.floor(distances.length / 2)];
   return { width, height: (width * 3) / 4, focal, voxel: Math.min(0.08, Math.max(0.02, Math.round((2000 * middle) / focal) / 1000)) };

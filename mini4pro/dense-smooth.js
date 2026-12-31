@@ -1,6 +1,6 @@
 // Arregla la malla antes de pegarle las fotos: le quita los pedacitos que quedaron en el aire y alisa la aspereza de lo medido
 // sin redondear las orillas del techo.
-import { straight } from "./dense-thin.js?v=20261229i";
+import { straight } from "./dense-thin.js?v=20261231e";
 
 /**
  * Los triángulos que quedan sin los pedacitos sueltos: los que no llegan a `least` m² (ni a `long` m de punta a punta, para no

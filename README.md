@@ -148,7 +148,9 @@ Si no hay modelo, la página lo hace con las fotos del vuelo (`photos-model.js`)
 que hagan falta (`photo-folders.js`), y se quita la que no sea de la casa antes de empezar. Si hay capturas de un video dándole la
 vuelta a la casa, en JPG o PNG, también las usa: no traen GPS, pero son las que ven las paredes y los árboles de lado. Las alinea
 como en «Blancos» y sigue en otro hilo (`dense-worker.js`) con la tarjeta gráfica. Compara cada foto con ocho vecinas (`dense.js`)
-y busca a qué distancia está cada píxel; se queda con lo que confirman varias fotos y lo junta en celdas de 2 a 8 cm
+y busca a qué distancia está cada píxel. Junto a los escalones lo vuelve a buscar con un cuadro de la mitad, para que un pretil bajo no
+salga como una rampa. Si hay más de 180 fotos y se escogió un área, usa las 140 que mejor la ven, más grandes, en vez de todas reducidas.
+Se queda con lo que confirman varias fotos y lo junta en celdas de 2 a 8 cm
 (`dense-gpu.js`). De ahí saca la malla (`dense-mesh.js`, `dense-surface.js`): lo que ninguna foto vio, como las paredes en un
 vuelo que solo mira hacia abajo, lo cierra con lo que tiene al lado, menos debajo de las copas de los árboles y de las
 marquesinas, donde alguna foto vio que hay aire. El techo que tapa una hoja sale cerrado y a la altura del que se ve a su lado.
@@ -157,7 +159,8 @@ saltan las filas que son todas aire o que nadie vio. Lo fino, como antenas, post
 aparte cuántas lo ven y se vuelve a poner lo que confirman por lo menos seis (`dense-thin.js`). Los postes salen algo más gruesos de
 lo que son, y los cables sueltos no salen. Los tubos de una verja y las hojas de una palma se engordan menos de una celda antes de
 emparejar lo medido, para que no se rompan. Después le quita los pedacitos sueltos, menos los tramos largos y derechos, y la
-aspereza sin redondear las orillas (`dense-smooth.js`, y en la tarjeta `smooth-gpu.js`). Al final escoge la mejor foto para cada
+aspereza sin redondear las orillas (`dense-smooth.js`, y en la tarjeta `smooth-gpu.js`). Los techos vuelven a la altura que se midió,
+que al alisar se corre, y quedan en triángulos de unos 20 cm (`dense-roof.js`). Al final escoge la mejor foto para cada
 parte, descarta la que ahí ve otra cosa que las demás, empareja los tonos entre una foto y otra con el brillo de las fotos, no el
 del video (`paint-gpu.js`, `dense-paint.js`), y escribe un GLB de unos 600,000 triángulos con una textura de hasta 8192 × 16384.
 

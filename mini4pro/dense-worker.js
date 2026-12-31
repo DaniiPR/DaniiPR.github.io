@@ -1,21 +1,22 @@
 // Hace el modelo 3D de las fotos ya alineadas, en otro hilo para que la página no se trabe: distancias en la tarjeta gráfica,
 // una sola malla cerrada y las fotos originales pegadas encima. Entrega un GLB en metros, con la altura hacia arriba.
 import { openGpu } from "./bvh-gpu.js?v=20261227f";
-import { createStereo } from "./dense-gpu.js?v=20261229i";
-import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, slidesOf, within } from "./dense.js?v=20261229g";
+import { createStereo } from "./dense-gpu.js?v=20261231e";
+import { areaOf, halfOf, helpful, measuredArea, partnersOf, rangesOf, sizeFor, slidesOf, within } from "./dense.js?v=20261231e";
 import { rowsOf } from "./cell-kernels.js?v=20261229g";
 import { bricksOf, closeBlocks, crossed, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, piecesOf, press, rimOf, roofsOf, shaded, siteOf, topOf } from "./dense-mesh.js?v=20261229i";
-import { BEST, createPainter } from "./paint-gpu.js?v=20261229g";
+import { BEST, createPainter } from "./paint-gpu.js?v=20261231e";
 import { createOpeners, eachPhoto, openingOrder } from "./dense-photos.js?v=20261229g";
 import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261229g";
-import { heightGrid } from "./roof-outline.js?v=20261229g";
-import { facing, PASSES, smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261229i";
+import { heightGrid } from "./roof-outline.js?v=20261231f";
+import { roofCells, surfaceAt, trueHeights } from "./dense-roof.js?v=20261231d";
+import { facing, PASSES, smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261231e";
 import { guidedOn, movedOn } from "./smooth-gpu.js?v=20261229g";
-import { addThin, THIN } from "./dense-thin.js?v=20261229i";
+import { addThin, THIN } from "./dense-thin.js?v=20261231e";
 import { CUT, flattenUnder, tubesOf } from "./dense-pipes.js?v=20261229g";
 import { createLook, pipeWorker, searchPipes } from "./pipes-gpu.js?v=20261229h";
 import { offModel, pathOf, placesOn, thickness, within as wireWithin } from "./dense-wires.js?v=20261229h";
-import { crownsOf, throughLeaves } from "./leaves-gpu.js?v=20261229i";
+import { crownsOf, throughLeaves } from "./leaves-gpu.js?v=20261231e";
 import { wireSearch, wireWorkers } from "./wires-gpu.js?v=20261229h";
 import { TUBES, WIRES, writeGlb } from "./glb.js?v=20261229h";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
@@ -28,6 +29,9 @@ const WIDTHS = [2016, 1344, 1008];
 /** Lo que puede tardar la tarjeta en medir todas las fotos (s) antes de pasar a un tamaño más chico, y lo más que se le espera. */
 const PATIENCE = 240;
 const TOO_SLOW = 1800;
+/** En el techo, ningún lado de triángulo más largo que esto (m), ni más triángulos que estos: donde hay muchos techos, son más largos. */
+const ROOF_SIDE = 0.2;
+const ROOF_MOST = 100000;
 /** El color de los cables: gris oscuro. */
 const WIRE = 0x383838;
 /** Lo visto que hace falta para poner una superficie: una foto a 10 m vale 1; a 30 m, 0.11. */
@@ -179,6 +183,37 @@ async function lighter(mesh, most, pool, about = false) {
   return compact(less.position, MeshoptSimplifier.simplify(less.index, less.position, 3, Math.min(index.length, most * 3), 1, ["ErrorAbsolute", "Prune"])[0]);
 }
 
+/**
+ * La malla con lo llano a la altura de `heights` y el techo (`roof`, una marca por celda) en triángulos parejos y chicos. Primero se deja
+ * en pocos, para quitar los finitos que quedan donde se juntan dos bloques, y después se parten: la altura de cada punta sale de `heights`.
+ */
+function trueRoof(mesh, grid, heights, roof) {
+  const { w, h, cell } = grid;
+  const area = roof.reduce((a, b) => a + b, 0) * cell * cell;
+  const at = surfaceAt(grid, heights);
+  const on = ([x, y, z]) => roof[Math.min(h - 1, Math.max(0, Math.floor(y / cell))) * w + Math.min(w - 1, Math.max(0, Math.floor(x / cell)))] && !Number.isNaN(at(x, y, z));
+  const mine = Uint8Array.from({ length: mesh.position.length / 3 }, (_, v) => (on(mesh.position.subarray(v * 3, v * 3 + 3)) ? 1 : 0));
+  // Lo demás se va juntando al principio, y los del techo, al final.
+  const index = new Uint32Array(mesh.index.length);
+  let [n, from] = [0, index.length];
+  for (let e = 0; e < index.length; e += 3) {
+    const whole = mine[mesh.index[e]] && mine[mesh.index[e + 1]] && mine[mesh.index[e + 2]];
+    if (whole) from -= 3;
+    const o = whole ? from : n;
+    for (let k = 0; k < 3; k += 1) index[o + k] = mesh.index[e + k];
+    if (!whole) n += 3;
+  }
+  if (n === index.length) return mesh;
+  const [few] = MeshoptSimplifier.simplify(index.slice(n), mesh.position, 3, 0, 0.01, ["LockBorder", "ErrorAbsolute", "RegularizeLight"]);
+  index.set(few, n);
+  const out = finer(compact(mesh.position, index.slice(0, n + few.length)), (p, q) => on(p.map((v, k) => (v + q[k]) / 2)), { over: Math.max(ROOF_SIDE, Math.sqrt((8 * area) / ROOF_MOST)) });
+  for (let v = 0; v < out.position.length; v += 3) {
+    const z = at(out.position[v], out.position[v + 1], out.position[v + 2]);
+    if (!Number.isNaN(z)) out.position[v + 2] = z;
+  }
+  return out;
+}
+
 /** Agrega `more` ({position, index}) al final de la malla. */
 function together(mesh, more) {
   const position = new Float32Array(mesh.position.length + more.position.length);
@@ -257,11 +292,13 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
     times[name] = Math.round(performance.now() - started);
   };
   say("measure", 0);
-  const partners = partnersOf(poses, cloud);
+  // Si la tarjeta no pudo con las fotos grandes, escoger unas pocas no gana nada.
+  const chosen = new Set(widest < WIDTHS[0] ? poses.keys() : helpful(poses, given, cloud, area ? within(area) : () => true));
+  const partners = partnersOf(poses, cloud, 8, (i) => chosen.has(i));
   const ranges = rangesOf(poses, cloud);
   const slides = slidesOf(poses, given, cloud);
   const cameras = given.map((c, i) => ({ ...c, slide: slides[i] }));
-  const use = poses.map((_, i) => i).filter((i) => ranges[i] && partners[i].length > 1);
+  const use = poses.map((_, i) => i).filter((i) => chosen.has(i) && ranges[i] && partners[i].length > 1);
   if (use.length < 3) throw new Error("Hacen falta por lo menos 3 fotos que vean lo mismo.");
   const usable = new Set(use);
   const group = (i) => [i, ...partners[i].filter((j) => usable.has(j))];
@@ -334,7 +371,7 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   if (field.list.length > 9000) throw new Error("El terreno es muy grande para hacerlo de una vez. Escoge las fotos de una parte.");
   measured.length = 0;
   const [blocks, rows, thin] = [[], [], []];
-  await stereo.fuse(field.list.map((b) => b.map((v, c) => field.origin[c] + v * 64 * voxel)), use.map((id) => ({ id, pose: poses[id] })), voxel, 3 * voxel, SURE, THIN, (i, block, cells) => {
+  await stereo.fuse(field.list.map((b) => b.map((v, c) => field.origin[c] + v * 64 * voxel)), use.map((id) => ({ id, pose: poses[id] })), voxel, 2 * voxel, SURE, THIN, (i, block, cells) => {
     blocks[i] = block;
     rows[i] = rowsOf(block);
     thin[i] = cells;
@@ -394,7 +431,6 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   lap("pipes");
   // Al aligerarla, la malla queda en triángulos grandes que en un techo plano suben o bajan hasta medio centímetro: el relieve sale de aquí.
   const tops = heightGrid(mesh, { cell: voxel, box: [0, 0, top.w * voxel, top.h * voxel] });
-  for (let i = 0; i < tops.z.length; i += 1) tops.z[i] += field.origin[2];
   lap("tops");
   say("light", 0.72);
   mesh = await lighter(mesh, Math.floor(faces * 2.5), pool, true);
@@ -407,8 +443,14 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   mesh.position = await movedOn(gpu, mesh, toward, limit);
   smoothMesh(mesh.position, mesh.index, beside, { moves: 0, most: 2 * voxel, limit, normal: toward });
   lap("smooth");
+  // El techo vuelve a la altura medida, que al alisar se corrió, y con triángulos chicos que la sigan de cerca.
+  const heights = trueHeights(tops, heightGrid(mesh, { cell: voxel, box: [0, 0, top.w * voxel, top.h * voxel] }).z);
+  const roof = roofCells(tops, heights);
   mesh = await lighter(mesh, faces, pool);
   for (const worker of pool) worker.terminate();
+  await MeshoptSimplifier.ready;
+  mesh = trueRoof(mesh, tops, heights, roof);
+  lap("roof");
   // El techo y el suelo debajo de una copa, no la copa.
   const leafy = ([x, y, z]) => Math.abs(z / voxel - shade[Math.min(top.h - 1, Math.max(0, Math.floor(y / voxel))) * top.w + Math.min(top.w - 1, Math.max(0, Math.floor(x / voxel)))]) < 0.2 / voxel;
   mesh = finer(mesh, (p, q) => leafy(p) || leafy(q) || leafy(p.map((v, k) => (v + q[k]) / 2)), { over: 0.2 });
@@ -489,7 +531,7 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   const range = (from, to) => Uint32Array.from({ length: to - from }, (_, i) => from + i);
   const blob = writeGlb(model, [{ name: "Modelo", triangles: range(0, roofed) }, { name: TUBES, triangles: range(roofed, piped) }, { name: WIRES, triangles: range(piped, triangles) }]);
   lap("total");
-  self.postMessage({ type: "done", blob, tops: { ...tops, x0: field.origin[0], y0: field.origin[1] }, info: { speed: one, triangles, photos: use.length, voxel, width, charts: plan.charts, scale: plan.scale, atlas: plan.size, bricks: field.list.length, thin: pieces, posts, times, gpu: gpu.name } });
+  self.postMessage({ type: "done", blob, tops: { ...tops, z: tops.z.map((z) => z + field.origin[2]), x0: field.origin[0], y0: field.origin[1] }, info: { speed: one, triangles, photos: use.length, voxel, width, charts: plan.charts, scale: plan.scale, atlas: plan.size, bricks: field.list.length, thin: pieces, posts, times, gpu: gpu.name } });
 }
 
 self.addEventListener("message", ({ data }) => {

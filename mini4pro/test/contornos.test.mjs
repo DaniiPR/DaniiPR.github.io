@@ -178,6 +178,21 @@ test('dos lados casi paralelos hacen un escalón en su esquina, nunca un pico le
   assert.equal(found.filter(s=>!s.seen).length,1);
 });
 
+test('dos esquinas que caen en el mismo sitio quedan en una, y la vuelta sigue cerrada',()=>{
+  const line=(x,y,angle)=>({center:[x,y],angle});
+  // Entre el lado de abajo y el de la derecha hay un ladito de 4 mm.
+  const at=[[0,0],[9.996,0],[10,.002],[10,6],[0,6]],lines=[line(5,0,0),line(9.998,.001,Math.PI/4),line(10,3,Math.PI/2),line(5,6,0),line(0,3,Math.PI/2)];
+  const found=settle(lines.map((l,i)=>({line:l,a:at[i],b:at[(i+1)%5]})),()=>null);
+  assert.equal(found.length,4);
+  found.forEach((s,i)=>{assert.deepEqual(s.b,found[(i+1)%4].a);assert.ok(Math.hypot(s.b[0]-s.a[0],s.b[1]-s.a[1])>5);});
+});
+
+test('pidiendo solo los edificios, el borde de afuera es el mismo que con las áreas',()=>{
+  const grid=heightGrid(model([GROUND,...HOUSE,TANK]),{cell:.04,box:BOX}),ours=(x,y)=>Math.abs(x)<14&&Math.abs(y)<12,all=roofOutlines(grid,{ours}),fast=roofOutlines(grid,{ours,inner:false});
+  assert.ok(all.areas.length>1);assert.equal(fast.areas.length,0);assert.equal(all.buildings.length,fast.buildings.length);
+  all.buildings.forEach((b,i)=>{assert.deepEqual(fast.buildings[i].outline,b.outline);assert.equal(fast.buildings[i].size,b.size);});
+});
+
 test('un lado largo no se pierde cuando junto a su esquina hay un pedacito de otra recta',()=>{
   // El borde de abajo va por la primera recta; a 8 cm de la esquina, una celda queda sobre la segunda, que va 2 cm más arriba.
   const cell=.02,[wide,high]=[300,200],line=(x,y,angle)=>({center:[x,y],angle});

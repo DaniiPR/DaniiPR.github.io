@@ -1,7 +1,7 @@
 // Las gotas (gaussian splats) de un .ply como los que guarda cualquier programa, pasadas al orden de vendor/splatjs, y dónde está lo que se
 // ve en ellas. Sin DOM: también corre en las pruebas.
 
-import { within } from "./dense.js?v=20261229g";
+import { within } from "./dense.js?v=20261231e";
 
 /** Números por gota: posición 3, escala 3 (logaritmo), giro 4 (w, x, y, z), color 3, opacidad 1 (logit) y 2 de relleno. */
 export const STRIDE = 16;

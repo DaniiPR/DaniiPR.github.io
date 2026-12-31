@@ -1,6 +1,6 @@
 // A qué distancia está cada píxel de una foto, comparándola con sus vecinas en la tarjeta gráfica (WebGPU). Prueba planos
 // pequeños en cada píxel y se queda con el que hace que todas las fotos se vean iguales ahí (PatchMatch).
-import { SLID } from "./dense.js?v=20261229g";
+import { SLID } from "./dense.js?v=20261231e";
 import { PHOTO, photoOnCard } from "./photo-texture.js?v=20261229g";
 
 /** Fotos vecinas con las que se compara cada una. */
@@ -37,7 +37,8 @@ const STEREO = COMMON + /* wgsl */ `
 
 const ALL = 0xffffffffu;
 const SIDE = 6;
-const STEP = 2;
+// Cada cuántos píxeles va una muestra: el cuadro que se compara mide (SIDE - 1) * STEP píxeles de lado.
+override STEP: i32 = 2;
 const N = SIDE * SIDE;
 var<private> mine: array<f32, N>;
 var<private> weight: array<f32, N>;
@@ -237,6 +238,60 @@ fn improve(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
+/**
+ * Con el cuadro de siempre, junto a un escalón se comparan los dos lados a la vez y un pretil bajo sale como una rampa. Aquí se vuelve a
+ * probar solo lo que está cerca de un escalón, con un cuadro de la mitad (`STEP` = 1).
+ */
+const SHARP = STEREO + /* wgsl */ `
+const AWAY = array<vec2i, 8>(vec2i(1, 0), vec2i(-1, 0), vec2i(0, 1), vec2i(0, -1), vec2i(1, 1), vec2i(-1, 1), vec2i(1, -1), vec2i(-1, -1));
+
+/** A qué distancia queda, en el rayo \`r\`, el plano del píxel \`q\`. */
+fn reaches(plane: vec4f, q: vec2i, r: vec3f) -> f32 {
+  return plane.w * dot(plane.xyz, ray(q)) / dot(plane.xyz, r);
+}
+
+/** Si lo que hay alrededor se sale del plano de este píxel. */
+fn stepped(p: vec2i, plane: vec4f) -> bool {
+  for (var i = 0; i < 8; i++) {
+    let q = clamp(p + AWAY[i] * select(6, 4, i > 3), vec2i(0), job.size - 1);
+    if (abs(planes[q.y * job.size.x + q.x].w - reaches(plane, p, ray(q))) > 0.0015 * plane.w) { return true; }
+  }
+  return false;
+}
+
+@compute @workgroup_size(8, 8)
+fn sharpen(@builtin(global_invocation_id) id: vec3u) {
+  let p = vec2i(i32(id.x) * 2 + ((i32(id.y) + i32(job.color)) & 1), i32(id.y));
+  if (any(p >= job.size)) { return; }
+  let at = p.y * job.size.x + p.x;
+  var plane = planes[at];
+  if (costs[at] > 0.75 || !stepped(p, plane)) { return; }
+  state = u32(at) * 1973u + job.seed * 9277u + 7u;
+  prepare(p);
+  let r = ray(p);
+  let mask = chosen[at];
+  var cost = compare(p, plane, mask, 0);
+  for (var i = 0; i < 16; i++) {
+    let q = p + AWAY[i & 7] * select(3, 7, i > 7);
+    if (any(q < vec2i(0)) || any(q >= job.size)) { continue; }
+    let other = planes[q.y * job.size.x + q.x];
+    let test = vec4f(other.xyz, reaches(other, q, r));
+    let e = compare(p, test, mask, 0);
+    if (e < cost) { cost = e; plane = test; }
+  }
+  for (var i = 0; i < 4; i++) {
+    var test = plane;
+    let reach = 0.01 * pow(0.4, f32(i));
+    if (i != 2) { test.w = plane.w * (1.0 + (random() - 0.5) * reach); }
+    if (i != 1) { test = vec4f(facing(plane.xyz + (vec3f(random(), random(), random()) - 0.5) * reach * 20.0, r), test.w); }
+    let e = compare(p, test, mask, 0);
+    if (e < cost) { cost = e; plane = test; }
+  }
+  // Lo que costó con el cuadro grande se queda: con eso se decide después si el píxel sirve.
+  planes[at] = plane;
+}
+`;
+
 /** Guarda la distancia de cada píxel en 16 bits (más finos de cerca que de lejos); 0 si no se sabe. */
 const PACK = COMMON + /* wgsl */ `
 @group(0) @binding(3) var<storage, read> planes: array<vec4f>;
@@ -380,7 +435,8 @@ struct Fuse { size: vec2i, focal: f32, trunc: f32, lo: f32, hi: f32, voxel: f32,
 @group(0) @binding(5) var<storage, read_write> votes: array<u32>;
 @group(0) @binding(6) var trimmed: texture_2d<u32>;
 
-const DEEP = 4.0;
+// Hasta cuántas veces \`trunc\` detrás de lo medido se cuenta como lleno: con menos, una pared fina deja ver su otro lado.
+const DEEP = 5.0;
 
 fn metres(v: u32) -> f32 {
   if (v == 0u) { return 0.0; }
@@ -543,12 +599,12 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
   const smooth = device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "nearest", addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge" });
   const compute = (code) => {
     const module = device.createShaderModule({ code });
-    return (entryPoint) => device.createComputePipelineAsync({ layout: "auto", compute: { module, entryPoint } });
+    return (entryPoint, constants) => device.createComputePipelineAsync({ layout: "auto", compute: { module, entryPoint, constants } });
   };
   const [stereo, packing, checking] = [compute(STEREO), compute(PACK), compute(CHECK)];
   const flattening = device.createShaderModule({ code: FLATTEN });
   const draw = (entryPoint, format = GRAY) => device.createRenderPipelineAsync({ layout: "auto", vertex: { module: flattening, entryPoint: "whole" }, fragment: { module: flattening, entryPoint, targets: [{ format }] }, primitive: { topology: "triangle-list" } });
-  const [start, enlarge, improve, pack, check, trimming, picking, fusing, squeezing, flatten, halve, shrink, quarter, greener] = await Promise.all([stereo("start"), stereo("enlarge"), stereo("improve"), packing("pack"), checking("check"), compute(TRIM)("trim"), compute(PICK)("pick"), compute(FUSE)("fuse"), compute(SQUEEZE)("squeeze"), draw("flatten"), draw("halve"), draw("shrink", "rgba8unorm"), draw("quarter", "rgba8unorm"), draw("greener", "r8unorm")]);
+  const [start, enlarge, improve, sharpen, pack, check, trimming, picking, fusing, squeezing, flatten, halve, shrink, quarter, greener] = await Promise.all([stereo("start"), stereo("enlarge"), stereo("improve"), compute(SHARP)("sharpen", { STEP: 1 }), packing("pack"), checking("check"), compute(TRIM)("trim"), compute(PICK)("pick"), compute(FUSE)("fuse"), compute(SQUEEZE)("squeeze"), draw("flatten"), draw("halve"), draw("shrink", "rgba8unorm"), draw("quarter", "rgba8unorm"), draw("greener", "r8unorm")]);
 
   const stack = device.createTexture({ size: [width, height, VIEWS + 1], mipLevelCount: LEVELS, format: GRAY, usage: T.TEXTURE_BINDING | T.COPY_DST });
   const deep = device.createTexture({ size: [width, height, VIEWS + 1], format: "r16uint", usage: T.TEXTURE_BINDING | T.COPY_DST });
@@ -665,6 +721,12 @@ export async function createStereo({ device }, { width, height, focal, lo, hi })
           run(encoder, improve, common({ color }), w / 2, h);
           device.queue.submit([encoder.finish()]);
         }
+      }
+      if (level) continue;
+      for (const color of [0, 1]) {
+        encoder = device.createCommandEncoder();
+        run(encoder, sharpen, common({ color }), w / 2, h);
+        device.queue.submit([encoder.finish()]);
       }
     }
     encoder = device.createCommandEncoder();

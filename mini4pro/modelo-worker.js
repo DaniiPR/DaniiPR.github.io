@@ -5,8 +5,8 @@ import { imageBlob, readModel, rejoined, splitByPart, withoutTubes, writeGlb } f
 import { buildBvh, traceCpu } from "./bvh.js?v=20261225a";
 import { openGpu, traceGpu } from "./bvh-gpu.js?v=20261227f";
 import { buildingOf, colorMap, describe, findObjects, findRoofs, heightMap, labelTriangles, LEAST, perimeter, reachOf, roofPoints, summarize, sunPath, wireShade } from "./shade.js?v=20261229h";
-import { heightGrid, outlinesDxf, roofOutlines } from "./roof-outline.js?v=20261229g";
-import { contoursOf, reliefOf, shores, waterOf } from "./roof-relief.js?v=20261229g";
+import { heightGrid, outlinesDxf, roofOutlines } from "./roof-outline.js?v=20261231f";
+import { contoursOf, reliefOf, shores, waterOf } from "./roof-relief.js?v=20261231f";
 import { volumeOf } from "./roof-measure.js?v=20261227g";
 import { geoTiff } from "./geotiff.js?v=20261227g";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";

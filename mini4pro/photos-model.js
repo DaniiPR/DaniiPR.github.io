@@ -105,7 +105,7 @@ export function modelFromPhotos(files, { onProgress = () => {}, again = null, ar
     const before = again ? 0 : ALIGNING;
     onProgress("measure", before, { job: placed.job });
     const made = new Promise((ok, no) => {
-      worker = new Worker(new URL("./dense-worker.js?v=20261229i", import.meta.url), { type: "module" });
+      worker = new Worker(new URL("./dense-worker.js?v=20261231f", import.meta.url), { type: "module" });
       worker.onmessage = ({ data }) => {
         if (data.type === "progress") onProgress(data.step, before + (1 - before) * data.part);
         else if (data.type === "error") no(new Error(data.message));

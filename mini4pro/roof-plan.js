@@ -1,6 +1,6 @@
 // El plano del techo en PDF, a escala: una hoja con las medidas de cada lado sobre la ortofoto y otra con el relieve y el agua. Sin DOM.
 import { createPdf, textWidth } from "./pdf.js?v=20261227g";
-import { fallOf } from "./roof-relief.js?v=20261229g";
+import { fallOf } from "./roof-relief.js?v=20261231f";
 
 const PAPERS = { carta: [215.9, 279.4], tabloide: [279.4, 431.8] };
 const SCALES = [20, 25, 40, 50, 75, 100, 125, 150, 200, 250, 300, 400, 500, 750, 1000];
