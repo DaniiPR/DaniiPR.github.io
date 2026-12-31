@@ -35,7 +35,7 @@ export function heightGrid({ position, index }, { cell = 0.02, box, under = null
 }
 
 import { nearest } from "./grid.js?v=20261229g";
-import { commonLines, polygonsByLines, settle, sidesOf } from "./roof-lines.js?v=20261227h";
+import { commonLines, polygonsByLines, settle, sidesOf } from "./roof-lines.js?v=20261231f";
 
 /** Lo que pesa un punto del borde que no se ve bien. No es cero: donde todo el borde está tapado, lo medido es lo mejor que hay. */
 const HIDDEN = 0.03;
@@ -183,10 +183,23 @@ function spreadFrom(on, w, h, most, may = () => true) {
 
 /** Quita de una mancha lo que no llega a `r` celdas de ancho, y rellena las rendijas iguales. */
 function tidy(on, w, h, r) {
-  const far = (m, value) => spreadFrom(m.map((v) => (v === value ? 1 : 0)), w, h, r + 1).far;
-  const grow = (m, d) => Uint8Array.from(far(m, 1), (v) => (v <= d ? 1 : 0));
-  const thin = (m, d) => Uint8Array.from(far(m, 0), (v) => (v > d ? 1 : 0));
-  return thin(grow(grow(thin(on, r), r), r), r);
+  // Lo que vale `value` avanza una celda a cada lado, `d` veces.
+  const push = (m, value, d) => {
+    let now = Uint8Array.from(m);
+    for (let k = 0; k < d; k += 1) {
+      const next = now.slice();
+      for (let y = 0, i = 0; y < h; y += 1) for (let x = 0; x < w; x += 1, i += 1) {
+        if (now[i] !== value) continue;
+        if (x) next[i - 1] = value;
+        if (x + 1 < w) next[i + 1] = value;
+        if (y) next[i - w] = value;
+        if (y + 1 < h) next[i + w] = value;
+      }
+      now = next;
+    }
+    return now;
+  };
+  return push(push(push(on, 0, r), 1, 2 * r), 0, r);
 }
 
 /** Las vueltas que rodean una mancha, por las orillas de sus celdas, en celdas. La de afuera va al revés del reloj y los huecos al contrario. */
@@ -369,9 +382,9 @@ export function straighten(ring, { weight = null, spacing = 0.05, noise = 0.02, 
  * `ours(x, y)` (opcional) dice de quién es cada punto: 1 = un techo escogido, -1 = un techo de otro, 0 = no se sabe. Salen solo los
  * edificios que tienen algo escogido, sin pasarse a los techos de otros.
  * Primero con `draft`, que solo da `under`: la altura hasta la que hay que mirar para no ver las copas, o null si no hay techo. Con ella
- * se hace otro mapa (heightGrid) y se sacan los contornos.
+ * se hace otro mapa (heightGrid) y se sacan los contornos. Con `inner: false` sale solo el borde de los edificios, en menos tiempo.
  */
-export function roofOutlines(grid, { steep = 12, least = 2.5, over = 1.8, lip = 0.03, parapet = 1.3, fall = 0.45, ours = null, draft = false } = {}) {
+export function roofOutlines(grid, { steep = 12, least = 2.5, over = 1.8, lip = 0.03, parapet = 1.3, fall = 0.45, ours = null, draft = false, inner = true } = {}) {
   const { w, h, cell, x0, y0, z } = grid;
   const P = localPlanes(grid, 0.08);
   const slope = Math.tan((steep * Math.PI) / 180) * cell;
@@ -423,7 +436,7 @@ export function roofOutlines(grid, { steep = 12, least = 2.5, over = 1.8, lip = 
     for (const i of parts[0]) mask[i] = 1;
     const cells = parts[0].map(box.up);
     const plane = planeOf(cells, grid);
-    withoutLeaning(mask, box, plane, grid);
+    if (inner && !draft) withoutLeaning(mask, box, plane, grid);
     const loops = rings(mask, box.w, box.h).map((r) => ({ r: r.map(([x, y]) => [x + box.x, y + box.y]), size: areaOf(r) * cell * cell }));
     const outer = loops.reduce((a, b) => (b.size > a.size ? b : a));
     return { ...area, plane, cells, mask, box, outer: outer.r, inner: loops.filter((l) => l !== outer && -l.size > 0.04) };
@@ -443,6 +456,10 @@ export function roofOutlines(grid, { steep = 12, least = 2.5, over = 1.8, lip = 
   const own = new Int32Array(w * h);
   for (const a of areas) for (const i of a.cells) own[i] = a.id;
   for (const area of areas) {
+    if (!inner) {
+      area.outline = world(area.outer);
+      continue;
+    }
     const { lip: up, clear: beside } = rises(area, grid);
     area.lip = up;
     const weight = weigh(area.outer, area.height).map((v, i) => (beside[i] ? v : HIDDEN));
@@ -464,7 +481,7 @@ export function roofOutlines(grid, { steep = 12, least = 2.5, over = 1.8, lip = 
   const kept = new Set(buildings.flatMap((b) => b.areas));
   // El mapa de trabajo no sale: solo las medidas.
   areas = areas.filter((a) => kept.has(a.id)).map(({ cells, outer, chosen, ...a }) => a);
-  return { areas, buildings };
+  return { areas: inner ? areas : [], buildings };
 }
 
 /** Hasta qué altura mirar cerca de los techos para no ver las copas que los tapan. Lo que está rodeado de techo (un tanque) se queda. */

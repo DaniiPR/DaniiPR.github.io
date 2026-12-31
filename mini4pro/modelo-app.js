@@ -5,8 +5,8 @@ import { metresPerDegree } from "./geodesy.js?v=20261227g";
 import { drawSteps, stepClock, stepText, stepsLeft, timeText } from "./model-steps.js?v=20261229d";
 import { MOST, lengthFrom, sizedAgain, sizedGlb, sizedTops } from "./model-size.js?v=20261230a";
 import { areaOf3d, crossed, lineOf } from "./roof-measure.js?v=20261227g";
-import { areaText, depthText, lengthText, noDrain, pipeTags, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261229g";
-import { fallOf, spans } from "./roof-relief.js?v=20261229g";
+import { areaText, depthText, lengthText, noDrain, pipeTags, roofPlan, sheetFor, waterText } from "./roof-plan.js?v=20261231f";
+import { fallOf, spans } from "./roof-relief.js?v=20261231f";
 import { createMakingView } from "./making-view.js?v=20261231e";
 import { createPointPanel } from "./point-panel.js?v=20261229g";
 import { placeFor } from "./sun-clock.js?v=20261229d";
@@ -154,7 +154,7 @@ function refresh() {
 }
 
 function start() {
-  worker = new Worker("modelo-worker.js?v=20261229h", { type: "module" });
+  worker = new Worker("modelo-worker.js?v=20261231f", { type: "module" });
   worker.addEventListener("message", ({ data }) => handlers[data.type](data));
   worker.addEventListener("error", (e) => handlers.error({ during: busy, message: e.message || "La página no pudo cargar su cálculo. Recárgala." }));
 }
@@ -424,7 +424,7 @@ async function making3d(start, last = "open") {
 /** Hace el modelo con `photos` o, si ya están alineadas, con `again`. `area` y `faces`: ver modelFromPhotos. Dice si salió. */
 async function make3d({ photos = null, again = null, area, faces, name, whole = null }) {
   if (busy) return false;
-  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261231e");
+  const { LEAST_PHOTOS, modelFromPhotos } = await import("./photos-model.js?v=20261231f");
   if (photos && !enough(photos, LEAST_PHOTOS)) return false;
   const out = await making3d((onProgress) => modelFromPhotos(photos, { onProgress, again, area, faces }));
   if (!out) return false;
@@ -1282,7 +1282,7 @@ $("make-button").addEventListener("click", () => {
 });
 $("area-first").addEventListener("click", async () => {
   const photos = basket.map((p) => p.file);
-  const { ALIGNING, LEAST_PHOTOS, placePhotos } = await import("./photos-model.js?v=20261231e");
+  const { ALIGNING, LEAST_PHOTOS, placePhotos } = await import("./photos-model.js?v=20261231f");
   if (busy || !enough(photos, LEAST_PHOTOS)) return;
   const placed = await making3d((onProgress) => placePhotos(photos, { onProgress: (step, part, what) => onProgress(step, part / ALIGNING, what) }), "adjust");
   if (placed) openZone({ placed, area: houseIn(placed), name: nameFor(photos), whole: null });

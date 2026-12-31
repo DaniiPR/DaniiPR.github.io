@@ -8,7 +8,7 @@ import { bricksOf, closeBlocks, crossed, eavesOf, evenRoofs, fillTop, floorsOf, 
 import { BEST, createPainter } from "./paint-gpu.js?v=20261231e";
 import { createOpeners, eachPhoto, openingOrder } from "./dense-photos.js?v=20261229g";
 import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261229g";
-import { heightGrid } from "./roof-outline.js?v=20261229g";
+import { heightGrid } from "./roof-outline.js?v=20261231f";
 import { roofCells, surfaceAt, trueHeights } from "./dense-roof.js?v=20261231d";
 import { facing, PASSES, smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261231e";
 import { guidedOn, movedOn } from "./smooth-gpu.js?v=20261229g";

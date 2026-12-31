@@ -311,10 +311,13 @@ export function settle(sides, drop, { step = 0.05 } = {}) {
     const [p, q] = [foot(before, s.a), foot(lines[i], s.a)];
     return Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.03 ? [[(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]] : [p, q];
   });
-  return sides.flatMap((s, i) => {
+  const all = sides.flatMap((s, i) => {
     const off = found[i].hits.map((p) => Math.abs(offset(lines[i], p))).filter((d) => d < 0.08);
     const next = corners[(i + 1) % corners.length];
     const side = { a: corners[i].at(-1), b: next[0], seen: off.length / found[i].n, error: off.length ? middle(off) : 0 };
     return next.length > 1 ? [side, { a: next[0], b: next[1], seen: 0, error: 0 }] : [side];
   });
+  // Dos esquinas que caen en el mismo sitio son una: con las dos, la figura se cruza con ella misma y se pierde el contorno.
+  const real = all.filter(({ a, b }) => Math.hypot(b[0] - a[0], b[1] - a[1]) >= 0.01);
+  return real.map((s, i) => ({ ...s, b: real[(i + 1) % real.length].a }));
 }
