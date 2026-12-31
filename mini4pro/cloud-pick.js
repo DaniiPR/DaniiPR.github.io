@@ -5,7 +5,7 @@ import {
   Mesh, MeshBasicMaterial, OrbitControls, PerspectiveCamera, Points, Scene, ShaderMaterial, Vector3, WebGLRenderer,
 } from "./vendor/three-lite.js?v=20261229d";
 import { extentOf, pyramids } from "./align-view.js?v=20261229d";
-import { dragged, EVERYTHING, handlesOf, keeps, levelsOf, outlineOf } from "./cloud-area.js?v=20261229g";
+import { dragged, EVERYTHING, handlesOf, keeps, levelsOf, outlineOf } from "./cloud-area.js?v=20261230b";
 
 const YELLOW = "#ffcd44";
 const DRONE = "#62b8ff";
