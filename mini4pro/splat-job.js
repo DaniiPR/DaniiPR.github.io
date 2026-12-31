@@ -1,7 +1,7 @@
 // Lo que se decide antes de hacer el splat: a qué tamaño entra cada foto, o qué pedazo de ella si solo se quiere una parte, y cómo queda su
 // cámara al enderezarla. Sin DOM ni tarjeta gráfica: también corre en las pruebas.
 
-import { within } from "./dense.js?v=20261229g";
+import { within } from "./dense.js?v=20261231e";
 
 /** Píxeles de todas las fotos juntas: con más, ni la memoria de una buena tarjeta alcanza. */
 export const PIXELS = 3e8;

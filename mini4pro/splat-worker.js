@@ -4,10 +4,10 @@ import { createGpu } from "./vendor/splatjs/gpu/context.js";
 import { initGaussians } from "./vendor/splatjs/gs/init.js";
 import { GSTrainer } from "./vendor/splatjs/gs/trainer.js";
 import { bakeOpacityCompensation, gaussiansToPly } from "./vendor/splatjs/io/ply.js";
-import { SLID, slidesOf, within } from "./dense.js?v=20261229g";
-import { flatsOf, flatten } from "./splat-flat.js?v=20261230c";
-import { PIXELS, around, boundsOf, columnsOf, cropped, enoughFor, halved, pinholes } from "./splat-job.js?v=20261230a";
-import { frameOf, hideFog, hideOutside, readPly, STRIDE } from "./splat-ply.js?v=20261230a";
+import { SLID, slidesOf, within } from "./dense.js?v=20261231e";
+import { flatsOf, flatten } from "./splat-flat.js?v=20261231e";
+import { PIXELS, around, boundsOf, columnsOf, cropped, enoughFor, halved, pinholes } from "./splat-job.js?v=20261231e";
+import { frameOf, hideFog, hideOutside, readPly, STRIDE } from "./splat-ply.js?v=20261231e";
 
 /** Lo más que se dibuja de una vez. */
 const VIEW = [2560, 1440];

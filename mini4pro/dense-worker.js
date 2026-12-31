@@ -1,22 +1,22 @@
 // Hace el modelo 3D de las fotos ya alineadas, en otro hilo para que la página no se trabe: distancias en la tarjeta gráfica,
 // una sola malla cerrada y las fotos originales pegadas encima. Entrega un GLB en metros, con la altura hacia arriba.
 import { openGpu } from "./bvh-gpu.js?v=20261227f";
-import { createStereo } from "./dense-gpu.js?v=20261229i";
-import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, slidesOf, within } from "./dense.js?v=20261229g";
+import { createStereo } from "./dense-gpu.js?v=20261231e";
+import { areaOf, halfOf, helpful, measuredArea, partnersOf, rangesOf, sizeFor, slidesOf, within } from "./dense.js?v=20261231e";
 import { rowsOf } from "./cell-kernels.js?v=20261229g";
 import { bricksOf, closeBlocks, crossed, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, piecesOf, press, rimOf, roofsOf, shaded, siteOf, topOf } from "./dense-mesh.js?v=20261229i";
-import { BEST, createPainter } from "./paint-gpu.js?v=20261229g";
+import { BEST, createPainter } from "./paint-gpu.js?v=20261231e";
 import { createOpeners, eachPhoto, openingOrder } from "./dense-photos.js?v=20261229g";
 import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261229g";
 import { heightGrid } from "./roof-outline.js?v=20261229g";
 import { roofCells, surfaceAt, trueHeights } from "./dense-roof.js?v=20261231d";
-import { facing, PASSES, smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261229i";
+import { facing, PASSES, smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261231e";
 import { guidedOn, movedOn } from "./smooth-gpu.js?v=20261229g";
-import { addThin, THIN } from "./dense-thin.js?v=20261229i";
+import { addThin, THIN } from "./dense-thin.js?v=20261231e";
 import { CUT, flattenUnder, tubesOf } from "./dense-pipes.js?v=20261229g";
 import { createLook, pipeWorker, searchPipes } from "./pipes-gpu.js?v=20261229h";
 import { offModel, pathOf, placesOn, thickness, within as wireWithin } from "./dense-wires.js?v=20261229h";
-import { crownsOf, throughLeaves } from "./leaves-gpu.js?v=20261229i";
+import { crownsOf, throughLeaves } from "./leaves-gpu.js?v=20261231e";
 import { wireSearch, wireWorkers } from "./wires-gpu.js?v=20261229h";
 import { TUBES, WIRES, writeGlb } from "./glb.js?v=20261229h";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
@@ -292,11 +292,13 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
     times[name] = Math.round(performance.now() - started);
   };
   say("measure", 0);
-  const partners = partnersOf(poses, cloud);
+  // Si la tarjeta no pudo con las fotos grandes, escoger unas pocas no gana nada.
+  const chosen = new Set(widest < WIDTHS[0] ? poses.keys() : helpful(poses, given, cloud, area ? within(area) : () => true));
+  const partners = partnersOf(poses, cloud, 8, (i) => chosen.has(i));
   const ranges = rangesOf(poses, cloud);
   const slides = slidesOf(poses, given, cloud);
   const cameras = given.map((c, i) => ({ ...c, slide: slides[i] }));
-  const use = poses.map((_, i) => i).filter((i) => ranges[i] && partners[i].length > 1);
+  const use = poses.map((_, i) => i).filter((i) => chosen.has(i) && ranges[i] && partners[i].length > 1);
   if (use.length < 3) throw new Error("Hacen falta por lo menos 3 fotos que vean lo mismo.");
   const usable = new Set(use);
   const group = (i) => [i, ...partners[i].filter((j) => usable.has(j))];
@@ -369,7 +371,7 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   if (field.list.length > 9000) throw new Error("El terreno es muy grande para hacerlo de una vez. Escoge las fotos de una parte.");
   measured.length = 0;
   const [blocks, rows, thin] = [[], [], []];
-  await stereo.fuse(field.list.map((b) => b.map((v, c) => field.origin[c] + v * 64 * voxel)), use.map((id) => ({ id, pose: poses[id] })), voxel, 3 * voxel, SURE, THIN, (i, block, cells) => {
+  await stereo.fuse(field.list.map((b) => b.map((v, c) => field.origin[c] + v * 64 * voxel)), use.map((id) => ({ id, pose: poses[id] })), voxel, 2 * voxel, SURE, THIN, (i, block, cells) => {
     blocks[i] = block;
     rows[i] = rowsOf(block);
     thin[i] = cells;

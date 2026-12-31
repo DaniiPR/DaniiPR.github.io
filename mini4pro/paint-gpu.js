@@ -1,6 +1,6 @@
 // Pega las fotos originales sobre la malla, en la tarjeta gráfica: qué fotos ven cada triángulo sin nada delante, y la imagen
 // grande (el atlas) con el pedazo de foto que le toca a cada parte.
-import { SLID } from "./dense.js?v=20261229g";
+import { SLID } from "./dense.js?v=20261231e";
 import { codesFor, JPEG_SHADER, jpegOf, shaderTables, WORDS } from "./jpeg.js?v=20261229g";
 import { PHOTO, photoOnCard } from "./photo-texture.js?v=20261229g";
 

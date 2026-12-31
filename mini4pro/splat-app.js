@@ -5,9 +5,9 @@ import { droppedFolders } from "./dropped.js?v=20261231a";
 import { createFlights } from "./flights.js?v=20261231a";
 import { folderOf } from "./photo-folders.js?v=20261226j";
 import { stepText } from "./model-steps.js?v=20261229d";
-import { ALIGNING, placePhotos } from "./photos-model.js?v=20261231d";
-import { firstBox, outlineOf } from "./cloud-area.js?v=20261230b";
-import { screenCamera } from "./splat-job.js?v=20261230a";
+import { ALIGNING, placePhotos } from "./photos-model.js?v=20261231e";
+import { firstBox, outlineOf } from "./cloud-area.js?v=20261231e";
+import { screenCamera } from "./splat-job.js?v=20261231e";
 
 const $ = (id) => document.getElementById(id);
 /** Cuánto se entrena: vueltas y gotas como máximo. */
@@ -103,7 +103,7 @@ function aim(top) {
 
 function start() {
   if (worker) return;
-  worker = new Worker("splat-worker.js?v=20261230c", { type: "module" });
+  worker = new Worker("splat-worker.js?v=20261231e", { type: "module" });
   worker.onmessage = ({ data }) => handlers[data.type](data);
   worker.onerror = (e) => handlers.error({ message: e.message || "La página no pudo cargar su cálculo. Recárgala." });
   const canvas = $("canvas");

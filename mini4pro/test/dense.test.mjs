@@ -2,7 +2,7 @@
 // vio, un cable y un poste. Corre con: node --test mini4pro/test/dense.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, slidesOf, within } from "../dense.js";
+import { areaOf, halfOf, helpful, measuredArea, partnersOf, rangesOf, sizeFor, slidesOf, within } from "../dense.js";
 import { bricksOf, closeBlocks, crossed, eavesOf, evened, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, padOf, press, rimOf, roofsOf, shaded, siteOf, surfaceOf, topOf } from "../dense-mesh.js";
 import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, shelves, smoothNormals, vertexNormals, withoutGhosts } from "../dense-paint.js";
 import { roofCells, surfaceAt, trueHeights } from "../dense-roof.js";
@@ -43,6 +43,27 @@ test("cada foto se compara con las que ven lo mismo desde un ángulo bueno", () 
   }
   // La de al lado queda a unos 7 grados: hace falta para lo alto. La que sigue, a unos 14.
   assert.ok(partners[0].includes(1) && partners[0].includes(2));
+  // Las que no se van a usar no acompañan a nadie.
+  assert.ok(partnersOf(poses, cloud, 4, (j) => j !== 1).every((list) => !list.includes(1)));
+});
+
+test("con muchas fotos se queda con las que mejor ven el área, y con todas si hacen falta", () => {
+  // Cien fotos a 12 m sobre la casa, cien sobre el patio de al lado, que la alcanzan a ver de refilón, y cien que no la ven.
+  const grid = (x0) => Array.from({ length: 100 }, (_, i) => above(x0 + (i % 10), Math.floor(i / 10), 12));
+  const poses = [...grid(0), ...grid(12), ...grid(40)];
+  const cameras = poses.map(() => ({ lens: [1500, 1008, 756], size: [2016, 1512] }));
+  const points = [];
+  for (let x = -4; x < 54; x += 0.5) for (let y = -4; y < 14; y += 0.5) points.push(x, y, 0);
+  const house = (x, y) => x > 1 && x < 8 && y > 1 && y < 8;
+  const ids = helpful(poses, cameras, { points }, house);
+  assert.equal(ids.length, 140);
+  assert.deepEqual(ids, [...ids].sort((a, b) => a - b));
+  const over = ids.filter((i) => i < 100).length;
+  assert.ok(over > 80 && ids.every((i) => i < 200), `${over} de encima de la casa`);
+  // Con unas pocas no se ve bien todo el terreno: se usan todas. Y si caben grandes, no hay que escoger.
+  assert.equal(helpful(poses, cameras, { points }, () => true, { most: 20 }).length, 300);
+  assert.equal(helpful(poses.slice(0, 180), cameras, { points }, house).length, 180);
+  assert.equal(helpful(poses, cameras, { points }, () => false).length, 300, "sin puntos en el área");
 });
 
 test("la distancia que se busca cubre el suelo y el techo, con margen", () => {
