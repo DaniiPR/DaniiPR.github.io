@@ -127,7 +127,7 @@ import {
 } from "./planner.js?v=20261229e";
 import { editedAt, foldersOf, moveToFolder, stampAfter } from "./folders.js?v=20261226a";
 import { createFolders, createTemplates } from "./library.js?v=20261229e";
-import { GitHubSync, TOKEN_HELP_URL, adoptState, readState, syncAll } from "./sync.js?v=20261231a";
+import { GitHubSync, TOKEN_HELP_URL, adoptState, readState, restored, syncAll } from "./sync.js?v=20261231b";
 import { syncTemplates } from "./templates.js?v=20261229e";
 import { createTimeline } from "./timeline.js?v=20261229e";
 import { createExclusionEditor, exclusionLayers } from "./exclusions-ui.js?v=20261229e";
@@ -720,6 +720,7 @@ function renderList() {
       <div class="card-actions">
         <button class="icon-button card-action" type="button" title="Duplicar" aria-label="Duplicar"><svg><use href="#i-copy" /></svg></button>
         <button class="icon-button card-action move" type="button" title="Mover a carpeta" aria-label="Mover a carpeta"><svg><use href="#i-folder" /></svg></button>
+        <button class="icon-button card-action delete" type="button" title="Borrar" aria-label="Borrar"><svg><use href="#i-delete" /></svg></button>
       </div>`;
     card.querySelector(".name").textContent = plan.name;
     const meta = card.querySelector(".meta");
@@ -738,6 +739,10 @@ function renderList() {
     card.querySelector(".move").addEventListener("click", (event) => {
       event.stopPropagation();
       folderList.moveDialog(plan, foldersOf(plans));
+    });
+    card.querySelector(".delete").addEventListener("click", (event) => {
+      event.stopPropagation();
+      deleteFromList(plan.id);
     });
 
     const group = L.featureGroup().addTo(listLayer);
@@ -867,7 +872,9 @@ function remember(snapshot = clone(current)) {
 }
 
 function undo() {
-  if (!current || !undoStack.length) return;
+  // En la lista, lo que se puede deshacer es lo que dice el aviso.
+  if (!current) return toastUndo?.();
+  if (!undoStack.length) return;
   redoStack.push(clone(current));
   current = undoStack.pop();
   afterHistoryJump();
@@ -5622,16 +5629,55 @@ function duplicateCurrent() {
   toast(`Ahora editas «${copy.name}»: la original quedó igual`);
 }
 
-function deleteCurrent() {
-  if (!current || !confirm(`¿Borrar «${current.name}»? También se borra del teléfono.`)) return;
-  const id = current.id;
-  if (state.shas[id]) state.deleted[id] = current.name;
+/** Quita una misión de aquí y la deja por borrar en GitHub, y con eso del teléfono. Devuelve la misión, o undefined si ya no estaba. */
+function removeMission(id) {
+  const plan = state.missions[id];
+  if (!plan) return undefined;
+  if (state.shas[id]) state.deleted[id] = plan.name;
   delete state.missions[id];
   delete state.dirty[id];
   persist();
+  scheduleSync();
+  return plan;
+}
+
+function deleteCurrent() {
+  if (!current || !confirm(`¿Borrar «${current.name}»? También se borra del teléfono.`)) return;
+  removeMission(current.id);
   current = { ...current, components: [] }; // Para que closeEditor no la vuelva a guardar.
   closeEditor();
+}
+
+/** Las que se borraron de la lista con el aviso a la vista: «Deshacer» las devuelve todas. */
+let justDeleted = [];
+let deletedAt = -Infinity;
+// La lista sube al borrar: el segundo clic de un doble clic caería en la misión siguiente.
+$("mission-list").addEventListener("click", (event) => event.timeStamp - deletedAt < 500 && event.stopPropagation(), true);
+
+/** Borra una misión desde la lista, sin preguntar: el aviso deja deshacerlo. */
+function deleteFromList(id) {
+  const plan = removeMission(id);
+  if (!plan) return;
+  deletedAt = performance.now();
+  justDeleted = toastUndo === restoreDeleted ? [...justDeleted, plan] : [plan];
+  renderList();
+  const what = justDeleted.length === 1 ? `Se borró «${plan.name}»` : `Se borraron ${justDeleted.length} misiones`;
+  toast(token ? `${what}, también del teléfono` : what, false, 8000, restoreDeleted);
+}
+
+/** Devuelve las que se acaban de borrar, aunque ya se hayan borrado en GitHub: se suben otra vez. */
+function restoreDeleted() {
+  for (const plan of justDeleted) {
+    delete state.deleted[plan.id];
+    // Pudo volver sola, si otro aparato la había editado.
+    if (state.missions[plan.id]) continue;
+    state.missions[plan.id] = restored(plan);
+    state.dirty[plan.id] = true;
+  }
+  persist();
   scheduleSync();
+  if (!current) renderList();
+  toast(justDeleted.length === 1 ? `«${justDeleted[0].name}» está de vuelta` : `Las ${justDeleted.length} misiones están de vuelta`);
 }
 
 /** Lo que en Dronelink está en el "…" del plan: dividir, unir, duplicar, exportar y borrar. */
@@ -6556,13 +6602,27 @@ document.addEventListener("keydown", (event) => {
 // ---------- Avisos ----------
 
 let toastTimer = null;
-function toast(message, error = false, duration = error ? 5000 : 2500) {
+/** Lo que hace «Deshacer» en el aviso que se ve; null si no lo tiene. */
+let toastUndo = null;
+function toast(message, error = false, duration = error ? 5000 : 2500, undo = null) {
   const el = $("toast");
   el.textContent = message;
+  toastUndo = undo;
+  if (undo) {
+    const button = document.createElement("button");
+    button.className = "toast-undo";
+    button.type = "button";
+    button.textContent = "Deshacer";
+    button.addEventListener("click", undo);
+    el.append(button);
+  }
   el.classList.toggle("error", error);
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (el.hidden = true), duration);
+  toastTimer = setTimeout(() => {
+    el.hidden = true;
+    toastUndo = null;
+  }, duration);
 }
 
 // ---------- Sincronización ----------
@@ -6649,7 +6709,8 @@ async function runSync() {
   } catch (error) {
     lastError = error.message;
     setChip("error", error.offline ? "Sin conexión" : "Error al sincronizar");
-    if (error.status === 401 || error.status === 403 || error.status === 404) toast(error.message, true);
+    // El botón de arriba ya lo dice: el aviso no tapa un «Deshacer» que todavía se puede usar.
+    if (!toastUndo && (error.status === 401 || error.status === 403 || error.status === 404)) toast(error.message, true);
   } finally {
     syncing = false;
     if (syncAgain) {

@@ -2,8 +2,8 @@
 // Correr con: node --test mini4pro/test/sync.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { GitHubSync, adoptState, readState, syncAll } from "../sync.js";
-import { moveToFolder, stampAfter } from "../folders.js";
+import { GitHubSync, adoptState, readState, restored, syncAll } from "../sync.js";
+import { editedAt, moveToFolder, stampAfter } from "../folders.js";
 import { newMapComponent, newPlan } from "../planner.js";
 
 /** Un GitHub de mentira que guarda los archivos en memoria. */
@@ -97,6 +97,75 @@ test("una edición hecha mientras sube queda pendiente", async () => {
   };
   await syncAll(github, state);
   assert.equal(state.dirty.a, true);
+});
+
+/** Como removeMission y restoreDeleted en app.js. */
+function remove(state, id) {
+  const plan = state.missions[id];
+  if (state.shas[id]) state.deleted[id] = plan.name;
+  delete state.missions[id];
+  delete state.dirty[id];
+  return plan;
+}
+function restore(state, plan) {
+  delete state.deleted[plan.id];
+  state.missions[plan.id] = restored(plan);
+  state.dirty[plan.id] = true;
+}
+
+test("borrada mientras subía por primera vez: la próxima vuelta la borra también en GitHub", async () => {
+  const github = fakeGitHub();
+  const state = emptyState();
+  state.missions = { a: mission("a", 10), b: mission("b", 10) };
+  state.dirty = { a: true, b: true };
+  const save = github.save;
+  github.save = async (m, sha) => {
+    const result = await save(m, sha);
+    // Mientras sube la primera se borran las dos: la segunda ya no se sube.
+    for (const id of ["a", "b"]) if (state.missions[id]) remove(state, id);
+    return result;
+  };
+  await syncAll(github, state);
+  assert.deepEqual(Object.keys(github.files), ["a"]);
+  await syncAll(github, state);
+  assert.deepEqual(github.files, {});
+  assert.deepEqual(state, emptyState());
+});
+
+test("deshacer un borrado la devuelve en todos lados, con la fecha de su última edición", async () => {
+  const github = fakeGitHub({ a: { sha: "s1", mission: mission("a", 10) } });
+  const [pc, tab, phone] = [emptyState(), emptyState(), emptyState()];
+  for (const device of [pc, tab, phone]) await syncAll(github, device);
+  // Antes de sincronizar el borrado, y otra pestaña que ya lo vio.
+  let plan = remove(pc, "a");
+  adoptState(tab, pc);
+  assert.equal(tab.missions.a, undefined);
+  restore(pc, plan);
+  await syncAll(github, pc);
+  await syncAll(github, tab);
+  await syncAll(github, phone);
+  for (const device of [pc, tab, phone]) assert.equal(editedAt(device.missions.a), 10);
+  // Con el borrado ya en GitHub y en el teléfono.
+  plan = remove(pc, "a");
+  await syncAll(github, pc);
+  await syncAll(github, phone);
+  assert.equal(phone.missions.a, undefined);
+  restore(pc, plan);
+  await syncAll(github, pc);
+  await syncAll(github, phone);
+  assert.equal(editedAt(phone.missions.a), 10);
+  // Justo mientras se borra en GitHub.
+  plan = remove(pc, "a");
+  const { remove: drop } = github;
+  github.remove = async (id, sha) => {
+    await drop(id, sha);
+    restore(pc, plan);
+  };
+  await syncAll(github, pc);
+  github.remove = drop;
+  await syncAll(github, pc);
+  assert.ok(github.files.a && pc.missions.a);
+  assert.deepEqual([pc.dirty, pc.deleted], [{}, {}]);
 });
 
 test("un archivo dañado en GitHub no borra la copia de aquí", async () => {
