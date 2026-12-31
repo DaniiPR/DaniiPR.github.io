@@ -107,7 +107,7 @@ function photosOf(orbit, origin) {
 }
 
 test("techo: la propiedad entera sale en cada foto de la órbita lejana, y la casa con sus paredes en la cercana", () => {
-  for (const [w, l, roofHeight, extra] of [[8, 10, 3.5, {}], [10, 14, 3.5, { ringAbove: 12 }], [13, 20, 6.5, { from: "ground" }], [30, 45, 9.5, {}], [10, 14, 25, {}], [10, 14, 3.5, { cover: { center: pr.toGeo({ x: 6, y: -9 }), radius: 35 } }]]) {
+  for (const [w, l, roofHeight, extra] of [[8, 10, 3.5, {}], [10, 14, 3.5, { ringAbove: 12 }], [13, 20, 6.5, { from: "ground" }], [30, 45, 9.5, {}], [10, 14, 25, {}], [10, 14, 3.5, { centered: false, cover: { center: pr.toGeo({ x: 6, y: -9 }), radius: 35 } }]]) {
     const roof = house(w, l, 20);
     const d = RoofJob.design([roof], { roofHeight, ...extra });
     assert.ok(d.whole);
@@ -227,12 +227,35 @@ test("techo: lo que se cubre llega hasta lo que da sombra, y se puede escoger", 
   const auto = RoofJob.design(roofs, { roofHeight: site.height }, undefined, site);
   assert.ok(auto.cover.radius >= auto.shade.reach && auto.cover.radius >= Math.hypot(10, 14) / 2 + RoofJob.YARD - 0.1);
   const mine = { center: pr.toGeo({ x: 5, y: 5 }), radius: 12 };
-  const small = RoofJob.design(roofs, { roofHeight: site.height, cover: mine }, undefined, site);
+  const small = RoofJob.design(roofs, { roofHeight: site.height, cover: mine, centered: false }, undefined, site);
   assert.deepEqual([small.cover, small.components[2].center], [mine, mine.center]);
   assert.ok(small.components[2].radius <= auto.components[2].radius);
+  // Con el centro fijo del círculo solo cuenta el tamaño: el mapa y las dos órbitas tienen un solo centro.
+  const fixed = RoofJob.design(roofs, { roofHeight: site.height, cover: mine }, undefined, site);
+  const middle = RoofJob.frame(roofs).center;
+  assert.deepEqual([fixed.cover, fixed.components[1].center, fixed.components[2].center], [{ center: middle, radius: 12 }, middle, middle]);
   // Demasiado para una foto: se dice.
   assert.equal(RoofJob.design(roofs, { cover: { center, radius: 140 } }).whole, false);
   assert.match(RoofJob.problem(roofs, { cover: { center, radius: 2 } }), /cubre/);
+});
+
+test("techo: al arrastrar un borde del círculo", () => {
+  const cover = { center, radius: 20 };
+  const to = (x, y) => projection(center).toGeo({ x, y });
+  // Con el centro fijo el centro no se mueve, se arrastre el lado que se arrastre.
+  for (const [side, point] of [[[1, 0], [12, 0]], [[-1, 0], [-12, 0]], [[0, 1], [0, 12]], [[0, -1], [0, -12]]]) {
+    assert.deepEqual(RoofJob.stretch(cover, side, to(...point), true), { center, radius: 12 });
+  }
+  // El círculo pasa por donde está el puntero, aunque se salga del eje.
+  assert.equal(RoofJob.stretch(cover, [1, 0], to(18, 24), true).radius, 30);
+  // Suelto, el lado contrario se queda quieto.
+  const loose = RoofJob.stretch(cover, [1, 0], to(12, 0), false);
+  assert.equal(loose.radius, 16);
+  near(Geo.distance(loose.center, to(-4, 0)), 0, 0.02);
+  // Ni más ni menos de lo que se deja.
+  assert.equal(RoofJob.stretch(cover, [1, 0], to(1, 0), true).radius, RoofJob.MIN_COVER);
+  assert.equal(RoofJob.stretch(cover, [1, 0], to(500, 0), true).radius, RoofJob.MAX_COVER);
+  assert.equal(RoofJob.stretch(cover, [1, 0], to(-90, 0), false).radius, RoofJob.MIN_COVER);
 });
 
 test("techo: la misión se guarda y se lee igual", () => {

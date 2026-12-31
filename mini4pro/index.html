@@ -20,7 +20,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <link rel="stylesheet" href="styles.css?v=20261228d" />
+    <link rel="stylesheet" href="styles.css?v=20261231t" />
   </head>
   <body>
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
@@ -79,6 +79,8 @@
       <symbol id="i-ai" viewBox="0 0 24 24"><path d="M19,9l1.25,-2.75L23,5l-2.75,-1.25L19,1l-1.25,2.75L15,5l2.75,1.25L19,9zM11.5,9.5L9,4L6.5,9.5L1,12l5.5,2.5L9,20l2.5,-5.5L17,12L11.5,9.5zM19,15l-1.25,2.75L15,19l2.75,1.25L19,23l1.25,-2.75L23,19l-2.75,-1.25L19,15z" /></symbol>
       <symbol id="i-roof" viewBox="0 0 24 24"><path d="M12,3L2,11.5h3V20h14v-8.500h3L12,3zM12,5.700L17,9.950V18H7V9.950L12,5.700zM9,12h6v2H9z" /></symbol>
       <symbol id="i-buildings" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M2,21V8l7,-5v18zM4.500,10v2h2v-2zM4.500,14v2h2v-2z" /><path d="M10.500,21V11h5.500v10z" /><path d="M19.500,9a3,3.700 0,0 1 1,7.200V21h-2v-4.800A3,3.700 0,0 1 19.500,9z" /></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24"><path d="M18,8h-1V6A5,5 0,0 0,7 6v2H6a2,2 0,0 0,-2 2v10a2,2 0,0 0,2 2h12a2,2 0,0 0,2 -2V10a2,2 0,0 0,-2 -2zM12,17a2,2 0,1 1,0 -4a2,2 0,0 1,0 4zM15.100,8H8.900V6a3.100,3.100 0,0 1,6.200 0z" /></symbol>
+      <symbol id="i-unlock" viewBox="0 0 24 24"><path d="M12,17a2,2 0,1 0,0 -4a2,2 0,0 0,0 4zM18,8h-1V6A5,5 0,0 0,7 6h1.900a3.100,3.100 0,0 1,6.200 0v2H6a2,2 0,0 0,-2 2v10a2,2 0,0 0,2 2h12a2,2 0,0 0,2 -2V10a2,2 0,0 0,-2 -2zM18,20H6V10h12z" /></symbol>
       <symbol id="i-move" viewBox="0 0 24 24"><path d="M10,9h4V6h3l-5,-5 -5,5h3v3zM9,10H6V7l-5,5 5,5v-3h3v-4zM23,12l-5,-5v3h-3v4h3v3l5,-5zM14,15h-4v3H7l5,5 5,-5h-3v-3z" /></symbol>
     </svg>
 
@@ -190,6 +192,10 @@
             </div>
             <div id="roof-cover-help" class="help"></div>
           </div>
+          <label class="param toggle roof-ring">
+            <span class="toggle-text"><span class="label">Centro fijo</span><span id="roof-centered-help" class="help"></span></span>
+            <input id="roof-centered" type="checkbox" role="switch" />
+          </label>
           <label class="param toggle">
             <span class="toggle-text"><span class="label">Techo blanco o muy claro</span><span class="help">Baja un poco la exposición (−0.7) para que no salga quemado</span></span>
             <input id="roof-white" type="checkbox" role="switch" />
@@ -437,6 +443,6 @@
     </dialog>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script type="module" src="app.js?v=20261231a"></script>
+    <script type="module" src="app.js?v=20261231t"></script>
   </body>
 </html>
