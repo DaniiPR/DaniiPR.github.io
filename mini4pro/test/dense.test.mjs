@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { areaOf, halfOf, measuredArea, partnersOf, rangesOf, sizeFor, slidesOf, within } from "../dense.js";
 import { bricksOf, closeBlocks, crossed, eavesOf, evened, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, padOf, press, rimOf, roofsOf, shaded, siteOf, surfaceOf, topOf } from "../dense-mesh.js";
 import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, shelves, smoothNormals, vertexNormals, withoutGhosts } from "../dense-paint.js";
+import { roofCells, surfaceAt, trueHeights } from "../dense-roof.js";
 import { smoothMesh, withoutCrumbs } from "../dense-smooth.js";
 import { addThin } from "../dense-thin.js";
 import { poseAtRow, poseOf, project } from "../align.js";
@@ -462,6 +463,71 @@ test("el techo áspero queda parejo, con su filo y sin moverse de su sitio", () 
     far = Math.max(far, moved(q, v * 3));
   }
   assert.ok(far > 0.001, "los demás sí");
+});
+
+// ---------- El techo ----------
+
+/** Un patio con una casa de 6 × 5 m y 3 m de alto, con un pretil de 60 cm, y una tapia de 2 m alrededor del patio. En celdas de 5 cm. */
+function walled() {
+  const [w, h, cell] = [240, 200, 0.05];
+  const z = new Float32Array(w * h);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const wall = Math.min(x, y, w - 1 - x, h - 1 - y);
+      const house = Math.min(x - 60, y - 50, 180 - x, 150 - y);
+      z[y * w + x] = house >= 4 ? 3 : house >= 0 ? 3.6 : wall >= 4 && wall < 8 ? 2 : 0;
+    }
+  }
+  return { w, h, cell, z };
+}
+
+test("el techo vuelve a la altura medida, sin la aspereza", () => {
+  const grid = walled();
+  const { w, h, z } = grid;
+  let seed = 5;
+  const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 0.02;
+  // Al alisar, el pie del pretil subió hasta 3 cm.
+  const smooth = z.map((v, c) => (v === 3 ? v + 0.03 * Math.exp(-(Math.min((c % w) - 64, 176 - (c % w)) * 0.05) / 0.3) : v));
+  const measured = { ...grid, z: z.map((v) => v + noise()) };
+  const heights = trueHeights(measured, smooth);
+  let [worst, before, rough, many] = [0, 0, 0, 0];
+  for (let y = 70; y < 130; y += 1) {
+    for (let x = 66; x < 174; x += 1) {
+      const c = y * w + x;
+      worst = Math.max(worst, Math.abs(heights[c] - 3));
+      before = Math.max(before, smooth[c] - 3);
+      rough += Math.abs(heights[c] - heights[c + 1]);
+      many += 1;
+    }
+  }
+  assert.ok(before > 0.02 && worst < 0.006, `se separaba ${before} y ahora ${worst}`);
+  assert.ok(rough / many < 0.002, `aspereza ${rough / many}`);
+  assert.ok(Number.isNaN(heights[100 * w + 60]), "la orilla del pretil no es llana");
+  // Lo que no se midió, o se separa mucho, se queda como está.
+  const odd = trueHeights({ ...grid, z: z.map((v, c) => (c === 100 * w + 100 ? NaN : c === 100 * w + 110 ? 3.4 : v)) }, z);
+  assert.ok(Number.isNaN(odd[100 * w + 100]) && Number.isNaN(odd[100 * w + 110]));
+  near(odd[100 * w + 105], 3, 1e-6, "al lado");
+  // La altura de un punto entre celdas, solo si es de esa superficie.
+  const at = surfaceAt({ ...grid, x0: 10, y0: 20 }, z.map((v, c) => v + (c % w) * 0.001));
+  near(at(10 + 100.75 * 0.05, 20 + 100.5 * 0.05, 3.1), 3 + 0.10025, 1e-5, "entre dos celdas");
+  assert.ok(Number.isNaN(at(15, 25, 2.5)) && Number.isNaN(at(9, 25, 3)));
+});
+
+test("es techo lo que baja por la orilla, y no un patio con tapia", () => {
+  const grid = walled();
+  const { w, h, z } = grid;
+  const heights = trueHeights(grid, z);
+  const roof = roofCells(grid, heights);
+  assert.equal(roof[100 * w + 100], 1, "el techo");
+  assert.equal(roof[100 * w + 30], 0, "el patio");
+  assert.equal(roof[6 * w + 100], 0, "la tapia es muy angosta");
+  // Pegada a una loma por dos lados, sigue siendo techo.
+  const hill = z.map((v, c) => (v < 2.5 && (c % w > 180 || c > 150 * w) ? 3.2 : v));
+  assert.equal(roofCells({ ...grid, z: hill }, trueHeights({ ...grid, z: hill }, hill))[100 * w + 100], 1);
+  // Lo que queda cortado por la orilla de lo escogido no cuenta como bajada.
+  const cut = z.map((v, c) => (Math.floor(c / w) < 100 ? NaN : v));
+  const some = roofCells({ ...grid, z: cut }, trueHeights({ ...grid, z: cut }, cut));
+  assert.ok(some[120 * w + 100] === 1 && some[120 * w + 30] === 0);
 });
 
 // ---------- La textura ----------

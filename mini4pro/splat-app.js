@@ -5,7 +5,7 @@ import { droppedFolders } from "./dropped.js?v=20261231a";
 import { createFlights } from "./flights.js?v=20261231a";
 import { folderOf } from "./photo-folders.js?v=20261226j";
 import { stepText } from "./model-steps.js?v=20261229d";
-import { ALIGNING, placePhotos } from "./photos-model.js?v=20261229i";
+import { ALIGNING, placePhotos } from "./photos-model.js?v=20261231d";
 import { firstBox, outlineOf } from "./cloud-area.js?v=20261230b";
 import { screenCamera } from "./splat-job.js?v=20261230a";
 
