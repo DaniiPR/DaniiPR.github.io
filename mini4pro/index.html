@@ -381,6 +381,29 @@
           en 18.22, -66.06 de 200 × 120 m a 60 m, con 80 % de traslape»</i> o <i>«¿cuánto dura Efrain y cuántas fotos
           toma?»</i>. Lo que crea o cambia aparece aquí y en el teléfono al sincronizar. No puede borrar misiones ni volar.
         </p>
+        <div id="ai-remote" hidden>
+          <div class="ai-section">Teléfono y claude.ai</div>
+          <ol class="steps">
+            <li>
+              Copia la dirección del conector.
+              <button id="ai-copy-address" class="button outline small ai-inline" type="button"><svg><use href="#i-copy" /></svg><span>Copiar dirección</span></button>
+            </li>
+            <li>
+              En la computadora, abre <a href="https://claude.ai/customize/connectors" target="_blank" rel="noopener">claude.ai → Personalizar → Conectores</a>,
+              añade un <b>conector personalizado</b> y pégala.
+            </li>
+            <li>
+              Pulsa <b>Conectar</b> y pega el token de la sincronización.
+              <button class="button outline small ai-inline ai-copy-token" type="button"><svg><use href="#i-copy" /></svg><span>Copiar mi token</span></button>
+              <span class="ai-no-token">Primero <a href="#" class="ai-connect">conecta el teléfono</a> para tener uno.</span>
+            </li>
+            <li>Listo: también queda en la app de Claude del teléfono.</li>
+          </ol>
+          <p class="fine">
+            Nadie más puede usarlo: hace falta un token que pueda escribir en tus misiones, y el servidor no lo guarda. Al conectar
+            eliges si puede hacer cambios. Para cortarlo, quita el conector en Claude.
+          </p>
+        </div>
         <div class="ai-section">Claude Desktop (Windows o Mac)</div>
         <ol class="steps">
           <li>
@@ -390,8 +413,8 @@
           <li>Ábrela con doble clic (o arrástrala a la ventana de Claude) y pulsa <b>Instalar</b>.</li>
           <li>
             Cuando pida el <b>Token de GitHub</b>, pega el mismo de la sincronización.
-            <button id="ai-copy-token" class="button outline small ai-inline" type="button"><svg><use href="#i-copy" /></svg><span>Copiar mi token</span></button>
-            <span id="ai-no-token">Primero <a href="#" id="ai-connect">conecta el teléfono</a> para tener uno.</span>
+            <button class="button outline small ai-inline ai-copy-token" type="button"><svg><use href="#i-copy" /></svg><span>Copiar mi token</span></button>
+            <span class="ai-no-token">Primero <a href="#" class="ai-connect">conecta el teléfono</a> para tener uno.</span>
           </li>
           <li>En un chat nuevo de Claude, pide lo que quieras de tus misiones.</li>
         </ol>
@@ -405,7 +428,7 @@
           <pre><code>claude mcp add mini4pro --env GITHUB_TOKEN=&lt;token&gt; -- node &lt;carpeta&gt;/mini4pro/mcp/server.mjs</code></pre>
           <p class="fine">Más detalles en <a href="https://github.com/DaniiPR/DaniiPR.github.io/tree/main/mini4pro/mcp" target="_blank" rel="noopener">mini4pro/mcp/README.md</a>.</p>
         </details>
-        <p class="fine">En el teléfono y en claude.ai todavía no: necesitan el conector en un servidor de internet.</p>
+        <p id="ai-no-remote" class="fine">En el teléfono y en claude.ai todavía no: falta publicar el conector en un servidor de internet.</p>
         <div class="dialog-actions">
           <span class="spacer"></span>
           <button class="button primary" value="cancel" type="submit" autofocus>Listo</button>
@@ -414,6 +437,6 @@
     </dialog>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script type="module" src="app.js?v=20261229e"></script>
+    <script type="module" src="app.js?v=20261231a"></script>
   </body>
 </html>

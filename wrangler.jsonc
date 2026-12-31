@@ -1,0 +1,13 @@
+// El conector de Claude por internet (mini4pro/mcp/worker.mjs) en Cloudflare Workers. La página web no usa
+// este archivo. Cloudflare publica cada cambio de main solo; a mano: npx wrangler deploy
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "mini4pro",
+  "main": "mini4pro/mcp/worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": { "bindings": [{ "name": "CONECTOR", "class_name": "Conector" }] },
+  "exports": { "Conector": { "type": "durable-object", "storage": "sqlite" } },
+  "observability": { "enabled": true, "redact_query_string": true }
+}

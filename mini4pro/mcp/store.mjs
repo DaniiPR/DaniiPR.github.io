@@ -15,17 +15,24 @@ function decodeBase64(base64) {
 /**
  * Las misiones en GitHub. list() recuerda las que ya bajó por su sha, así listar otra vez solo baja
  * las que cambiaron (en la web, en el teléfono o aquí).
+ * - headers: cabeceras de más para GitHub (ver GitHubSync)
+ * - limit: cuántas misiones baja list() de una vez, donde los pedidos por llamada tienen tope. Las que
+ *   faltan se cuentan en `pending` y llegan en las próximas llamadas.
  */
 export class GitHubStore {
-  constructor(token, repo = REPO) {
-    this.sync = new GitHubSync(token, repo);
+  constructor(token, repo = REPO, { headers, limit } = {}) {
+    this.sync = new GitHubSync(token, repo, headers);
+    this.limit = limit;
     this.cache = {};
+    this.pending = 0;
   }
 
   /** [{ id, sha, mission }]; mission es null si el archivo está dañado. */
   async list() {
     const known = Object.fromEntries(Object.entries(this.cache).map(([id, entry]) => [id, entry.sha]));
-    const entries = await this.sync.list(known);
+    const listed = await this.sync.list(known, this.limit);
+    const entries = listed.filter((entry) => !entry.pending);
+    this.pending = listed.length - entries.length;
     const cache = {};
     for (const { id, sha, mission } of entries) cache[id] = mission === undefined ? this.cache[id] : { sha, mission };
     this.cache = cache;

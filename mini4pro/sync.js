@@ -40,10 +40,14 @@ function errorMessage(status, body) {
 }
 
 export class GitHubSync {
-  /** `repo`: otro repositorio solo para pruebas; la web y el teléfono usan siempre REPO. */
-  constructor(token, repo = REPO) {
+  /**
+   * `repo`: otro repositorio solo para pruebas; la web y el teléfono usan siempre REPO.
+   * `headers`: cabeceras de más, para donde no hay navegador que las ponga (GitHub pide un User-Agent).
+   */
+  constructor(token, repo = REPO, headers = {}) {
     this.token = token;
     this.repo = repo;
+    this.headers = headers;
   }
 
   async request(path, options = {}) {
@@ -53,6 +57,7 @@ export class GitHubSync {
         ...options,
         cache: "no-store",
         headers: {
+          ...this.headers,
           Authorization: `Bearer ${this.token}`,
           Accept: "application/vnd.github+json",
           "X-GitHub-Api-Version": "2022-11-28",
@@ -82,8 +87,9 @@ export class GitHubSync {
    * Misiones guardadas en GitHub: [{ id, sha, mission }]. El id sale del nombre del archivo, como
    * en el teléfono; `mission` es null si el archivo está dañado (no se puede leer, pero existe).
    * `known`: { id: sha } ya descargados; esos no se vuelven a bajar (mission queda undefined).
+   * `limit`: cuántas se bajan como mucho; las que no cupieron vuelven con `pending`.
    */
-  async list(known = {}) {
+  async list(known = {}, limit = Infinity) {
     let entries;
     try {
       entries = await this.request(`/repos/${this.repo}/contents/${FOLDER}?ref=${BRANCH}`);
@@ -97,10 +103,12 @@ export class GitHubSync {
     // Con mil archivos GitHub corta la lista, y las que faltan parecerían borradas.
     if (entries.length >= MAX_LISTED) throw new Error(`Hay ${MAX_LISTED} misiones o más en GitHub y no da la lista completa: borra las que ya no uses.`);
     const files = entries.filter((entry) => entry.type === "file" && entry.name.endsWith(".json"));
+    let downloads = 0;
     return Promise.all(
       files.map(async (file) => {
         const id = file.name.slice(0, -".json".length);
         if (known[id] === file.sha) return { id, sha: file.sha, mission: undefined };
+        if (++downloads > limit) return { id, sha: file.sha, mission: undefined, pending: true };
         const blob = await this.request(`/repos/${this.repo}/git/blobs/${file.sha}`);
         try {
           return { id, sha: file.sha, mission: { ...normalizePlan(JSON.parse(decodeBase64(blob.content))), id } };
