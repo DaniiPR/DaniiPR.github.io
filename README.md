@@ -82,6 +82,19 @@ En esas fotos el blanco sale muy chiquito para leerlo solo, así que la página 
 y no cuenta como lectura hasta que se confirma a mano. No propone los que quedan tapados por algo que esté en la nube de puntos;
 las hojas de un árbol a veces se le escapan.
 
+Las páginas de blancos, sombra y splat comparten «Tus vuelos» (`flights.js`): se elige una vez la carpeta donde están todos y cada carpeta
+de adentro sale como un vuelo, con su portada, cuántas fotos trae y su fecha. Al abrir uno se ven sus fotos en miniatura
+(`photo-grid.js`), y se desmarcan las que no se quieran usar, una a una, varias seguidas con Mayúsculas o una carpeta entera. Las
+miniaturas son las copias que ya trae cada foto del dron adentro (`photo-preview.js`), así que salen sin abrir la foto entera. Ignorar no
+toca los archivos: las carpetas se abren solo para leer, y nada se copia, se mueve ni cambia de nombre.
+
+El navegador recuerda, en IndexedDB y sin subir nada, la carpeta, el último vuelo y lo de cada uno (`flight-library.js`): las fotos
+ignoradas, las carpetas que se añadieron o se quitaron y, en la página de blancos, las coordenadas, el CSV de donde salieron, la altura,
+los números y el tipo de blanco (`gcp-setup.js`). Si en la carpeta del vuelo hay un CSV que parece de blancos, y es el único, lo pone solo.
+Las fotos que se escogen sueltas se buscan por su nombre en la carpeta de los vuelos. Al volver, Chrome pregunta si la página puede leer la
+carpeta otra vez; con «Permitir en cada visita» no lo pregunta más. Un navegador que no deja recordar carpetas (Firefox o Safari) sigue
+escogiéndolas cada vez.
+
 `mini4pro/hyperlapse.html` arma un video acelerado con las fotos de una órbita o de unos waypoints de hyperlapse: las
 ordena, quita el temblor y los saltos de luz, y da un MP4 en 1080p o 4K. El video lo hace el propio navegador
 (WebCodecs) y lo escribe mp4-muxer (`mini4pro/vendor/`, licencia MIT). Las fotos no salen del navegador.
