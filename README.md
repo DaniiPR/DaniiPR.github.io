@@ -157,7 +157,8 @@ saltan las filas que son todas aire o que nadie vio. Lo fino, como antenas, post
 aparte cuántas lo ven y se vuelve a poner lo que confirman por lo menos seis (`dense-thin.js`). Los postes salen algo más gruesos de
 lo que son, y los cables sueltos no salen. Los tubos de una verja y las hojas de una palma se engordan menos de una celda antes de
 emparejar lo medido, para que no se rompan. Después le quita los pedacitos sueltos, menos los tramos largos y derechos, y la
-aspereza sin redondear las orillas (`dense-smooth.js`, y en la tarjeta `smooth-gpu.js`). Al final escoge la mejor foto para cada
+aspereza sin redondear las orillas (`dense-smooth.js`, y en la tarjeta `smooth-gpu.js`). Los techos vuelven a la altura que se midió,
+que al alisar se corre, y quedan en triángulos de unos 20 cm (`dense-roof.js`). Al final escoge la mejor foto para cada
 parte, descarta la que ahí ve otra cosa que las demás, empareja los tonos entre una foto y otra con el brillo de las fotos, no el
 del video (`paint-gpu.js`, `dense-paint.js`), y escribe un GLB de unos 600,000 triángulos con una textura de hasta 8192 × 16384.
 
