@@ -1,6 +1,6 @@
 // Sincronización con GitHub: un archivo JSON por misión en la rama "misiones" de DaniiPR/mini4pro-app,
 // la misma que lee la app del teléfono. El token se guarda solo en este navegador.
-import { reconcile } from "./folders.js?v=20261226a";
+import { editedAt, reconcile, stampAfter } from "./folders.js?v=20261226a";
 import { normalizePlan, serializePlan } from "./planner.js?v=20261229e";
 
 export const REPO = "DaniiPR/mini4pro-app";
@@ -226,6 +226,15 @@ export function adoptState(state, other) {
 }
 
 /**
+ * La misión que se borró, de vuelta. Lleva una hora nueva para que otra pestaña o aparato que ya vio el
+ * borrado no la borre otra vez, pero no cuenta como edición: queda en su sitio de la lista.
+ */
+export function restored(plan, now = Date.now()) {
+  const at = stampAfter(plan.updatedAt, now);
+  return { ...plan, updatedAt: at, folderMove: { at, editedAt: editedAt(plan) } };
+}
+
+/**
  * Junta las misiones de este navegador con las de GitHub.
  * - state.missions: { id: misión } en este navegador
  * - state.shas: { id: sha } de la última versión sincronizada de cada misión
@@ -279,24 +288,28 @@ export async function syncAll(sync, state) {
   }
 
   for (const id of Object.keys(state.missions)) {
-    if (remoteIds.has(id)) continue;
+    // O se borró aquí mientras subían las de antes.
+    if (remoteIds.has(id) || !state.missions[id]) continue;
     if (state.shas[id] && !state.dirty[id]) {
       // Estaba sincronizada y ya no está en GitHub: se borró desde el teléfono.
       delete state.missions[id];
       delete state.shas[id];
     } else {
       await upload(sync, state, state.missions[id]);
+      remoteIds.add(id);
     }
   }
   for (const id of Object.keys(state.deleted)) if (!remoteIds.has(id)) delete state.deleted[id];
   return { blocked };
 }
 
-/** Sube una misión. Si se editó otra vez mientras subía, queda pendiente para la próxima vuelta. */
+/** Sube una misión. Si se editó otra vez o se borró mientras subía, queda pendiente para la próxima vuelta. */
 async function upload(sync, state, mission, sha) {
   const newSha = await sync.save(mission, sha);
   state.shas[mission.id] = newSha;
-  if (state.missions[mission.id]?.updatedAt === mission.updatedAt) delete state.dirty[mission.id];
+  const latest = state.missions[mission.id];
+  if (!latest) state.deleted[mission.id] = mission.name;
+  else if (latest.updatedAt === mission.updatedAt) delete state.dirty[mission.id];
 }
 
 /**
