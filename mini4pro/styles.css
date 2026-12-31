@@ -1106,10 +1106,21 @@ a.button {
   }
 }
 
-/* Los dos botones de la tarjeta van uno sobre otro, para no quitarle sitio al nombre. */
+/* En dos columnas (duplicar y mover, y al lado borrar), para no quitarle sitio al nombre. */
 .card-actions {
   flex: none;
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
   margin: -6px -4px -6px 0;
+}
+
+.card-actions .delete {
+  grid-area: 1 / 2 / span 2;
+}
+
+.card-actions .delete:hover {
+  color: var(--danger);
 }
 
 /* Con ratón salen encima al pasar, así el resto del tiempo el texto usa todo el ancho. */
@@ -2725,6 +2736,28 @@ body.previewing .draw-bar {
   box-shadow: var(--shadow-menu);
   width: max-content;
   max-width: min(560px, calc(100vw - var(--panel-width) - 48px));
+}
+
+.toast:has(.toast-undo) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.toast-undo {
+  flex: none;
+  margin: -4px -8px -4px 0;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.toast-undo:hover {
+  background: var(--card-hover);
 }
 
 .toast.error {
