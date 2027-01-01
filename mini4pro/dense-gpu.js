@@ -477,7 +477,7 @@ fn fuse(@builtin(global_invocation_id) id: vec3u) {
   var w = min(16.0, 100.0 / (z * z));
   // Más adentro de lo que se midió todavía es sólido, pero cada vez menos seguro: sin esto, a una pared lisa, donde las fotos no se
   // ponen de acuerdo por unos centímetros, las pocas que se pasan de largo le abren un hueco.
-  if (d < -job.trunc) { w *= 0.5 * (DEEP + d / job.trunc) / (DEEP - 1.0); }
+  if (d < -job.trunc) { w *= 0.35 * (DEEP + d / job.trunc) / (DEEP - 1.0); }
   cells[at] = pack2x16float(vec2f((old.x * old.y + clamp(d / job.trunc, -1.0, 1.0) * w) / (old.y + w), min(old.y + w, 60000.0)));
 }
 `;
