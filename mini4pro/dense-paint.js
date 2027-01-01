@@ -488,6 +488,89 @@ export function hiddenColors(colors, index, label, rounds = 80, smooth = 12) {
   return out;
 }
 
+/**
+ * Por cuánto se multiplica cada foto en cada vértice del atlas, sin saltos. Donde la foto tiene una orilla la comparación con las demás
+ * sale mal, y cada triángulo de una pared quedaba más claro o más oscuro que el de al lado. Ahí se sigue lo que digan los vecinos de la
+ * misma foto y lo que se le cambió a la foto entera (`gains`). `raw`: [r, g, b, cuánto fiarse (de 0 a 1)] por vértice; `corners`:
+ * [vértice, foto + 1]; `index`: los triángulos. Da [r, g, b, 0] por vértice.
+ */
+export function steadied(raw, index, corners, gains, rounds = 30, pull = 0.15) {
+  const count = raw.length / 4;
+  const out = new Float32Array(count * 4);
+  // Solo se mueven los vértices dudosos, con número propio; los demás se quedan como están.
+  const own = new Int32Array(count).fill(-1);
+  const doubtful = new Uint32Array(count);
+  let n = 0;
+  for (let k = 0; k < count; k += 1) {
+    if (!corners[k * 2 + 1]) continue;
+    if (raw[k * 4 + 3] > 0.5) for (let c = k * 4; c < k * 4 + 3; c += 1) out[c] = raw[c];
+    else {
+      own[k] = n;
+      doubtful[n] = k;
+      n += 1;
+    }
+  }
+  // Lo que dice cada uno por su cuenta (en logaritmos) por lo que pesa, más lo de sus vecinos seguros; y la suma de los pesos.
+  const said = new Float32Array(n * 3);
+  const weight = new Float32Array(n);
+  const now = new Float32Array(n * 3);
+  for (let i = 0; i < n; i += 1) {
+    const k = doubtful[i];
+    const trust = raw[k * 4 + 3];
+    const whole = Math.log(gains[corners[k * 2 + 1] - 1]);
+    const rest = 0.05 * (1 - trust);
+    weight[i] = trust + rest;
+    for (let c = 0; c < 3; c += 1) {
+      said[i * 3 + c] = rest * whole + (trust ? trust * Math.log(Math.max(raw[k * 4 + c], 0.01)) : 0);
+      now[i * 3 + c] = said[i * 3 + c] / weight[i];
+    }
+  }
+  // Las parejas de vecinos dudosos.
+  let pairs = new Uint32Array(Math.max(1024, n * 6));
+  let m = 0;
+  for (let e = 0; e < index.length; e += 1) {
+    const [a, b] = [index[e], index[e % 3 === 2 ? e - 2 : e + 1]];
+    const [i, j] = [own[a], own[b]];
+    if (i < 0 && j < 0) continue;
+    if (i >= 0) weight[i] += pull;
+    if (j >= 0) weight[j] += pull;
+    if (i >= 0 && j >= 0) {
+      if (m + 2 > pairs.length) {
+        const more = new Uint32Array(pairs.length * 2);
+        more.set(pairs);
+        pairs = more;
+      }
+      pairs[m] = i * 3;
+      pairs[m + 1] = j * 3;
+      m += 2;
+    } else {
+      const [i3, k4] = i >= 0 ? [i * 3, b * 4] : [j * 3, a * 4];
+      for (let c = 0; c < 3; c += 1) said[i3 + c] += pull * Math.log(Math.max(raw[k4 + c], 0.01));
+    }
+  }
+  const sum = new Float32Array(n * 3);
+  for (let r = 0; r < rounds; r += 1) {
+    for (let e = 0; e < m; e += 2) {
+      const i = pairs[e];
+      const j = pairs[e + 1];
+      sum[i] += now[j];
+      sum[i + 1] += now[j + 1];
+      sum[i + 2] += now[j + 2];
+      sum[j] += now[i];
+      sum[j + 1] += now[i + 1];
+      sum[j + 2] += now[i + 2];
+    }
+    for (let i = 0, k = 0; i < n; i += 1) {
+      for (const end = k + 3; k < end; k += 1) {
+        now[k] = (said[k] + pull * sum[k]) / weight[i];
+        sum[k] = 0;
+      }
+    }
+  }
+  for (let i = 0; i < n; i += 1) for (let c = 0; c < 3; c += 1) out[doubtful[i] * 4 + c] = Math.exp(now[i * 3 + c]);
+  return out;
+}
+
 /** Pone rectángulos [ancho, alto] en filas dentro de una imagen de `side` × `most`. Da las esquinas, o null si no caben. */
 export function shelves(sizes, side, most = side) {
   const order = sizes.map((_, i) => i).sort((a, b) => sizes[b][1] - sizes[a][1]);

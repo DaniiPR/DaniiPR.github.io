@@ -1,5 +1,6 @@
 // Pega las fotos originales sobre la malla, en la tarjeta gráfica: qué fotos ven cada triángulo sin nada delante, y la imagen
 // grande (el atlas) con el pedazo de foto que le toca a cada parte.
+import { steadied } from "./dense-paint.js?v=20270101a";
 import { SLID } from "./dense.js?v=20261231e";
 import { codesFor, JPEG_SHADER, jpegOf, shaderTables, WORDS } from "./jpeg.js?v=20261229g";
 import { PHOTO, photoOnCard } from "./photo-texture.js?v=20261229g";
@@ -187,12 +188,27 @@ fn compare(@builtin(global_invocation_id) id: vec3u) {
   let k = id.x + id.y * 4194240u;
   if (k >= arrayLength(&corners) || corners[k].y != view.photo + 1u) { return; }
   let Y = inside(vertexAt(corners[k].x));
-  let c = textureSampleLevel(small, smooth_, (Y.xy / Y.z * view.focal + 0.5 * view.size) / view.size, 0.0);
-  own[k] = vec4f(c.rgb / max(c.a, 0.01), view.half.z);
+  let q = Y.xy / Y.z * view.focal + 0.5 * view.size;
+  let c = textureSampleLevel(small, smooth_, q / view.size, 0.0);
+  // Cuánto cambia la foto a 5 y 10 cm de ahí: al lado de una franja negra, con que la malla esté corrida un par de centímetros, las
+  // demás fotos dicen otro tono.
+  let gray = vec3f(0.299, 0.587, 0.114);
+  var low = 9.0;
+  var high = 0.0;
+  for (var i = 0; i < 16; i++) {
+    let a = f32(i) * 0.785398;
+    let s = textureSampleLevel(small, smooth_, (q + vec2f(cos(a), sin(a)) * select(0.05, 0.1, i < 8) * view.focal / Y.z) / view.size, 0.0);
+    if (s.a < 0.6) { continue; }
+    let light = dot(s.rgb / s.a, gray);
+    low = min(low, light);
+    high = max(high, light);
+  }
+  let change = select(log((high + 0.03) / (low + 0.03)) / 0.1, 9.0, low > high);
+  own[k] = vec4f(c.rgb / max(c.a, 0.01), max(0.002, 1.0 / (1.0 + change * change * change * change)));
 }
 `;
 
-/** Por cuánto se multiplica la foto en cada vértice del atlas para que quede con el tono de todas. */
+/** Por cuánto se multiplica la foto en cada vértice del atlas para que quede con el tono de todas, y cuánto fiarse (0, si ninguna lo vio). */
 const RATIO = /* wgsl */ `
 @group(0) @binding(0) var<storage, read> sums: array<vec4f>;
 @group(0) @binding(1) var<storage, read> corners: array<vec2u>;
@@ -203,13 +219,13 @@ fn ratio(@builtin(global_invocation_id) id: vec3u) {
   if (k >= arrayLength(&corners) || corners[k].y == 0u) { return; }
   let all = sums[corners[k].x];
   let mine = own[k];
-  if (all.w < 1e-9) { own[k] = vec4f(vec3f(mine.w), 0.0); return; }
+  if (all.w < 1e-9) { own[k] = vec4f(1.0, 1.0, 1.0, 0.0); return; }
   let want = all.rgb / all.w;
   // La claridad cambia lo que haga falta; el color, poco: en lo oscuro un error chico lo volvería morado.
   let gray = vec3f(0.299, 0.587, 0.114);
   let light = clamp((dot(want, gray) + 0.03) / (dot(mine.rgb, gray) + 0.03), 0.4, 2.2);
   let hue = (want + 0.06) / (mine.rgb + 0.06) / ((dot(want, gray) + 0.06) / (dot(mine.rgb, gray) + 0.06));
-  own[k] = vec4f(light * clamp(hue, vec3f(0.88), vec3f(1.14)), 0.0);
+  own[k] = vec4f(light * clamp(hue, vec3f(0.88), vec3f(1.14)), mine.w);
 }
 `;
 
@@ -406,20 +422,24 @@ export async function createPainter({ device }, { width, height, focal, lo, hi }
   }
 
   /**
-   * Por cuánto se multiplica cada foto en el atlas. `corners`: [vértice, foto + 1] de cada vértice del atlas (0 si no le tocó foto).
-   * Da un arreglo en la tarjeta que usa `atlas`.
+   * Por cuánto se multiplica cada foto en el atlas. `corners`: [vértice, foto + 1] de cada vértice del atlas (0 si no le tocó foto);
+   * `index`: sus triángulos. Da un arreglo en la tarjeta que usa `atlas`.
    */
-  function match({ sums, place, uniforms, views }, corners) {
+  async function match({ sums, place, uniforms, views }, corners, index) {
     const count = corners.length / 2;
     const which = filled(corners, B.STORAGE);
-    const own = device.createBuffer({ size: count * 16, usage: B.STORAGE });
+    const own = device.createBuffer({ size: count * 16, usage: B.STORAGE | B.COPY_SRC | B.COPY_DST });
+    const back = device.createBuffer({ size: own.size, usage: B.MAP_READ | B.COPY_DST });
     const encoder = device.createCommandEncoder();
     const pass = encoder.beginComputePass();
     views.forEach((v, photo) => each(pass, comparing, [[0, { buffer: uniforms[photo] }], [1, { buffer: place }], [5, v.tone.createView()], [6, smooth], [7, { buffer: which }], [8, { buffer: own }]], count));
     each(pass, dividing, [[0, { buffer: sums }], [1, { buffer: which }], [2, { buffer: own }]], count);
     pass.end();
+    encoder.copyBufferToBuffer(own, 0, back, 0, own.size);
     device.queue.submit([encoder.finish()]);
-    for (const b of [which, sums, place, ...uniforms]) b.destroy();
+    await back.mapAsync(GPUMapMode.READ);
+    device.queue.writeBuffer(own, 0, steadied(new Float32Array(back.getMappedRange()), index, corners, views.map((v) => v.gain)));
+    for (const b of [back, which, sums, place, ...uniforms]) b.destroy();
     return own;
   }
 

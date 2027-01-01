@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { areaOf, halfOf, helpful, measuredArea, partnersOf, rangesOf, sizeFor, slidesOf, within } from "../dense.js";
 import { bricksOf, closeBlocks, crossed, eavesOf, evened, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, padOf, press, rimOf, roofsOf, shaded, siteOf, surfaceOf, topOf } from "../dense-mesh.js";
-import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, shelves, smoothNormals, vertexNormals, withoutGhosts } from "../dense-paint.js";
+import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, shelves, smoothNormals, steadied, vertexNormals, withoutGhosts } from "../dense-paint.js";
 import { roofCells, surfaceAt, trueHeights } from "../dense-roof.js";
 import { smoothMesh, withoutCrumbs } from "../dense-smooth.js";
 import { addThin } from "../dense-thin.js";
@@ -605,6 +605,29 @@ test("lo que nadie vio lleva un color suave entre los de sus lados", () => {
   assert.equal(hiddenColors(new Float32Array(14 * 4), index, new Int32Array(12).fill(-1))[0], 0x808080);
 });
 
+test("junto a una orilla el tono sigue el de al lado, sin triángulos más claros", () => {
+  // Una pared de 12 × 12 vértices, de la foto 1. En la fila 6 pasa una franja: ahí la comparación sale mal y no es de fiar.
+  const side = 12;
+  const index = [];
+  for (let y = 0; y < side - 1; y += 1) for (let x = 0; x < side - 1; x += 1) {
+    const a = y * side + x;
+    index.push(a, a + 1, a + side, a + 1, a + side + 1, a + side);
+  }
+  const raw = new Float32Array((side * side + 1) * 4).fill(1.2);
+  const corners = new Uint32Array((side * side + 1) * 2).fill(1);
+  for (let k = 0; k < side * side; k += 1) {
+    const edge = Math.floor(k / side) === 6;
+    raw[k * 4 + 3] = edge ? 0.002 : 1;
+    if (edge) for (let c = 0; c < 3; c += 1) raw[k * 4 + c] = k % 2 ? 0.5 : 2;
+  }
+  // Y un vértice suelto que ninguna otra foto vio: lo que se le cambió a la foto entera.
+  raw[side * side * 4 + 3] = 0;
+  const out = steadied(raw, Uint32Array.from(index), corners, [1.1]);
+  for (let k = 0; k < side * side; k += 1) assert.ok(Math.abs(out[k * 4] - 1.2) < 0.03, `${k}: ${out[k * 4]}`);
+  assert.ok(Math.abs(out[3 * 4] - 1.2) < 1e-6, "lo seguro no cambia");
+  assert.ok(Math.abs(out[side * side * 4 + 1] - 1.1) < 1e-5);
+});
+
 test("un parche chico se junta con el de al lado si esa foto también lo ve bien", () => {
   const { index } = strip(10);
   const near3 = neighbours(index);
@@ -953,4 +976,28 @@ test("junto a un pretil no sale un doble de su orilla", () => {
   };
   assert.equal(addThin(field, [block.slice()], line(9), voxel).pieces, 0, "a 20 cm del pretil y del techo");
   assert.equal(addThin(field, [block.slice()], line(30), voxel).pieces, 1, "en medio del techo");
+});
+
+test("por fuera de la orilla del techo no flota un doble de ella", () => {
+  const field = { size: [1, 1, 1], list: [[0, 0, 0]], at: [0], origin: [0, 0, 0] };
+  const voxel = 0.05;
+  // Una casa de 2 m de alto que llega hasta x = 20, y el suelo alrededor.
+  const block = new Int8Array(N ** 3).fill(127);
+  const top = new Float32Array(N * N);
+  for (let y = 0; y < N; y += 1) for (let x = 0; x < N; x += 1) {
+    top[x + N * y] = x < 20 ? 40 : 3;
+    for (let z = 0; z < top[x + N * y]; z += 1) block[x + N * (y + N * z)] = -127;
+  }
+  const bar = (x, z, tall = 2) => {
+    const cells = [];
+    for (let y = 10; y < 40; y += 1) for (let u = 0; u < 2; u += 1) for (let w = 0; w < tall; w += 1) cells.push(((x + u + N * (y + N * (z + w))) << 8) | 128 | 100);
+    return [cells];
+  };
+  const pieces = (seen, shade = null, high = top) => addThin(field, [block.slice()], seen, voxel, null, shade, high).pieces;
+  assert.equal(pieces(bar(23, 37)), 0, "a 15 cm de la orilla");
+  assert.equal(pieces(bar(23, 37), null, null), 1, "sin saber qué hay al lado se queda");
+  assert.equal(pieces(bar(35, 37)), 1, "lejos de la casa");
+  assert.equal(pieces(bar(23, 46)), 1, "más arriba que el techo");
+  assert.equal(pieces(bar(23, 28, 12)), 1, "algo alto");
+  assert.equal(pieces(bar(23, 37), new Float32Array(N * N).fill(40)), 1, "en un árbol es una hoja");
 });
