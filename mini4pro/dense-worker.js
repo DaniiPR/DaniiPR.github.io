@@ -1,22 +1,22 @@
 // Hace el modelo 3D de las fotos ya alineadas, en otro hilo para que la página no se trabe: distancias en la tarjeta gráfica,
 // una sola malla cerrada y las fotos originales pegadas encima. Entrega un GLB en metros, con la altura hacia arriba.
 import { openGpu } from "./bvh-gpu.js?v=20261227f";
-import { createStereo } from "./dense-gpu.js?v=20261231e";
+import { createStereo } from "./dense-gpu.js?v=20270101a";
 import { areaOf, halfOf, helpful, measuredArea, partnersOf, rangesOf, sizeFor, slidesOf, within } from "./dense.js?v=20261231e";
 import { rowsOf } from "./cell-kernels.js?v=20261229g";
 import { bricksOf, closeBlocks, crossed, eavesOf, evenRoofs, fillTop, floorsOf, inCrown, leavesOf, piecesOf, press, rimOf, roofsOf, shaded, siteOf, topOf } from "./dense-mesh.js?v=20261229i";
-import { BEST, createPainter } from "./paint-gpu.js?v=20261231e";
+import { BEST, createPainter } from "./paint-gpu.js?v=20270101a";
 import { createOpeners, eachPhoto, openingOrder } from "./dense-photos.js?v=20261229g";
-import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20261229g";
+import { choose, exposed, finer, gainsOf, hiddenColors, joined, layout, neighbours, smoothNormals, vertexNormals, withoutGhosts } from "./dense-paint.js?v=20270101a";
 import { heightGrid } from "./roof-outline.js?v=20261231f";
 import { roofCells, surfaceAt, trueHeights } from "./dense-roof.js?v=20261231d";
-import { facing, PASSES, smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20261231e";
+import { facing, PASSES, smoothMesh, withoutCrumbs } from "./dense-smooth.js?v=20270101a";
 import { guidedOn, movedOn } from "./smooth-gpu.js?v=20261229g";
-import { addThin, THIN } from "./dense-thin.js?v=20261231e";
+import { addThin, THIN } from "./dense-thin.js?v=20270101a";
 import { CUT, flattenUnder, tubesOf } from "./dense-pipes.js?v=20261229g";
 import { createLook, pipeWorker, searchPipes } from "./pipes-gpu.js?v=20261229h";
 import { offModel, pathOf, placesOn, thickness, within as wireWithin } from "./dense-wires.js?v=20261229h";
-import { crownsOf, throughLeaves } from "./leaves-gpu.js?v=20261231e";
+import { crownsOf, throughLeaves } from "./leaves-gpu.js?v=20270101a";
 import { wireSearch, wireWorkers } from "./wires-gpu.js?v=20261229h";
 import { TUBES, WIRES, writeGlb } from "./glb.js?v=20261229h";
 import { MeshoptSimplifier } from "./vendor/meshopt-simplifier.js?v=1.3";
@@ -405,7 +405,7 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   press(field, blocks, pressed.filter((c) => site[c]), roofs, top.w);
   await breathe();
   lap("fill");
-  const { pieces, joined: posts, has } = addThin(field, blocks, thin, voxel, shaded(filled, top.w, top.h, voxel), shade);
+  const { pieces, joined: posts, has } = addThin(field, blocks, thin, voxel, shaded(filled, top.w, top.h, voxel), shade, top.top);
   thin.length = 0;
   await breathe();
   lap("thin");
@@ -503,7 +503,7 @@ async function build(gpu, { files, open, poses, cameras: given, cloud, area, fac
   lap("layout");
   const corners = new Uint32Array(plan.vertex.length * 2);
   plan.vertex.forEach((v, i) => corners.set([v, plan.photo[i]], i * 2));
-  const tints = painter.match(seen, corners);
+  const tints = await painter.match(seen, corners, plan.index);
   stereo.forget(stereo.tones);
   check();
   const atlas = painter.atlas(plan.size, plan.spots, tints);

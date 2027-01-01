@@ -1,6 +1,6 @@
 // Los huecos entre las hojas de palmas, árboles y arbustos. Las fotos no alcanzan a medir distancias ahí, y la copa sale maciza. Pero de lo que
 // hay detrás se sabe la altura, qué tan claro es y qué tan verde: donde varias fotos ven el techo o el suelo, no hay hoja.
-import { BRICK } from "./dense-gpu.js?v=20261231e";
+import { BRICK } from "./dense-gpu.js?v=20270101a";
 import { leavesOf } from "./dense-mesh.js?v=20261229i";
 
 /** Bloques a la vez: 64 MB de cuentas. */

@@ -271,6 +271,7 @@ fn sharpen(@builtin(global_invocation_id) id: vec3u) {
   let r = ray(p);
   let mask = chosen[at];
   var cost = compare(p, plane, mask, 0);
+  let first = cost;
   for (var i = 0; i < 16; i++) {
     let q = p + AWAY[i & 7] * select(3, 7, i > 7);
     if (any(q < vec2i(0)) || any(q >= job.size)) { continue; }
@@ -287,6 +288,8 @@ fn sharpen(@builtin(global_invocation_id) id: vec3u) {
     let e = compare(p, test, mask, 0);
     if (e < cost) { cost = e; plane = test; }
   }
+  // En una franja lisa el cuadro chico no tiene qué comparar y cualquier distancia le parece buena: la pared salía con huecos.
+  if (cost > 0.4 || first - cost < 0.05) { return; }
   // Lo que costó con el cuadro grande se queda: con eso se decide después si el píxel sirve.
   planes[at] = plane;
 }
@@ -436,7 +439,7 @@ struct Fuse { size: vec2i, focal: f32, trunc: f32, lo: f32, hi: f32, voxel: f32,
 @group(0) @binding(6) var trimmed: texture_2d<u32>;
 
 // Hasta cuántas veces \`trunc\` detrás de lo medido se cuenta como lleno: con menos, una pared fina deja ver su otro lado.
-const DEEP = 5.0;
+const DEEP = 9.0;
 
 fn metres(v: u32) -> f32 {
   if (v == 0u) { return 0.0; }
@@ -474,7 +477,7 @@ fn fuse(@builtin(global_invocation_id) id: vec3u) {
   var w = min(16.0, 100.0 / (z * z));
   // Más adentro de lo que se midió todavía es sólido, pero cada vez menos seguro: sin esto, a una pared lisa, donde las fotos no se
   // ponen de acuerdo por unos centímetros, las pocas que se pasan de largo le abren un hueco.
-  if (d < -job.trunc) { w *= 0.7 * (DEEP + d / job.trunc) / (DEEP - 1.0); }
+  if (d < -job.trunc) { w *= 0.5 * (DEEP + d / job.trunc) / (DEEP - 1.0); }
   cells[at] = pack2x16float(vec2f((old.x * old.y + clamp(d / job.trunc, -1.0, 1.0) * w) / (old.y + w), min(old.y + w, 60000.0)));
 }
 `;
